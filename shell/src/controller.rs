@@ -4315,6 +4315,14 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
             if ui.global::<Shell>().get_screen_off() && HW_OFF.with(|t| { let n = t.get().wrapping_add(1); t.set(n); n % 6 != 0 }) {
                 return;
             }
+            // The Lumia's sound card registers about 100 s after boot, the
+            // shell now starts at about 35 s: until the card is there system
+            // sounds vibrate, then they play
+            if !HAS_AUDIO.with(|a| a.get()) && sys::has_audio() {
+                HAS_AUDIO.with(|a| a.set(true));
+                ui.global::<Sys>().set_has_audio(true);
+                crate::bg(sys::audio_route_again);
+            }
             push_hw(&ui);
         }
     }); }

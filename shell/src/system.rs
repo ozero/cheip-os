@@ -1578,10 +1578,21 @@ pub fn asound_mark(bt: Option<&str>) -> String {
 /// ALSA "default" for every app: the Bluetooth headphones when connected
 /// (bluealsa), otherwise the sound card
 pub fn audio_route() {
+    route_audio(false);
+}
+
+/// The sound card came up after the shell: written without it, the file
+/// may hold only its first line (the helper sets up the mix only for a card
+/// that is there). Write it again and set the volume on the card
+pub fn audio_route_again() {
+    route_audio(true);
+}
+
+fn route_audio(again: bool) {
     let bt = bt_audio_sink();
     let want = asound_mark(bt.as_deref());
     let have = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| t.lines().next().map(str::to_string));
-    if have.as_deref() != Some(want.as_str()) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
+    if (again || have.as_deref() != Some(want.as_str())) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
         alsa_reload();
         ROUTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // the media level on the new output (softvol or the headphones')
