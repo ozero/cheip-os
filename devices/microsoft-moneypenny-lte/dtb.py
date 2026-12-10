@@ -15,6 +15,10 @@ from the moneypenny DTB that linux-postmarketos-qcom-msm8226 ships:
    the supplies come up. Booted straight from the UEFI nothing releases it
    and the Synaptics controller never answers on I2C. A gpio-hog keeps it
    high.
+4. Accelerometer mount matrix: the KX022 sits turned 180 degrees from the
+   735's (landscape came out upside down), so x and y read the other way.
+   The moneypenny tree carries the 735's matrix; this one is the 735's
+   turned half round.
 
 Then scripts/dtb-lumia.py adds what every MSM8x26 Lumia needs (SMP through
 the parking protocol, GPU, Wi-Fi, audio). The parking mailboxes in the 636
@@ -23,8 +27,14 @@ ACPI MADT are the 735's (0x301000 + n * 0x1000).
 The edits are made on the stock tree, before dtb-lumia.py: decompiling a
 patched DTB turns cpu-release-addr into a string and the phone boots on
 one core.
+
+Needs dtc 1.7.1 or later. 1.7.0 writes a string list as one string with \0
+escapes ("1\00\00\0-1..."), and compiling that back reads "\00" + "0" as
+one octal escape: the accelerometer's mount-matrix loses its "0"s and the
+kxcjk-1013 probe fails with -EINVAL.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,18 +58,28 @@ def replace_once(dts, old, new):
     return dts.replace(old, new)
 
 
+def check_dtc():
+    out = subprocess.run(["dtc", "--version"], check=True, capture_output=True, text=True).stdout
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+    if not m or tuple(map(int, m.groups())) < (1, 7, 1):
+        raise SystemExit(f"dtc 1.7.1 or later needed (found: {out.strip()}), see the note on top")
+
+
 def edit(dts):
     dts = replace_once(dts, 'model = "Nokia Lumia 630";', 'model = "Microsoft Lumia 636";')
-    dts = replace_once(dts, 'compatible = "microsoft,moneypenny\\0qcom,msm8226";',
-                       'compatible = "microsoft,moneypenny\\0qcom,msm8926\\0qcom,msm8226";')
+    dts = replace_once(dts, 'compatible = "microsoft,moneypenny", "qcom,msm8226";',
+                       'compatible = "microsoft,moneypenny", "qcom,msm8926", "qcom,msm8226";')
     dts = replace_once(dts, '"qcom,msm8226-mss-pil"', '"qcom,msm8926-mss-pil"')
     dts = replace_once(dts, "\t\t\tqcom,ext-bhs-reg = <0x4c 0x194>;\n", "")
+    dts = replace_once(dts, 'mount-matrix = "1", "0", "0", "0", "-1", "0", "0", "0", "1";',
+                       'mount-matrix = "-1", "0", "0", "0", "1", "0", "0", "0", "1";')
     anchor = "\t\t\ttouchscreen-default-state {"
     return replace_once(dts, anchor, HOG + anchor)
 
 
 def main():
     src, dst = sys.argv[1], sys.argv[2]
+    check_dtc()
     dts = subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", src],
                          check=True, capture_output=True, text=True).stdout
     with tempfile.TemporaryDirectory() as t:

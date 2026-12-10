@@ -11,16 +11,16 @@
     "touch",
     "gpu",
     "smp",
+    "rotation",
+    "charging",
     "usb"
   ],
   "missing": [
     "audio",
-    "rotation",
-    "battery",
     "modem",
     "camera",
     "suspend"
   ],
   "install": "lumia-sd",
-  "notes": "RM-1027 (TD-LTE, China), MSM8926 (Snapdragon 400, 4x Cortex-A7), 1 GB RAM, Adreno 305, 480x854. The Lumia 630/635/636/638 board (moneypenny) on the Lumia 735's SoC: same kernel, BootShim and lk1st as the 735, only the device tree differs (dtb.py). Wi-Fi starts and scans (wcn36xx), Bluetooth shows hci0; connecting to a network and pairing are not tested yet. Audio: the WCD9306 codec and the ADSP come up but no sound card registers. Other moneypenny models (630/635/638) are untested; the 630 is MSM8226 and needs its own tree."
+  "notes": "RM-1027 (TD-LTE, China), MSM8926 (Snapdragon 400, 4x Cortex-A7), 1 GB RAM, Adreno 305, 480x854. The Lumia 630/635/636/638 board (moneypenny) on the Lumia 735's SoC: same kernel, BootShim and lk1st as the 735, only the device tree differs (dtb.py). Wi-Fi starts and scans (wcn36xx), Bluetooth shows hci0; connecting to a network and pairing are not tested yet. Battery level is estimated from the PMIC's battery voltage, as on the 735 (no fuel gauge driver). Sensors: KX022 accelerometer only; the proximity sensor is the touchscreen's (Windows driver), none under Linux. Audio: the WCD9306 codec and the ADSP come up but no sound card registers. Other moneypenny models (630/635/638) are untested; the 630 is MSM8226 and needs its own tree."
 }

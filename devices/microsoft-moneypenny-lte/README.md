@@ -8,9 +8,11 @@ only the device tree is its own. Status: **port**, tested on 0.6.34.
 | Works | Not yet |
 |---|---|
 | Display (480×854, GPU) | Audio: codec and ADSP start, no sound card |
-| Touch (Synaptics, I2C5) | Auto-rotate: no accelerometer found |
-| Four cores | Battery percentage |
-| USB network, SSH | Modem, camera, suspend |
+| Touch (Synaptics, I2C5) | Modem, camera, suspend |
+| Four cores | Proximity (the touchscreen's, no Linux driver) |
+| Auto-rotate (KX022 accelerometer) | |
+| Charging; battery level from the voltage, as on the 735 | |
+| USB network, SSH | |
 | Wi-Fi scan, Bluetooth controller (connect/pair untested) | |
 
 ## Install
@@ -27,8 +29,8 @@ memory and is one boot menu change away. Back up the phone first.
    it copies the same BootShim and lk1st and adds the same boot menu entry,
    which work on the 636. The original menu is kept as
    `EFIESP\efi\Microsoft\Boot\BCD.cheipbak`.
-3. **Build the 636 image** on Linux (dtc, debugfs, sfdisk, python3; no
-   root):
+3. **Build the 636 image** on Linux (dtc 1.7.1 or later, debugfs, sfdisk,
+   python3; no root):
 
    ```sh
    gh release download -R cheipstudio-cmyk/cheip-os -p dist-qcom-msm8226.img.xz
@@ -54,9 +56,11 @@ default" on the install page.
 - [`device.json`](device.json): status, what works.
 - [`dtb.py`](dtb.py): the 636 device tree from the kernel's Lumia 630 DTB
   (`qcom-msm8226-microsoft-moneypenny.dtb`): model and MSM8926 compatible,
-  MSM8926 modem PIL, and a gpio-hog that releases the touchscreen reset
+  MSM8926 modem PIL, a gpio-hog that releases the touchscreen reset
   (GPIO 16; the Windows ACPI table drives it high, nothing does under
-  Linux, and without it the Synaptics controller never answers). Then
+  Linux, and without it the Synaptics controller never answers), and the
+  accelerometer's mount matrix (the chip sits turned half round from the
+  735's). Then
   `scripts/dtb-lumia.py` adds SMP, GPU, Wi-Fi and audio as on the 735: the
   636 ACPI MADT has the same parking mailboxes (0x301000 + n * 0x1000).
 - [`build.sh`](build.sh): puts that tree in the boot partition of the shared
@@ -68,6 +72,9 @@ default" on the install page.
   `lumia-panel-size`: the MDP pipe backend reads the panel size from DRM,
   `cheip-session` scales to 360 points from any connected connector).
   Without it the shell draws 720x1280 and the screen shows a cropped corner.
+- Auto-rotate needs the shared rotate change (branch `kionix-accel-matrix`:
+  the shell reads the Kionix's `in_accel_mount_matrix`). Without it
+  landscape comes out upside down.
 - The tree is stored as `qcom-msm8926-microsoft-superman-lte.dtb`, the name
   `extlinux.conf`, `cheip-bootfix` and `cheip-helper` expect. A kernel
   update over the air brings the stock 735 tree back and `cheip-bootfix`
@@ -77,6 +84,10 @@ default" on the install page.
 - Edit the stock tree, never a tree already through `dtb-lumia.py`:
   decompiling it turns `cpu-release-addr` into a string and the phone boots
   on one core.
+- dtc 1.7.0 writes string lists as one string with `\0` escapes, and
+  compiling that back eats the "0"s of the accelerometer's mount matrix
+  (the driver then fails with -EINVAL). `dtb.py` stops on dtc older than
+  1.7.1.
 - If something on the PC talks to the lk1st fastboot device during its six
   second window (fwupd, a fastboot command), lk1st stays in fastboot:
   `fastboot continue` boots Cheip OS.
@@ -88,3 +99,9 @@ default" on the install page.
   reset GPIO 16; supplies S4, L6, L15. Synaptics `PLG0248-01` (S3202).
 - Display: `NOKIA_PANEL`, video mode panel left running by the UEFI
   (simpledrm + Cheip's MDP pipe backend).
+- Accelerometer: Kionix KX022-1020 (WHO_AM_I 0x14) at I2C0 0x1E, interrupt
+  GPIO 63. Windows reads it through its sensor stack ("KX022 Square
+  Kionix"); Linux drives it with kxcjk-1013 as a KX023-1025.
+- Proximity: ACPI `CAP_PRX`, "Nokia capacitive proximity", a user-mode
+  driver over the touchscreen. No separate chip, no light sensor, no
+  magnetometer.
