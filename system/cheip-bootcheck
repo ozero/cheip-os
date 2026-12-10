@@ -21,7 +21,7 @@ start() {
 			echo "== service =="; rc-service cheip-shell status 2>&1 | tail -3
 			echo "== shell log =="; tail -n 22 /var/log/cheip-shell.log 2>&1
 			echo "== screen/input =="; ls -l /dev/dri 2>&1 | tail -3; ls /dev/input 2>&1 | tr '\n' ' '; echo
-			echo "== user =="; id "$(getent group wheel | cut -d: -f4 | cut -d, -f1)" 2>&1
+			echo "== user =="; id "$(getent group wheel | cut -d: -f4 | tr ',' '\n' | grep -v '^root$' | head -n 1)" 2>&1
 			echo "== kernel =="; dmesg 2>/dev/null | grep -iE 'drm|simple|fb|panic|cheip' | tail -n 6
 		} > /dev/tty1 2>&1
 	) >/dev/null 2>&1 &
