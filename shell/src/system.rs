@@ -1503,10 +1503,39 @@ pub fn audio_route() {
     let bt = bt_audio_sink();
     let want = asound_mark(bt.as_deref());
     let have = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| t.lines().next().map(str::to_string));
-    if have.as_deref() != Some(want.as_str()) {
-        helper(&["audio-route", bt.as_deref().unwrap_or("phone")]);
+    if have.as_deref() != Some(want.as_str()) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
+        alsa_reload();
     }
 }
+
+/// alsa-lib reads its configuration once per process and afterwards only
+/// checks alsa.conf for changes, not /etc/asound.conf loaded from it: the
+/// shell's own players (Music, system sounds) kept opening the phone's
+/// speaker with the Bluetooth headphones connected, while a new process
+/// played on them (Lumia 636, 10/12). Drop the cached configuration so the
+/// next stream reads the new file. Safe with streams open: alsa-lib frees
+/// only what no stream uses. libasound comes with GStreamer's ALSA plugin:
+/// not loaded yet, nothing cached, nothing to do (RTLD_NOLOAD)
+#[cfg(feature = "native")]
+fn alsa_reload() {
+    // SAFETY: plain C calls; the symbol has the signature int (void) in
+    // every alsa-lib, and the handle is only used here
+    unsafe {
+        let h = libc::dlopen(b"libasound.so.2\0".as_ptr().cast(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+        if h.is_null() {
+            return;
+        }
+        let f = libc::dlsym(h, b"snd_config_update_free_global\0".as_ptr().cast());
+        if !f.is_null() {
+            let free_global: extern "C" fn() -> libc::c_int = std::mem::transmute(f);
+            free_global();
+        }
+        libc::dlclose(h);
+    }
+}
+
+#[cfg(not(feature = "native"))]
+fn alsa_reload() {}
 
 pub fn bt_paired() -> Vec<String> {
     Command::new("bluetoothctl")
