@@ -3,17 +3,20 @@
 RM-1027: MSM8926 (Snapdragon 400, four Cortex-A7), 1 GB RAM, Adreno 305,
 480×854. It is the Lumia 630/635/636/638 board ("moneypenny") on the SoC of
 the Lumia 735, so it runs the 735's kernel, BootShim and lk1st unchanged;
-only the device tree is its own. Status: **port**, tested on 0.6.34.
+only the device tree is its own. Status: **port**, tested on 0.6.35.
 
 | Works | Not yet |
 |---|---|
-| Display (480×854, GPU) | Audio: codec and ADSP start, no sound card |
-| Touch (Synaptics, I2C5) | Modem, camera, suspend |
-| Four cores | Proximity (the touchscreen's, no Linux driver) |
-| Auto-rotate (KX022 accelerometer) | |
+| Display (480×854, GPU) | Modem, camera, suspend |
+| Touch (Synaptics, I2C5) | Proximity (the touchscreen's, no Linux driver) |
+| Four cores | Headphones, microphone (untested) |
+| Auto-rotate (KX022 accelerometer) | Bluetooth pairing (untested) |
 | Charging; battery level from the voltage, as on the 735 | |
+| Speaker (the 735's sound card) | |
+| Vibration (LDO28) | |
+| Power and volume keys | |
 | USB network, SSH | |
-| Wi-Fi scan, Bluetooth controller (connect/pair untested) | |
+| Wi-Fi | |
 
 ## Install
 
@@ -60,7 +63,7 @@ default" on the install page.
   (GPIO 16; the Windows ACPI table drives it high, nothing does under
   Linux, and without it the Synaptics controller never answers), and the
   accelerometer's mount matrix (the chip sits turned half round from the
-  735's). Then
+  735's), the vibrator on LDO28 and the unused I2C bus (QUP4) removed. Then
   `scripts/dtb-lumia.py` adds SMP, GPU, Wi-Fi and audio as on the 735: the
   636 ACPI MADT has the same parking mailboxes (0x301000 + n * 0x1000).
 - [`build.sh`](build.sh): puts that tree in the boot partition of the shared
@@ -75,6 +78,14 @@ default" on the install page.
 - Auto-rotate needs the shared rotate change (branch `kionix-accel-matrix`:
   the shell reads the Kionix's `in_accel_mount_matrix`). Without it
   landscape comes out upside down.
+- Connecting to a protected Wi-Fi network from Settings needs the shared
+  Wi-Fi change (branch `wifi-connect-as-user`): the shell runs as `cheip`
+  and cannot write the NetworkManager profile itself, `cheip-helper
+  wifi-add` writes it. Without it the connection fails with the right
+  password.
+- The sound card ("Lumia 735") registers about two minutes after boot;
+  sounds before that are silent. The volume slider plays no sample; the
+  ringtone list does.
 - The tree is stored as `qcom-msm8926-microsoft-superman-lte.dtb`, the name
   `extlinux.conf`, `cheip-bootfix` and `cheip-helper` expect. A kernel
   update over the air brings the stock 735 tree back and `cheip-bootfix`
@@ -99,6 +110,11 @@ default" on the install page.
   reset GPIO 16; supplies S4, L6, L15. Synaptics `PLG0248-01` (S3202).
 - Display: `NOKIA_PANEL`, video mode panel left running by the UEFI
   (simpledrm + Cheip's MDP pipe backend).
+- Vibrator: ACPI `\_SB.VIBP`; Windows powers the motor from PMIC LDO28
+  (1.81-2.0 V, 150 mA, votes in the PEP0 table), not from the PMIC's
+  vibrator output.
+- I2C: the 735's light and proximity sensor bus (BLSP1 QUP4) carries only
+  an unused ACPI stub (`PM3P`) on the 636; reading it hangs the bus.
 - Accelerometer: Kionix KX022-1020 (WHO_AM_I 0x14) at I2C0 0x1E, interrupt
   GPIO 63. Windows reads it through its sensor stack ("KX022 Square
   Kionix"); Linux drives it with kxcjk-1013 as a KX023-1025.

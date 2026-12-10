@@ -19,6 +19,10 @@ from the moneypenny DTB that linux-postmarketos-qcom-msm8226 ships:
    735's (landscape came out upside down), so x and y read the other way.
    The moneypenny tree carries the 735's matrix; this one is the 735's
    turned half round.
+5. Vibrator: the motor runs from LDO28 (regulator-haptic), the PMIC
+   vibrator node is off.
+6. BLSP1 QUP4 removed: nothing on that bus on the 636, and the boot I2C
+   scan hung on it.
 
 Then scripts/dtb-lumia.py adds what every MSM8x26 Lumia needs (SMP through
 the parking protocol, GPU, Wi-Fi, audio). The parking mailboxes in the 636
@@ -73,6 +77,27 @@ def edit(dts):
     dts = replace_once(dts, "\t\t\tqcom,ext-bhs-reg = <0x4c 0x194>;\n", "")
     dts = replace_once(dts, 'mount-matrix = "1", "0", "0", "0", "-1", "0", "0", "0", "1";',
                        'mount-matrix = "-1", "0", "0", "0", "1", "0", "0", "0", "1";')
+    # Vibrator: the motor hangs on PMIC LDO28, not on the PMIC's vibrator
+    # output (the pm8xxx-vib driver sets its registers and the motor never
+    # moves). Windows votes L28 at 1.81-2.0 V, 150 mA, to vibrate (ACPI PEP0,
+    # \_SB.VIBP); regulator-haptic switches L28 on at 2.0 V instead
+    ph = max(int(x, 16) for x in re.findall(r"phandle = <0x([0-9a-f]+)>", dts)) + 1
+    dts = replace_once(dts, "\t\t\t\t\tl28 {\n", f"\t\t\t\t\tl28 {{\n\t\t\t\t\t\tphandle = <{ph:#x}>;\n")
+    vib = dts.index("\t\t\t\tvibrator@c000 {")
+    end = dts.index("\t\t\t\t};\n", vib)
+    dts = dts[:vib] + dts[vib:end].replace('status = "okay";', 'status = "disabled";') + dts[end:]
+    dts = replace_once(dts, "\tsoc {\n",
+                       "\tvibrator {\n\t\tcompatible = \"regulator-haptic\";\n"
+                       f"\t\thaptic-supply = <{ph:#x}>;\n"
+                       "\t\tmin-microvolt = <0x1e8480>;\n\t\tmax-microvolt = <0x1e8480>;\n\t};\n\n\tsoc {\n")
+    # BLSP1 QUP4: dtb-lumia.py turns it on for the 735's light and proximity
+    # sensor. The 636 has none there (ACPI lists only an unused PM3P stub),
+    # and the first read on that bus never returns: the boot I2C scan hung in
+    # qup_i2c_wait_for_complete for good. Without the node it stays off
+    # (dtb-lumia.py then prints "i2c f9926000 not enabled")
+    start = dts.index("\t\ti2c@f9926000 {\n")
+    end = dts.index("\n\t\t};\n", start) + len("\n\t\t};\n")
+    dts = dts[:start] + dts[end:]
     anchor = "\t\t\ttouchscreen-default-state {"
     return replace_once(dts, anchor, HOG + anchor)
 
