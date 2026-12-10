@@ -1,0 +1,26 @@
+{
+  "name": "Lumia 636",
+  "codename": "microsoft-moneypenny-lte",
+  "arch": "armv7",
+  "pmos_device": "qcom-msm8226",
+  "status": "port",
+  "maintainer": "ozero",
+  "tested": "0.6.34",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "smp",
+    "usb"
+  ],
+  "missing": [
+    "audio",
+    "rotation",
+    "battery",
+    "modem",
+    "camera",
+    "suspend"
+  ],
+  "install": "lumia-sd",
+  "notes": "RM-1027 (TD-LTE, China), MSM8926 (Snapdragon 400, 4x Cortex-A7), 1 GB RAM, Adreno 305, 480x854. The Lumia 630/635/636/638 board (moneypenny) on the Lumia 735's SoC: same kernel, BootShim and lk1st as the 735, only the device tree differs (dtb.py). Wi-Fi starts and scans (wcn36xx), Bluetooth shows hci0; connecting to a network and pairing are not tested yet. Audio: the WCD9306 codec and the ADSP come up but no sound card registers. Other moneypenny models (630/635/638) are untested; the 630 is MSM8226 and needs its own tree."
+}
