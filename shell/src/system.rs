@@ -1666,20 +1666,36 @@ pub fn asound_mark(bt: Option<&str>) -> String {
 /// ALSA "default" for every app: the Bluetooth headphones when connected
 /// (bluealsa), otherwise the sound card
 pub fn audio_route() {
+    route_audio(false);
+}
+
+/// The sound card came up after the shell: written without it, the file
+/// may hold only its first line (the helper sets up the mix only for a card
+/// that is there). Write it again and set the volume on the card
+pub fn audio_route_again() {
+    route_audio(true);
+}
+
+fn route_audio(again: bool) {
     // the 15 s check, a player that lost its output and a Bluetooth change
     // may all ask at once: one at a time, the others have nothing left to
-    // do
+    // do. A forced one (the sound card came late) waits its turn: the one
+    // running may have looked before the card was there
     static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _busy = match BUSY.try_lock() {
-        Ok(g) => g,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return,
+    let _busy = if again {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner())
+    } else {
+        match BUSY.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        }
     };
     let bt = bt_audio_sink();
     let want = asound_mark(bt.as_deref());
     let have = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| t.lines().next().map(str::to_string));
     let was_bt = have.as_deref().is_some_and(|h| h.starts_with("# Cheip OS: sound goes to Bluetooth"));
-    if (have.as_deref() != Some(want.as_str()) || bt_relay_lost()) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
+    if (again || have.as_deref() != Some(want.as_str()) || bt_relay_lost()) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
         alsa_reload();
         let gen = ROUTE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
         if was_bt && bt.is_none() {
