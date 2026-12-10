@@ -189,6 +189,34 @@ case "${1:-}" in
 		ip link set wlan0 up 2>/dev/null
 		nmcli radio wifi on 2>/dev/null
 		;;
+	wifi-add)
+		# Settings > Wi-Fi with a password, for a shell that runs as the
+		# phone's user: the keyfile folder is root's. The SSID (hex) and the
+		# password come on stdin, never on a command line; the file is built
+		# here, so nothing but a WPA-PSK network can be written
+		uuid=${2:-}
+		case "$uuid" in
+			[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+			*) echo "uso: wifi-add <uuid> < ssid-hex, psk" >&2; exit 2 ;;
+		esac
+		IFS= read -r hex || true
+		IFS= read -r psk || true
+		# SSID: 1..32 bytes; WPA-PSK: 8..63 printable characters or 64 hex digits
+		case "$hex" in ''|*[!0-9a-f]*) echo "bad ssid" >&2; exit 2 ;; esac
+		n=${#hex}
+		[ $((n % 2)) -eq 0 ] && [ "$n" -le 64 ] || { echo "bad ssid" >&2; exit 2; }
+		n=${#psk}
+		[ "$n" -ge 8 ] && [ "$n" -le 64 ] || { echo "bad psk" >&2; exit 2; }
+		case "$psk" in *[![:print:]]*) echo "bad psk" >&2; exit 2 ;; esac
+		bytes=$(printf '%s' "$hex" | sed 's/../&\n/g' | while read -r b; do [ -n "$b" ] && printf '%d;' "0x$b"; done)
+		id=$(printf '%s' "$hex" | sed 's/../\\x&/g' | xargs -0 printf '%b' | tr -d '\n\r')
+		f=/etc/NetworkManager/system-connections/cheip-$uuid.nmconnection
+		umask 077
+		printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid=%s\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n' \
+			"$id" "$uuid" "$bytes" "$psk" > "$f"
+		chmod 600 "$f"
+		nmcli connection load "$f"
+		;;
 	netreset)
 		# Settings > Reset: every saved Wi-Fi network forgotten (Bluetooth
 		# devices are removed by the shell with bluetoothctl)

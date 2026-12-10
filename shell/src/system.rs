@@ -1263,8 +1263,9 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
         return if out.status.success() { Ok(()) } else { Err("Connection failed".into()) };
     }
     // The password never goes on a command line (every process can read
-    // those in /proc): a keyfile only root can read, loaded by NetworkManager
-    let _ = Command::new("nmcli").args(["connection", "delete", "id", ssid]).output();
+    // those in /proc): a keyfile only root can read, loaded by NetworkManager.
+    // A network saved before under this name goes only once the new one is
+    // up: a mistyped password must not lose the one that worked
     let uuid = fs::read_to_string("/proc/sys/kernel/random/uuid").map(|u| u.trim().to_string()).unwrap_or_default();
     if uuid.is_empty() {
         return Err("Connection failed".into());
@@ -1276,7 +1277,7 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
         "[connection]\nid={}\nuuid={uuid}\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid={bytes}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n",
         ssid.replace(['\n', '\r'], " ")
     );
-    {
+    let direct = (|| {
         use std::io::Write;
         let mut o = fs::OpenOptions::new();
         o.write(true).create(true).truncate(true);
@@ -1285,12 +1286,44 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
             use std::os::unix::fs::OpenOptionsExt;
             o.mode(0o600);
         }
-        let mut f = o.open(&file).map_err(|_| "Connection failed".to_string())?;
-        f.write_all(body.as_bytes()).map_err(|_| "Connection failed".to_string())?;
+        o.open(&file)?.write_all(body.as_bytes())
+    })();
+    match direct {
+        Ok(()) => {
+            let _ = Command::new("nmcli").args(["connection", "load", &file]).output();
+        }
+        // The shell runs as the phone's user: the keyfile folder is root's.
+        // The helper writes it, SSID and password on its stdin
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            use std::io::Write;
+            let hex: String = ssid.bytes().map(|b| format!("{b:02x}")).collect();
+            let mut child = Command::new("doas")
+                .args(["-n", "/usr/libexec/cheip/cheip-helper", "wifi-add", &uuid])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|_| "Connection failed".to_string())?;
+            if let Some(mut i) = child.stdin.take() {
+                let _ = write!(i, "{hex}\n{psk}\n");
+            }
+            if !child.wait().map(|s| s.success()).unwrap_or(false) {
+                return Err("Connection failed".into());
+            }
+        }
+        Err(_) => return Err("Connection failed".into()),
     }
-    let _ = Command::new("nmcli").args(["connection", "load", &file]).output();
     let out = Command::new("nmcli").args(["--wait", "40", "connection", "up", "uuid", &uuid]).output().map_err(|_| "NetworkManager not available".to_string())?;
     if out.status.success() {
+        // the network saved before under the same name, now replaced
+        if let Ok(o) = Command::new("nmcli").args(["-t", "-f", "UUID,NAME", "connection", "show"]).output() {
+            for l in String::from_utf8_lossy(&o.stdout).lines() {
+                let f = split_terse(l);
+                if f.len() == 2 && f[1] == ssid && f[0] != uuid {
+                    let _ = Command::new("nmcli").args(["connection", "delete", "uuid", &f[0]]).output();
+                }
+            }
+        }
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).to_string();
