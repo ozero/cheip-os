@@ -628,7 +628,7 @@ pub fn apply_volumes(ui: &AppWindow) {
     if LIVE_AUDIO.with(|l| l.get()) {
         sys_set_volume(hw);
     }
-    crate::player::set_media_gain(if hw > 0.001 { media / hw } else { 0.0 });
+    crate::player::set_media_gain(sys::volume_ratio(media, hw));
 }
 
 /// A system sound at volume v: the hardware goes up for it if needed, the
@@ -642,25 +642,71 @@ pub fn play_system(sound: crate::feedback::Sound, v: f32) {
     if v > hw {
         hw = v;
         HW_LEVEL.with(|h| h.set(hw));
-        if LIVE_AUDIO.with(|l| l.get()) {
-            sys_set_volume(hw);
-        }
         if let Some(ui) = ui_handle() {
             let media = ui.global::<Sys>().get_media_volume();
-            crate::player::set_media_gain(media / hw);
+            crate::player::set_media_gain(sys::volume_ratio(media, hw));
         }
+        hw_level_later(hw);
         // back to the media level once the sound is over (a ringtone or an
         // alarm plays again every cycle and lifts it again)
         let raised = hw;
         slint::Timer::single_shot(std::time::Duration::from_millis(3000), move || {
             if HW_LEVEL.with(|h| (h.get() - raised).abs() < 0.0001) {
                 if let Some(ui) = ui_handle() {
-                    apply_volumes(&ui);
+                    let media = ui.global::<Sys>().get_media_volume();
+                    HW_LEVEL.with(|h| h.set(media));
+                    if LIVE_AUDIO.with(|l| l.get()) {
+                        sys_set_volume(media);
+                    }
+                    media_gain_later(sys::volume_ratio(media, raised), sys::volume_ratio(media, media), media);
                 }
             }
         });
     }
-    crate::feedback::play(sound, v / hw);
+    crate::feedback::play(sound, sys::volume_ratio(v, hw));
+}
+
+/// What a player holds before its sound reaches the speaker: GStreamer's
+/// alsasink (200 ms) and dmix (8192 frames at 48 kHz, 170 ms)
+const OUT_LATENCY: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// The three amixer calls of sys::set_volume, measured on the Lumia 636
+const AMIXER_TIME: std::time::Duration = std::time::Duration::from_millis(330);
+
+/// The hardware goes up for a system sound only after the music's lower
+/// share has come through the buffers: at once, the music jumped for a
+/// third of a second (Lumia 636, 10/12). Late rather than early: early
+/// the music jumps, late it only dips under the notification. Dropped if
+/// the level changed meanwhile (the slider)
+fn hw_level_later(level: f32) {
+    if !LIVE_AUDIO.with(|l| l.get()) {
+        return;
+    }
+    slint::Timer::single_shot(OUT_LATENCY + std::time::Duration::from_millis(50), move || {
+        if HW_LEVEL.with(|h| (h.get() - level).abs() < 0.0001) {
+            sys_set_volume(level);
+        }
+    });
+}
+
+/// Coming back down the other way round: the hardware first, the music's
+/// share only once amixer is done, faded in over a third of a second.
+/// With the share back first the music came out of the raised hardware
+/// at full share for a moment, a loud jump that startles (10/12); this
+/// way the worst is a short dip. Each step is dropped if the level
+/// changed meanwhile
+fn media_gain_later(from: f32, to: f32, level: f32) {
+    const STEPS: u32 = 6;
+    let wait = if LIVE_AUDIO.with(|l| l.get()) { AMIXER_TIME + std::time::Duration::from_millis(100) } else { std::time::Duration::ZERO };
+    for n in 1..=STEPS {
+        let g = from + (to - from) * n as f32 / STEPS as f32;
+        let at = wait + std::time::Duration::from_millis(50 * n as u64);
+        slint::Timer::single_shot(at, move || {
+            if HW_LEVEL.with(|h| (h.get() - level).abs() < 0.0001) {
+                crate::player::set_media_gain(g);
+            }
+        });
+    }
 }
 
 /// Music, radio, a video or an app with sound in front: the volume keys
