@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn read_trim(p: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
@@ -1308,6 +1309,11 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
 
 /// Volume ALSA 0..1 (la shell gira fuori dalla sessione utente, niente PipeWire)
 pub fn volume() -> Option<f32> {
+    // the codec sits at the top under a volume before the mix: nothing to
+    // read there, the saved levels stand
+    if soft_volume() {
+        return None;
+    }
     let ctl = mixer_control()?;
     if ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital") {
         // Codec digital gain (WCD9306/9302): read in dB from RX1, the slider
@@ -1394,7 +1400,57 @@ pub fn volume_ratio_for(codec_db: bool, a: f32, b: f32) -> f32 {
     r.min(1.0)
 }
 
+/// The phone's sound takes its volume before the mix (asound.conf v3 on
+/// the Lumia): media on the softvol "Cheip Media", system sounds at their
+/// own gain through cheipsystem, the codec fixed at the top
+pub fn soft_volume() -> bool {
+    fs::read_to_string(ASOUND_CONF).map(|t| t.contains("pcm.cheipmedia")).unwrap_or(false)
+}
+
+/// The ALSA device for system sounds: past the media volume when there is one
+pub fn system_sound_device() -> Option<&'static str> {
+    soft_volume().then_some("cheipsystem")
+}
+
+/// Amplitude for a slider level on the dB scale of the codec and of
+/// Cheip Media (-40..0 dB): a system sound's gain over the fixed codec
+pub fn level_gain(v: f32) -> f32 {
+    let db = level_to_db(v);
+    if db <= -84 { 0.0 } else { 10f32.powf(db as f32 / 20.0) }
+}
+
+/// The last media level asked for: set again on a new sound output
+static LAST_VOLUME: AtomicU32 = AtomicU32::new(0x3f19999a); // 0.6
+/// The route the codec was last put at the top for
+static TOP_GEN: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Cheip Media at level v, on the 41 steps of the softvol (1 dB each, 0 is
+/// silence). The control appears when the pcm is first opened: open it
+/// once if it is not there yet
+fn set_soft_volume(v: f32) {
+    let gen = audio_route_gen();
+    if TOP_GEN.swap(gen, Ordering::Relaxed) != gen {
+        run("amixer", &["-q", "--", "set", "RX3 Digital", &format!("{SPK_TOP_DB}dB")]);
+        for c in ["RX1 Digital", "RX2 Digital"] {
+            run("amixer", &["-q", "--", "set", c, &format!("{HP_TOP_DB}dB")]);
+        }
+    }
+    let db = level_to_db(v);
+    let raw = if db <= -84 { 0 } else { db + 40 };
+    let val = raw.clamp(0, 40).to_string();
+    let set = || run("amixer", &["-q", "-c", "L735", "cset", "name=Cheip Media", &val]);
+    if !set() {
+        run("aplay", &["-q", "-D", "cheipmedia", "-t", "raw", "-f", "S16_LE", "-c", "2", "-r", "48000", "/dev/null"]);
+        set();
+    }
+}
+
 pub fn set_volume(v: f32) {
+    LAST_VOLUME.store(v.to_bits(), Ordering::Relaxed);
+    if soft_volume() {
+        set_soft_volume(v);
+        return;
+    }
     let Some(ctl) = mixer_control() else { return };
     let codec = ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital");
     CODEC_DB.store(codec, std::sync::atomic::Ordering::Relaxed);
@@ -1515,7 +1571,7 @@ pub const ASOUND_CONF: &str = "/etc/asound.conf";
 pub fn asound_mark(bt: Option<&str>) -> String {
     match bt {
         Some(mac) => format!("# Cheip OS: sound goes to Bluetooth {mac}"),
-        None => "# Cheip OS: sound goes to the phone, v2".into(),
+        None => "# Cheip OS: sound goes to the phone, v3".into(),
     }
 }
 
@@ -1528,6 +1584,8 @@ pub fn audio_route() {
     if have.as_deref() != Some(want.as_str()) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
         alsa_reload();
         ROUTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // the media level on the new output (softvol or the headphones')
+        set_volume(f32::from_bits(LAST_VOLUME.load(Ordering::Relaxed)));
     }
 }
 
@@ -1648,6 +1706,14 @@ mod tests {
         assert_eq!(level_to_db(0.0), -84);
         assert_eq!(level_to_db(1.0), 0);
         assert!((db_to_level(-20.0) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn system_sound_gain_on_the_db_scale() {
+        // 0.7 is -12 dB under the fixed codec: x0.251; the top is x1, 0 silent
+        assert!((level_gain(0.7) - 10f32.powf(-12.0 / 20.0)).abs() < 0.001);
+        assert!((level_gain(1.0) - 1.0).abs() < 1e-6);
+        assert_eq!(level_gain(0.0), 0.0);
     }
 
     #[test]

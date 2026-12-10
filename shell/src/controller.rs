@@ -628,7 +628,10 @@ pub fn apply_volumes(ui: &AppWindow) {
     if LIVE_AUDIO.with(|l| l.get()) {
         sys_set_volume(hw);
     }
-    crate::player::set_media_gain(sys::volume_ratio(media, hw));
+    // with the volume before the mix the media level is the softvol's and
+    // the music plays at full share
+    let share = if sys::soft_volume() { 1.0 } else { sys::volume_ratio(media, hw) };
+    crate::player::set_media_gain(share);
 }
 
 /// A system sound at volume v: the hardware goes up for it if needed, the
@@ -636,6 +639,12 @@ pub fn apply_volumes(ui: &AppWindow) {
 pub fn play_system(sound: crate::feedback::Sound, v: f32) {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.001 {
+        return;
+    }
+    // volume before the mix (the Lumia): the sound at its own level past
+    // the media volume, the codec and the music untouched
+    if sys::soft_volume() {
+        crate::feedback::play(sound, sys::level_gain(v));
         return;
     }
     let mut hw = HW_LEVEL.with(|h| h.get());
