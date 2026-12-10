@@ -1505,7 +1505,15 @@ pub fn audio_route() {
     let have = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| t.lines().next().map(str::to_string));
     if have.as_deref() != Some(want.as_str()) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
         alsa_reload();
+        ROUTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// Bumped at every new sound output: the players open theirs again
+static ROUTE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn audio_route_gen() -> u32 {
+    ROUTE_GEN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// alsa-lib reads its configuration once per process and afterwards only

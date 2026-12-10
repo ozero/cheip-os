@@ -68,6 +68,10 @@ mod stub {
             self.playing = false;
             self.pos.set(0.0);
         }
+        pub fn halt(&mut self) {
+            self.playing = false;
+        }
+        pub fn reopen(&mut self) {}
         pub fn position(&self) -> u64 {
             self.pos.get() as u64
         }
@@ -102,6 +106,9 @@ pub struct Player {
     playbin: gst::Element,
     _sink: gst_app::AppSink,
     playing: bool,
+    /// Stopped by an output error at (position, duration): play goes on
+    /// from there, on the output of that moment
+    held: std::cell::Cell<Option<(gst::ClockTime, u64)>>,
 }
 
 /// Media volume of the players, against the hardware level (the system
@@ -162,11 +169,12 @@ impl Player {
         }
         playbin.set_property("volume", gain());
         PLAYBINS.lock().unwrap_or_else(|e| e.into_inner()).push(playbin.downgrade());
-        Ok(Player { playbin, _sink: sink, playing: false })
+        Ok(Player { playbin, _sink: sink, playing: false, held: Default::default() })
     }
 
     pub fn load(&mut self, path: &Path) -> Result<(), String> {
         let uri = media::file_uri(path).ok_or("percorso non valido")?;
+        self.held.set(None);
         let _ = self.playbin.set_state(gst::State::Null);
         self.playbin.set_property("uri", &uri);
         self.playbin.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
@@ -176,6 +184,7 @@ impl Player {
 
     /// A stream or a podcast episode on the network (http, https)
     pub fn load_uri(&mut self, uri: &str) -> Result<(), String> {
+        self.held.set(None);
         let _ = self.playbin.set_state(gst::State::Null);
         self.playbin.set_property("uri", uri);
         self.playbin.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
@@ -188,24 +197,89 @@ impl Player {
     }
 
     pub fn set_playing(&mut self, play: bool) {
+        if play {
+            if let Some((at, _)) = self.held.take() {
+                self.start_at(at, true);
+                self.playing = true;
+                return;
+            }
+        } else if self.held.get().is_some() {
+            return;
+        }
         let _ = self.playbin.set_state(if play { gst::State::Playing } else { gst::State::Paused });
         self.playing = play;
     }
 
     pub fn stop(&mut self) {
+        self.held.set(None);
         let _ = self.playbin.set_state(gst::State::Null);
         self.playing = false;
     }
 
+    /// The audio output failed (Bluetooth headphones gone): the pipeline is
+    /// closed, or it ran on with no clock and raced to the end in silence
+    /// (Lumia 636, 10/12). The place is kept for play
+    pub fn halt(&mut self) {
+        if self.held.get().is_none() {
+            let at = self.playbin.query_position::<gst::ClockTime>().unwrap_or(gst::ClockTime::ZERO);
+            self.held.set(Some((at, self.duration())));
+        }
+        let _ = self.playbin.set_state(gst::State::Null);
+        self.playing = false;
+    }
+
+    /// The sound output changed (Bluetooth headphones on or off): ALSA is
+    /// only asked when the sink opens, so close it and open it again where
+    /// it was, playing or paused as before. Streams with no length (radio)
+    /// start again live
+    pub fn reopen(&mut self) {
+        if self.held.get().is_some() || self.playbin.current_state() == gst::State::Null {
+            return;
+        }
+        let at = self.playbin.query_position::<gst::ClockTime>().unwrap_or(gst::ClockTime::ZERO);
+        let seekable = self.duration() > 0;
+        let _ = self.playbin.set_state(gst::State::Null);
+        if seekable {
+            self.start_at(at, self.playing);
+        } else {
+            let _ = self.playbin.set_state(if self.playing { gst::State::Playing } else { gst::State::Paused });
+        }
+    }
+
+    /// Open the sink again from NULL and go on at `at`: the seek needs the
+    /// pipeline prerolled (PAUSED), a local file gets there at once
+    fn start_at(&self, at: gst::ClockTime, play: bool) {
+        let _ = self.playbin.set_state(gst::State::Paused);
+        let _ = self.playbin.state(gst::ClockTime::from_seconds(3));
+        if at > gst::ClockTime::ZERO {
+            let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, at);
+        }
+        if play {
+            let _ = self.playbin.set_state(gst::State::Playing);
+        }
+    }
+
     pub fn position(&self) -> u64 {
+        if let Some((at, _)) = self.held.get() {
+            return at.seconds();
+        }
         self.playbin.query_position::<gst::ClockTime>().map(|t| t.seconds()).unwrap_or(0)
     }
 
     pub fn duration(&self) -> u64 {
+        if let Some((_, d)) = self.held.get() {
+            return d;
+        }
         self.playbin.query_duration::<gst::ClockTime>().map(|t| t.seconds()).unwrap_or(0)
     }
 
     pub fn seek_fraction(&self, f: f32) {
+        // stopped by an output error: only the place to go on from moves
+        if let Some((_, d)) = self.held.get() {
+            let t = gst::ClockTime::from_nseconds((d as f64 * 1e9 * f.clamp(0.0, 1.0) as f64) as u64);
+            self.held.set(Some((t, d)));
+            return;
+        }
         let d = self.playbin.query_duration::<gst::ClockTime>().unwrap_or(gst::ClockTime::ZERO);
         let t = gst::ClockTime::from_nseconds((d.nseconds() as f64 * f.clamp(0.0, 1.0) as f64) as u64);
         let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, t);
