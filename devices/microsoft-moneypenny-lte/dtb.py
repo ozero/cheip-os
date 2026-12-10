@@ -23,6 +23,10 @@ from the moneypenny DTB that linux-postmarketos-qcom-msm8226 ships:
    vibrator node is off.
 6. BLSP1 QUP4 removed: nothing on that bus on the 636, and the boot I2C
    scan hung on it.
+7. Boot framebuffer without its power domain, so a suspend leaves the
+   display pipe running (cheip-sleepd only sleeps with it gone).
+8. Backlight: the PMIC WLED, with the settings the UEFI left in it (needs
+   the qcom-wled module).
 
 Then scripts/dtb-lumia.py adds what every MSM8x26 Lumia needs (SMP through
 the parking protocol, GPU, Wi-Fi, audio). The parking mailboxes in the 636
@@ -86,6 +90,25 @@ def edit(dts):
     vib = dts.index("\t\t\t\tvibrator@c000 {")
     end = dts.index("\t\t\t\t};\n", vib)
     dts = dts[:vib] + dts[vib:end].replace('status = "okay";', 'status = "disabled";') + dts[end:]
+    # Backlight: the PMIC's WLED (PM8226 at 0xd800, as ACPI's PMICWLED), so
+    # Linux can dim it and switch it off with the screen; without it the
+    # backlight stayed on as the UEFI left it, asleep too. The values are
+    # the ones the UEFI set, read from the registers (12/11): boost limit
+    # 525 mA, OVP 27 V, 800 kHz, two strings at 25 mA, CABC, 0x999 bright
+    dts = replace_once(dts, "\t\t\t\tvibrator@c000 {",
+                       "\t\t\t\twled@d800 {\n"
+                       "\t\t\t\t\tcompatible = \"qcom,pm8941-wled\";\n"
+                       "\t\t\t\t\treg = <0xd800>;\n"
+                       "\t\t\t\t\tlabel = \"backlight\";\n"
+                       "\t\t\t\t\tqcom,current-boost-limit = <0x20d>;\n"
+                       "\t\t\t\t\tqcom,current-limit = <0x19>;\n"
+                       "\t\t\t\t\tqcom,ovp = <0x1b>;\n"
+                       "\t\t\t\t\tqcom,switching-freq = <0x320>;\n"
+                       "\t\t\t\t\tqcom,num-strings = <0x02>;\n"
+                       "\t\t\t\t\tqcom,cabc;\n"
+                       "\t\t\t\t\tdefault-brightness = <0x999>;\n"
+                       "\t\t\t\t};\n\n"
+                       "\t\t\t\tvibrator@c000 {")
     dts = replace_once(dts, "\tsoc {\n",
                        "\tvibrator {\n\t\tcompatible = \"regulator-haptic\";\n"
                        f"\t\thaptic-supply = <{ph:#x}>;\n"
@@ -98,6 +121,17 @@ def edit(dts):
     start = dts.index("\t\ti2c@f9926000 {\n")
     end = dts.index("\n\t\t};\n", start) + len("\n\t\t};\n")
     dts = dts[:start] + dts[end:]
+    # Boot framebuffer: no power domain. Its MDSS domain is the one the
+    # screen runs on (the pipe the UEFI left running), and with the
+    # framebuffer in it the kernel switched it off in every suspend: the
+    # display pipe and DSI lost their setup and the screen stayed black
+    # after waking (12/11). Without a device in it the domain stays on
+    # (pd_ignore_unused keeps it on at boot as well)
+    fb = dts.index("\t\tframebuffer@3200000 {\n\t\t\tcompatible = \"simple-framebuffer\";")
+    end = dts.index("\t\t};\n", fb)
+    if dts[fb:end].count("\t\t\tpower-domains = <0x02 0x01>;\n") != 1:
+        raise SystemExit("expected the MDSS power domain in the boot framebuffer node")
+    dts = dts[:fb] + dts[fb:end].replace("\t\t\tpower-domains = <0x02 0x01>;\n", "") + dts[end:]
     anchor = "\t\t\ttouchscreen-default-state {"
     return replace_once(dts, anchor, HOG + anchor)
 
