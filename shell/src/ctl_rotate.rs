@@ -30,14 +30,26 @@ fn read(dir: &std::path::Path, axis: &str) -> Option<f32> {
 }
 
 /// "a, b, c; d, e, f; g, h, i" from in_mount_matrix (identity when missing)
+///
+/// kxcjk-1013 (the Lumias' Kionix) names the file in_accel_mount_matrix and
+/// went unread: orientation() and roll_deg() were tuned on the Lumia 735's
+/// raw readings. Its matrix (1, -1, 1 on the diagonal) is applied with the
+/// y row turned back, so the 735 reads exactly as before and a Lumia whose
+/// chip sits another way round (the 636: -1, 1, 1) reads like the 735
 fn mount_matrix(dir: &std::path::Path) -> [[f32; 3]; 3] {
     let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let Ok(t) = std::fs::read_to_string(dir.join("in_mount_matrix")) else { return id };
-    let v: Vec<f32> = t.split(|c| c == ',' || c == ';').filter_map(|x| x.trim().parse().ok()).collect();
-    if v.len() != 9 {
-        return id;
+    let parse = |t: String| -> Option<[[f32; 3]; 3]> {
+        let v: Vec<f32> = t.split(|c| c == ',' || c == ';').filter_map(|x| x.trim().parse().ok()).collect();
+        (v.len() == 9).then(|| [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]])
+    };
+    if let Ok(t) = std::fs::read_to_string(dir.join("in_mount_matrix")) {
+        return parse(t).unwrap_or(id);
     }
-    [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]]
+    let Some(mut m) = std::fs::read_to_string(dir.join("in_accel_mount_matrix")).ok().and_then(parse) else { return id };
+    for c in &mut m[1] {
+        *c = -*c;
+    }
+    m
 }
 
 /// How far the phone leans from level, in degrees (0 = upright or exactly
