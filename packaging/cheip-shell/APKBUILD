@@ -105,6 +105,11 @@ package() {
 		install -Dm644 "$f" "$pkgdir"/usr/share/plymouth/themes/cheip/"$(basename "$f")"
 	done
 	install -Dm755 scripts/dtb-lumia.py "$pkgdir"/usr/libexec/cheip/dtb-lumia.py
+	# Noto CJK (dependency of postmarketos-ui-cheip): the Japanese cut first,
+	# Korean and Chinese pages keep their own
+	install -Dm644 system/fonts/66-cheip-noto-cjk-jp.conf "$pkgdir"/usr/share/fontconfig/conf.avail/66-cheip-noto-cjk-jp.conf
+	mkdir -p "$pkgdir"/etc/fonts/conf.d
+	ln -s /usr/share/fontconfig/conf.avail/66-cheip-noto-cjk-jp.conf "$pkgdir"/etc/fonts/conf.d/66-cheip-noto-cjk-jp.conf
 	install -Dm644 system/cheip-wifi.conf "$pkgdir"/etc/NetworkManager/conf.d/cheip-wifi.conf
 	install -Dm644 keys/claude-dev.pub "$pkgdir"/usr/share/cheip/claude-dev.pub
 	install -Dm644 system/cheip-gpu.modprobe "$pkgdir"/etc/modprobe.d/cheip-gpu.conf
