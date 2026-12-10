@@ -87,6 +87,8 @@ package() {
 	install -Dm755 system/cheip-firmware.initd "$pkgdir"/etc/init.d/cheip-firmware
 	install -Dm755 system/cheip-usb "$pkgdir"/usr/libexec/cheip/cheip-usb
 	install -Dm755 system/cheip-usb.initd "$pkgdir"/etc/init.d/cheip-usb
+	install -Dm755 system/cheip-sleepd "$pkgdir"/usr/libexec/cheip/cheip-sleepd
+	install -Dm755 system/cheip-sleepd.initd "$pkgdir"/etc/init.d/cheip-sleepd
 	install -Dm755 system/cheip-gpu "$pkgdir"/usr/libexec/cheip/cheip-gpu
 	install -Dm755 tools/gpuflip/cheip-gpuflip "$pkgdir"/usr/libexec/cheip/cheip-gpuflip
 	install -Dm644 system/www/index.html "$pkgdir"/usr/share/cheip/www/index.html

@@ -1,0 +1,102 @@
+#!/bin/sh
+# Lumia (MSM8x26): true sleep (s2idle) while the screen is off.
+#
+# Cheip OS only turns the screen black and slows the CPU; everything else
+# stays awake. In s2idle user space and the devices stop: Wi-Fi leaves the
+# network and comes back about 1.5 s after waking (Lumia 636, 12/11).
+# The CPU cores still only reach WFI (no cpuidle with the parking protocol).
+#
+# The phone sleeps when ALL of these hold:
+#   - the shell says the screen is off (/run/cheip-screen-off), for 30 s
+#   - no charger or PC on the cable
+#   - no sound on the sound card or on Bluetooth headphones
+#   - no alarm, snooze or timer due in the next minute (the shell writes
+#     the time in $XDG_RUNTIME_DIR/cheip-next-wake)
+#   - /var/lib/cheip/nosleep does not exist (the off switch)
+# The power key, the charger and the clock wake it: at the latest every
+# 15 minutes, and 20 s before an alarm or a timer so the shell rings it.
+#
+# Only where the screen survives a sleep: the boot framebuffer must not sit
+# in the display's power domain, or the kernel switches the domain off in
+# every suspend and the screen stays black after waking (the Lumia 636 tree
+# drops it, devices/microsoft-moneypenny-lte/dtb.py; the 735's still has it).
+LOG=/var/log/cheip-sleep.txt
+OFF=/run/cheip-screen-off
+WAIT=30      # s of screen off before the first sleep
+AWAKE=8      # s awake after every wake-up, so a key press reaches the shell
+PERIOD=900   # s: longest sleep in one go
+EARLY=20     # s: awake this long before an alarm or a timer
+
+log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG"; }
+idle_forever() { log "$*: not sleeping"; while :; do sleep 3600; done; }
+
+[ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 200000 ] && mv -f "$LOG" "$LOG.old"
+log "start (pid $$)"
+grep -qaE 'qcom,msm8(2|9)26' /proc/device-tree/compatible 2>/dev/null || idle_forever "not a Lumia"
+for fb in /proc/device-tree/chosen/framebuffer@*; do
+	[ -e "$fb/power-domains" ] && idle_forever "boot framebuffer in the display power domain (the screen would not come back)"
+done
+grep -qw freeze /sys/power/state 2>/dev/null || idle_forever "no s2idle in this kernel"
+
+on_cable() {
+	for p in /sys/class/power_supply/*; do
+		case "$(cat "$p/type" 2>/dev/null)" in
+		USB*|Mains|Wireless) [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && return 0 ;;
+		esac
+	done
+	return 1
+}
+sound_on() {
+	grep -qs "state: RUNNING" /proc/asound/card*/pcm*/sub*/status && return 0
+	# Bluetooth headphones: the stream never shows in /proc/asound
+	for p in $(bluealsactl -q list-pcms 2>/dev/null); do
+		bluealsactl -q info "$p" 2>/dev/null | grep -q "Running: true" && return 0
+	done
+	return 1
+}
+# seconds since 1970 of the next alarm, snooze or timer, 0 for none
+next_wake() {
+	n=0
+	for f in /run/user/*/cheip-next-wake; do
+		v=$(cat "$f" 2>/dev/null)
+		case "$v" in ''|*[!0-9]*) continue ;; esac
+		[ "$v" -gt 0 ] && { [ "$n" = 0 ] || [ "$v" -lt "$n" ]; } && n=$v
+	done
+	echo "$n"
+}
+may_sleep() {
+	[ -e "$OFF" ] || return 1
+	[ -e /var/lib/cheip/nosleep ] && return 1
+	on_cable && return 1
+	sound_on && return 1
+	return 0
+}
+
+since=0
+while :; do
+	if ! may_sleep; then since=0; sleep 5; continue; fi
+	since=$((since + 5))
+	if [ "$since" -lt "$WAIT" ]; then sleep 5; continue; fi
+	secs=$PERIOD
+	nw=$(next_wake)
+	if [ "$nw" -gt 0 ]; then
+		left=$((nw - $(date +%s) - EARLY))
+		# an alarm or a timer within the minute: stay awake for it
+		if [ "$left" -lt 30 ]; then sleep 5; continue; fi
+		[ "$left" -lt "$secs" ] && secs=$left
+	fi
+	before=$(cat /sys/power/suspend_stats/success 2>/dev/null)
+	t0=$(date +%s)
+	rtcwake -m freeze -s "$secs" >/dev/null 2>&1
+	t1=$(date +%s)
+	after=$(cat /sys/power/suspend_stats/success 2>/dev/null)
+	if [ "$after" = "$before" ]; then
+		log "sleep refused (fail $(cat /sys/power/suspend_stats/fail 2>/dev/null), last $(cat /sys/power/suspend_stats/last_failed_dev 2>/dev/null)): waiting 60 s"
+		sleep 60
+	else
+		log "slept $((t1 - t0)) s of $secs"
+	fi
+	# awake for a moment: a power key press turns the screen on in this time
+	sleep "$AWAKE"
+	since=$WAIT
+done

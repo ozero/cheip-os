@@ -1472,6 +1472,27 @@ thread_local! {
     pub static HAS_AUDIO: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
+/// The screen on for something to see now (an alarm or a timer ringing),
+/// as the power key turns it on
+pub fn wake_screen() {
+    let (Some(ui), Some(st)) = (ui_handle(), STATE.with(|s| s.borrow().clone())) else { return };
+    let Ok(mut s) = st.try_borrow_mut() else { return };
+    if !s.screen_off {
+        return;
+    }
+    s.screen_off = false;
+    crate::keys::touch_activity();
+    let g = ui.global::<Shell>();
+    g.set_screen_off(false);
+    crate::ctl_bright::screen_on();
+    if s.live {
+        sys::set_screen(true);
+        std::thread::spawn(|| {
+            sys::helper(&["ui", "on"]);
+        });
+    }
+}
+
 /// Charger cable state from a fast watcher (0 unknown, 1 unplugged, 2 plugged):
 /// the battery reading comes every 5 s, the cable must react at once
 static PLUGGED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
