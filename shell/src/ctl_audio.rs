@@ -52,6 +52,8 @@ thread_local! {
     static NOW: RefCell<Option<Now>> = const { RefCell::new(None) };
     static ORDER: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static ROUTE_SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// When a lost Bluetooth relay last sent for a new output
+    static RELAY_ASKED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
 fn cache() -> PathBuf {
@@ -207,16 +209,43 @@ fn tick(ui: &AppWindow) {
     // a new sound output (Bluetooth headphones on or off): the song goes on
     // there from the same place
     let route = crate::system::audio_route_gen();
+    let a = ui.global::<Audio>();
     if ROUTE_SEEN.with(|r| r.replace(route)) != route {
+        // the headphones went: pause where it was, like on Android, not on
+        // out loud from the speaker
+        let lost = crate::system::audio_route_lost(route);
         PLAYER.with(|p| {
             if let Some(p) = p.borrow_mut().as_mut() {
-                p.reopen();
+                if lost {
+                    p.halt();
+                } else {
+                    p.reopen();
+                }
             }
         });
+        if lost && a.get_playing() {
+            a.set_playing(false);
+            a.set_buffering(false);
+        }
     }
-    let a = ui.global::<Audio>();
     if !a.get_active() {
         return;
+    }
+    // the Bluetooth relay quit (headphones off or out of reach): the music
+    // plays into the loopback with nobody there. Find the output now, not
+    // at the 15 s check
+    #[cfg(feature = "native")]
+    if a.get_playing() && crate::system::bt_relay_lost() {
+        let due = RELAY_ASKED.with(|t| {
+            let due = t.get().is_none_or(|at| at.elapsed().as_secs() >= 3);
+            if due {
+                t.set(Some(std::time::Instant::now()));
+            }
+            due
+        });
+        if due {
+            std::thread::spawn(crate::system::audio_route);
+        }
     }
     let (pos, dur, ev) = PLAYER.with(|p| {
         let p = p.borrow();
