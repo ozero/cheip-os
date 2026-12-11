@@ -831,10 +831,20 @@ case "${1:-}" in
 		;;
 	i2cscan)
 		# read only: which addresses answer on every I2C bus (finding the
-		# light sensor); kept for the phone report
+		# light sensor); kept for the phone report. Not the camera bus (CCI):
+		# its sensors answer only while the camera driver powers them, and
+		# every silent address costs the controller a 100 ms timeout and a
+		# kernel error line, 112 of them a scan
 		python3 - > /var/log/cheip-i2c.txt 2>&1 <<'PY' || true
 import fcntl, os, glob
 for dev in sorted(glob.glob("/dev/i2c-*")):
+    try:
+        with open("/sys/class/i2c-dev/%s/name" % os.path.basename(dev)) as f:
+            name = f.read().strip()
+    except OSError:
+        name = ""
+    if "CCI" in name:
+        print(dev, "skipped,", name); continue
     try:
         fd = os.open(dev, os.O_RDWR)
     except OSError as e:
