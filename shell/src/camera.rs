@@ -321,11 +321,9 @@ mod real {
             F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
         {
             if let Some(nodes) = raw_nodes(cam) {
-                if rec.is_some() {
-                    return Err("video is not ready on this camera yet".into());
-                }
-                let raw = crate::camera_raw::Preview::start(&nodes?, rot, mirror, on_frame)?;
-                return Ok(Preview { pipe: None, raw: Some(raw), recording: false, started: Instant::now() });
+                let recording = rec.is_some();
+                let raw = crate::camera_raw::Preview::start(&nodes?, rot, mirror, rec, on_frame)?;
+                return Ok(Preview { pipe: None, raw: Some(raw), recording, started: Instant::now() });
             }
             if !media::gst_ready() {
                 return Err("GStreamer not available".into());
