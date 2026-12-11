@@ -52,7 +52,7 @@ fn thread_cpu_ms() -> f64 {
 
 impl GlContextWrapper {
     fn new(gbm_display: &Rc<GbmDisplay>) -> Result<Self, PlatformError> {
-        let (width, height) = (crate::display::mdpdisplay::WIDTH, crate::display::mdpdisplay::HEIGHT);
+        let (width, height) = (crate::display::mdpdisplay::width(), crate::display::mdpdisplay::height());
         let width: std::num::NonZeroU32 = width.try_into().map_err(|_| {
             format!("Attempting to create window surface with an invalid width: {}", width)
         })?;
@@ -335,8 +335,8 @@ impl FemtoVGMdpRendererAdapter {
     fn try_new() -> Result<Box<dyn crate::fullscreenwindowadapter::FullscreenRenderer>, PlatformError> {
         let egl_display = Rc::new(GbmDisplay::new()?);
         let size = i_slint_core::api::PhysicalSize::new(
-            crate::display::mdpdisplay::WIDTH,
-            crate::display::mdpdisplay::HEIGHT,
+            crate::display::mdpdisplay::width(),
+            crate::display::mdpdisplay::height(),
         );
         let renderer = Box::new(Self {
             renderer: i_slint_renderer_femtovg::FemtoVGRenderer::new(GlContextWrapper::new(
