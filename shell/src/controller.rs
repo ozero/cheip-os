@@ -4365,10 +4365,17 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                 }
             }
             // Sound output follows the Bluetooth headphones: they reconnect on
-            // their own once trusted, so check every 15 s (bluetoothctl is cheap)
-            std::thread::spawn(|| loop {
-                sys::audio_route();
-                std::thread::sleep(std::time::Duration::from_secs(15));
+            // their own once trusted, so check every 15 s (bluetoothctl is cheap).
+            // The first time the file is written whatever it says: a file from
+            // before (an update, headphones connected across a restart) can
+            // name the same output in an older form, straight to BlueALSA
+            // rather than through the relay
+            std::thread::spawn(|| {
+                sys::audio_route_again();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    sys::audio_route();
+                }
             });
         }
         let _ = size; // display size option removed: the default scale stays

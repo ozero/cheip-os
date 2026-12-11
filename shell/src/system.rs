@@ -1530,24 +1530,39 @@ static LAST_VOLUME: AtomicU32 = AtomicU32::new(0x3f19999a); // 0.6
 /// The route the codec was last put at the top for
 static TOP_GEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
+/// The card that holds Cheip Media in an asound.conf: the phone's codec
+/// card (L735), or the loopback of the Bluetooth relay
+pub fn soft_volume_card(conf: &str) -> Option<String> {
+    let at = conf.find("pcm.cheipmedia")?;
+    conf[at..].lines().find_map(|l| l.trim().strip_prefix("card ").map(|c| c.trim().to_string()))
+}
+
 /// Cheip Media at level v, on the 41 steps of the softvol (1 dB each, 0 is
 /// silence). The control appears when the pcm is first opened: open it
-/// once if it is not there yet
+/// once if it is not there yet. The level is set before the output goes to
+/// the top, so the output never plays raised under an older, louder level
 fn set_soft_volume(v: f32) {
-    let gen = audio_route_gen();
-    if TOP_GEN.swap(gen, Ordering::Relaxed) != gen {
-        run("amixer", &["-q", "--", "set", "RX3 Digital", &format!("{SPK_TOP_DB}dB")]);
-        for c in ["RX1 Digital", "RX2 Digital"] {
-            run("amixer", &["-q", "--", "set", c, &format!("{HP_TOP_DB}dB")]);
-        }
-    }
+    let card = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| soft_volume_card(&t)).unwrap_or_else(|| "L735".into());
     let db = level_to_db(v);
     let raw = if db <= -84 { 0 } else { db + 40 };
     let val = raw.clamp(0, 40).to_string();
-    let set = || run("amixer", &["-q", "-c", "L735", "cset", "name=Cheip Media", &val]);
+    let set = || run("amixer", &["-q", "-c", &card, "cset", "name=Cheip Media", &val]);
     if !set() {
         run("aplay", &["-q", "-D", "cheipmedia", "-t", "raw", "-f", "S16_LE", "-c", "2", "-r", "48000", "/dev/null"]);
         set();
+    }
+    let gen = audio_route_gen();
+    if TOP_GEN.swap(gen, Ordering::Relaxed) != gen {
+        if card == "L735" {
+            run("amixer", &["-q", "--", "set", "RX3 Digital", &format!("{SPK_TOP_DB}dB")]);
+            for c in ["RX1 Digital", "RX2 Digital"] {
+                run("amixer", &["-q", "--", "set", c, &format!("{HP_TOP_DB}dB")]);
+            }
+        } else if let Some(ctl) = mixer_control() {
+            // relayed to Bluetooth headphones: their own volume at the top,
+            // the level is Cheip Media's like on the phone
+            run("amixer", &["-q", "-M", "set", &ctl, "100%"]);
+        }
     }
 }
 
@@ -1695,12 +1710,30 @@ pub fn audio_route_again() {
 }
 
 fn route_audio(again: bool) {
+    // the 15 s check, a player that lost its output and a Bluetooth change
+    // may all ask at once: one at a time, the others have nothing left to
+    // do. A forced one (the sound card came late) waits its turn: the one
+    // running may have looked before the card was there
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _busy = if again {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner())
+    } else {
+        match BUSY.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        }
+    };
     let bt = bt_audio_sink();
     let want = asound_mark(bt.as_deref());
     let have = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| t.lines().next().map(str::to_string));
-    if (again || have.as_deref() != Some(want.as_str())) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
+    let was_bt = have.as_deref().is_some_and(|h| h.starts_with("# Cheip OS: sound goes to Bluetooth"));
+    if (again || have.as_deref() != Some(want.as_str()) || bt_relay_lost()) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
         alsa_reload();
-        ROUTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let gen = ROUTE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+        if was_bt && bt.is_none() {
+            LOST_GEN.store(gen, Ordering::Relaxed);
+        }
         // the media level on the new output (softvol or the headphones')
         set_volume(f32::from_bits(LAST_VOLUME.load(Ordering::Relaxed)));
     }
@@ -1708,9 +1741,32 @@ fn route_audio(again: bool) {
 
 /// Bumped at every new sound output: the players open theirs again
 static ROUTE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The output generation that came when the Bluetooth headphones went
+static LOST_GEN: AtomicU32 = AtomicU32::new(u32::MAX);
 
 pub fn audio_route_gen() -> u32 {
     ROUTE_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The output `gen` came because the Bluetooth headphones went: music
+/// pauses rather than going on out loud from the speaker. Over the relay
+/// nothing fails on the player's side to stop it (the loopback is always
+/// there), as it did when it played straight to the headphones
+pub fn audio_route_lost(gen: u32) -> bool {
+    LOST_GEN.load(Ordering::Relaxed) == gen
+}
+
+/// The Bluetooth relay (alsaloop, from the helper) is set in asound.conf
+/// but not running: the headphones' PCM went (link lost, switched off) and
+/// alsaloop quit. Everything played into the loopback would go nowhere
+pub fn bt_relay_lost() -> bool {
+    let relayed = fs::read_to_string(ASOUND_CONF).map(|t| t.contains("\n# relayed:")).unwrap_or(false);
+    relayed && !relay_running(fs::read_to_string("/run/cheip-btrelay.pid").ok().as_deref())
+}
+
+pub fn relay_running(pid: Option<&str>) -> bool {
+    pid.and_then(|p| p.trim().parse::<u32>().ok())
+        .is_some_and(|p| fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "alsaloop"))
 }
 
 /// alsa-lib reads its configuration once per process and afterwards only
@@ -1831,6 +1887,25 @@ mod tests {
         assert!((level_gain(0.7) - 10f32.powf(-12.0 / 20.0)).abs() < 0.001);
         assert!((level_gain(1.0) - 1.0).abs() < 1e-6);
         assert_eq!(level_gain(0.0), 0.0);
+    }
+
+    #[test]
+    fn soft_volume_card_from_conf() {
+        let phone = "# Cheip OS: sound goes to the phone, v3\npcm.cheipmix {\n\tslave {\n\t\tpcm \"hw:L735,0\"\n\t}\n}\npcm.cheipmedia {\n\ttype softvol\n\tcontrol {\n\t\tname \"Cheip Media\"\n\t\tcard L735\n\t}\n}\n";
+        assert_eq!(soft_volume_card(phone).as_deref(), Some("L735"));
+        let bt = "# Cheip OS: sound goes to Bluetooth AA:BB:CC:DD:EE:FF\n# relayed: dmix on the loopback, alsaloop to BlueALSA\npcm.cheipmedia {\n\ttype softvol\n\tslave.pcm \"cheipmix\"\n\tcontrol {\n\t\tname \"Cheip Media\"\n\t\tcard Loopback\n\t}\n}\n";
+        assert_eq!(soft_volume_card(bt).as_deref(), Some("Loopback"));
+        // straight to BlueALSA: no volume before the mix
+        assert_eq!(soft_volume_card("pcm.!default {\n\ttype plug\n\tslave.pcm \"bluealsa\"\n}\n"), None);
+    }
+
+    #[test]
+    fn relay_running_needs_a_live_alsaloop() {
+        assert!(!relay_running(None));
+        assert!(!relay_running(Some("")));
+        assert!(!relay_running(Some("not a pid")));
+        // this test's own process is not alsaloop
+        assert!(!relay_running(Some(&std::process::id().to_string())));
     }
 
     #[test]

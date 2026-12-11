@@ -784,6 +784,12 @@ case "${1:-}" in
 		# ALSA "default" for every app (the shell asks: it is a normal user and
 		# /etc is not its to write). phone, or the MAC of Bluetooth headphones
 		t="${2:-}"
+		# The relay to Bluetooth headphones (below): alsaloop, one at a time
+		relay_pid=/run/cheip-btrelay.pid
+		relay_stop() {
+			start-stop-daemon --stop --quiet --pidfile "$relay_pid" --exec /usr/bin/alsaloop >/dev/null 2>&1 || true
+			rm -f "$relay_pid"
+		}
 		case "$t" in
 			phone)
 				if grep -q "Lumia 735" /proc/asound/cards 2>/dev/null; then
@@ -842,11 +848,84 @@ case "${1:-}" in
 				fi
 				;;
 			[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f])
-				printf '%s\n' "# Cheip OS: sound goes to Bluetooth $t" "defaults.bluealsa.device \"$t\"" 'defaults.bluealsa.profile "a2dp"' 'pcm.!default {' '	type plug' '	slave.pcm "bluealsa"' '}' 'ctl.!default {' '	type bluealsa' '}' > /etc/asound.conf.new
+				# BlueALSA takes one client per headphones: with music on, a
+				# notification failed with "output device error" (Lumia 636,
+				# 10/12). So every app plays into a dmix on a loopback card and
+				# alsaloop carries the mix to the headphones. alsaloop follows
+				# the loopback: with nothing playing it sends nothing and the
+				# headphones' stream is not running (sleep goes on). The volume
+				# is set before the mix as on the phone (softvol "Cheip Media"
+				# on the loopback card), the headphones' own at the top. No
+				# loopback in the kernel: straight to BlueALSA, one sound at a
+				# time, as before
+				relay_stop
+				relay=0
+				if modprobe snd-aloop id=Loopback pcm_substreams=1 >/dev/null 2>&1 && [ -e /proc/asound/Loopback ] && [ -x /usr/bin/alsaloop ]; then
+					# alsaloop quits when the headphones' PCM is not there
+					# yet (it comes a moment after the connection)
+					d=$(printf '%s' "$t" | tr : _)
+					i=0
+					until bluealsactl -q list-pcms 2>/dev/null | grep -q "dev_$d/a2dpsrc/sink" || [ $i -ge 10 ]; do
+						sleep 0.5; i=$((i + 1))
+					done
+					start-stop-daemon --start --quiet --background --make-pidfile --pidfile "$relay_pid" --exec /usr/bin/alsaloop -- \
+						-C hw:Loopback,1,0 -P "plug:'bluealsa:DEV=$t,PROFILE=a2dp'" -f S16_LE -c 2 -r 48000 -t 200000 -S 0 -z >/dev/null 2>&1 || true
+					sleep 1
+					kill -0 "$(cat "$relay_pid" 2>/dev/null)" 2>/dev/null && relay=1
+				fi
+				if [ $relay = 1 ]; then
+					cat > /etc/asound.conf.new <<-EOF
+					# Cheip OS: sound goes to Bluetooth $t
+					# relayed: dmix on the loopback, alsaloop to BlueALSA
+					defaults.bluealsa.device "$t"
+					defaults.bluealsa.profile "a2dp"
+					pcm.cheipmix {
+						type dmix
+						ipc_key 573149
+						ipc_perm 0666
+						slave {
+							pcm "hw:Loopback,0,0"
+							format S16_LE
+							rate 48000
+							channels 2
+							period_size 1024
+							buffer_size 8192
+						}
+					}
+					pcm.cheipmedia {
+						type softvol
+						slave.pcm "cheipmix"
+						control {
+							name "Cheip Media"
+							card Loopback
+						}
+						min_dB -40.0
+						max_dB 0.0
+						resolution 41
+					}
+					pcm.!default {
+						type plug
+						slave.pcm "cheipmedia"
+					}
+					pcm.cheipsystem {
+						type plug
+						slave.pcm "cheipmix"
+					}
+					ctl.!default {
+						type bluealsa
+					}
+					EOF
+				else
+					relay_stop
+					printf '%s\n' "# Cheip OS: sound goes to Bluetooth $t" "defaults.bluealsa.device \"$t\"" 'defaults.bluealsa.profile "a2dp"' 'pcm.!default {' '	type plug' '	slave.pcm "bluealsa"' '}' 'ctl.!default {' '	type bluealsa' '}' > /etc/asound.conf.new
+				fi
 				;;
 			*) echo "uso: audio-route phone|MAC" >&2; exit 2 ;;
 		esac
 		chmod 644 /etc/asound.conf.new && mv /etc/asound.conf.new /etc/asound.conf
+		# back on the phone: the relay goes, after the file, so no new
+		# stream finds the loopback with nobody reading it
+		if [ "$t" = phone ]; then relay_stop; fi
 		;;
 	devname)
 		# The device's name (Settings > About): what Bluetooth and the network
