@@ -177,52 +177,24 @@ fn raw10(row: &[u8], c: usize) -> u16 {
     ((row[base + i] as u16) << 2) | ((row[base + 4] as u16 >> (2 * i)) & 3)
 }
 
-/// Detect isolated leaky/defect columns from a single frame's per-column
-/// means by requiring a column to exceed BOTH its left same-parity median
-/// (-6,-4,-2) and its right same-parity median (+2,+4,+6) by `thresh`.
-/// Monotonic gradients and edges never trigger, and if >15% of columns
-/// trigger (e.g. fine vertical stripes), none are touched.
-pub fn detect_defect_cols(col_means: &[f32], thresh: f32) -> Vec<bool> {
-    let w = col_means.len();
-    let mut bad = vec![false; w];
-    if w < 6 {
-        return bad;
+/// Exact median of 5 integers (9-compare Bose-Nelson network, branchless min/max)
+#[inline(always)]
+fn median5(a: i32, b: i32, c: i32, d: i32, e: i32) -> i32 {
+    #[inline(always)]
+    fn mm(x: i32, y: i32) -> (i32, i32) {
+        if x < y { (x, y) } else { (y, x) }
     }
-    let mut count = 0usize;
-    for x in 2..w - 2 {
-        let mut lnb = [0f32; 3];
-        let mut ln = 0usize;
-        for d in [-6isize, -4, -2] {
-            let nx = x as isize + d;
-            if nx >= 0 {
-                lnb[ln] = col_means[nx as usize];
-                ln += 1;
-            }
-        }
-        let mut rnb = [0f32; 3];
-        let mut rn = 0usize;
-        for d in [2usize, 4, 6] {
-            if x + d < w {
-                rnb[rn] = col_means[x + d];
-                rn += 1;
-            }
-        }
-        let ls = &mut lnb[..ln];
-        ls.sort_by(|a, b| a.total_cmp(b));
-        let rs = &mut rnb[..rn];
-        rs.sort_by(|a, b| a.total_cmp(b));
-        let lmed = ls[ln / 2];
-        let rmed = rs[rn / 2];
-        if col_means[x] > lmed + thresh && col_means[x] > rmed + thresh {
-            bad[x] = true;
-            count += 1;
-        }
-    }
-    // Safety guard: never mask a scene full of high-contrast vertical edges
-    if count * 100 > w * 15 {
-        bad.fill(false);
-    }
-    bad
+    let (a, b) = mm(a, b);
+    let (d, e) = mm(d, e);
+    let (a, c) = mm(a, c);
+    let (b, c) = mm(b, c);
+    let (_, d) = mm(a, d);
+    let (c, d) = mm(c, d);
+    let (b, _) = mm(b, e);
+    let (b, d) = mm(b, d);
+    let (_, c) = mm(b, c);
+    let (c, _) = mm(c, d);
+    c
 }
 
 /// Means of a GRBG frame, every 8th quad (skipping column 0, which has a
@@ -478,16 +450,14 @@ pub fn preview_rgba_ex(raw: &[u8], w: usize, h: usize, bpl: usize, step: usize, 
     (ow as u32, oh as u32, rgba)
 }
 
-/// Full-size GRBG demosaic with automatic single-frame defect-column
-/// concealment (local-median R/B FPN detector) and isolated hot-pixel despike
+/// Full-size GRBG demosaic with G-guided 5-tap horizontal chroma median
+/// (removes all R/B leaky FPN columns and chroma hot pixels while keeping
+/// full-resolution G detail intact) plus G hot-pixel despiking.
 pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u8> {
     let mut v = vec![0i16; w * h];
-    let mut even_sum = vec![0u64; w];
-    let mut odd_sum = vec![0u64; w];
     for y in 0..h {
         let row = &raw[y * bpl..];
         let ro = y * w;
-        let sums = if y & 1 == 0 { &mut even_sum } else { &mut odd_sum };
         for bx in 0..w / 4 {
             let p = bx * 5;
             let lo = row[p + 4] as u16;
@@ -496,10 +466,6 @@ pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u
             let s1 = ((row[p + 1] as u16) << 2) | ((lo >> 2) & 3);
             let s2 = ((row[p + 2] as u16) << 2) | ((lo >> 4) & 3);
             let s3 = ((row[p + 3] as u16) << 2) | ((lo >> 6) & 3);
-            sums[x] += s0 as u64;
-            sums[x + 1] += s1 as u64;
-            sums[x + 2] += s2 as u64;
-            sums[x + 3] += s3 as u64;
             v[ro + x] = (s0 as i32 - BLACK_I32).max(0) as i16;
             v[ro + x + 1] = (s1 as i32 - BLACK_I32).max(0) as i16;
             v[ro + x + 2] = (s2 as i32 - BLACK_I32).max(0) as i16;
@@ -507,59 +473,63 @@ pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u
         }
         for x in (w / 4 * 4)..w {
             let s = raw10(row, x);
-            sums[x] += s as u64;
             v[ro + x] = (s as i32 - BLACK_I32).max(0) as i16;
         }
     }
-    // Conceal leaky R/B defect columns detected by local same-colour median
-    let pairs = (h / 2).max(1) as f32;
-    let even_m: Vec<f32> = even_sum.into_iter().map(|s| s as f32 / pairs).collect();
-    let odd_m: Vec<f32> = odd_sum.into_iter().map(|s| s as f32 / pairs).collect();
-    let bad_even = detect_defect_cols(&even_m, 0.8);
-    let bad_odd = detect_defect_cols(&odd_m, 0.8);
-    for y in 0..h {
-        let bad = if y & 1 == 0 { &bad_even } else { &bad_odd };
-        let ro = y * w;
-        for x in 0..w {
-            if !bad[x] {
-                continue;
-            }
-            let mut xl = x as isize - 2;
-            while xl >= 0 && bad[xl as usize] {
-                xl -= 2;
-            }
-            let mut xr = x + 2;
-            while xr < w && bad[xr] {
-                xr += 2;
-            }
-            v[ro + x] = match (xl >= 0, xr < w) {
-                (true, true) => ((v[ro + xl as usize] as i32 + v[ro + xr] as i32) >> 1) as i16,
-                (true, false) => v[ro + xl as usize],
-                (false, true) => v[ro + xr],
-                (false, false) => v[ro + x],
-            };
-        }
-    }
-    // Despike isolated hot pixels against their 4 same-colour neighbours
+    // Step 1: Despike isolated hot pixels on G sites (same parity x, y)
     if w >= 5 && h >= 5 {
-        let mut clean = v.clone();
         for y in 2..h - 2 {
             let ro = y * w;
             let r_up = (y - 2) * w;
             let r_dn = (y + 2) * w;
-            for x in 2..w - 2 {
+            let start_x = 2 + (y & 1);
+            for x in (start_x..w - 2).step_by(2) {
                 let c = v[ro + x] as i32;
                 let a = v[ro + x - 2] as i32;
                 let b = v[ro + x + 2] as i32;
                 let d = v[r_up + x] as i32;
                 let e = v[r_dn + x] as i32;
                 let mx = a.max(b).max(d.max(e));
-                if c > mx + 6 && c > (mx * 3) / 2 + 4 {
-                    clean[ro + x] = ((a + b + d + e) >> 2) as i16;
+                if c > mx + 8 && c > (mx * 3) / 2 + 6 {
+                    v[ro + x] = ((a + b + d + e) >> 2) as i16;
                 }
             }
         }
-        v = clean;
+    }
+    // Step 2: Full-resolution green plane (clean on this sensor; drives luma detail)
+    let mut g = vec![0i16; w * h];
+    for y in 0..h {
+        let ro = y * w;
+        let r_up = y.saturating_sub(1) * w;
+        let r_dn = (y + 1).min(h - 1) * w;
+        for x in 0..w {
+            if (y & 1) == (x & 1) {
+                g[ro + x] = v[ro + x];
+            } else {
+                let xl = x.saturating_sub(1);
+                let xr = (x + 1).min(w - 1);
+                g[ro + x] = ((v[ro + xl] as i32 + v[ro + xr] as i32 + v[r_up + x] as i32 + v[r_dn + x] as i32) >> 2) as i16;
+            }
+        }
+    }
+    // Step 3: G-guided 5-tap horizontal chroma median on R (even y, odd x) and
+    // B (odd y, even x) sites. Eliminates all vertical R/B leaky FPN columns and
+    // colour hot pixels without blurring luminance detail.
+    if w >= 9 {
+        let mut row_diff = vec![0i32; w];
+        for y in 0..h {
+            let ro = y * w;
+            let start_x = 1 - (y & 1); // even y -> odd x (R), odd y -> even x (B)
+            for x in (start_x..w).step_by(2) {
+                row_diff[x] = v[ro + x] as i32 - g[ro + x] as i32;
+            }
+            let x_lo = start_x + 4;
+            let x_hi = w.saturating_sub(4);
+            for x in (x_lo..x_hi).step_by(2) {
+                let med = median5(row_diff[x - 4], row_diff[x - 2], row_diff[x], row_diff[x + 2], row_diff[x + 4]);
+                v[ro + x] = (g[ro + x] as i32 + med).max(0) as i16;
+            }
+        }
     }
     let at = |x: isize, y: isize| -> i32 {
         let x = x.clamp(0, w as isize - 1) as usize;
@@ -574,26 +544,22 @@ pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u
             let r_up = (y - 1) * w;
             let r_dn = (y + 1) * w;
             let odd_y = y & 1 != 0;
-            // Fast interior loop without clamping
             for x in 1..w - 1 {
                 let c = v[ro + x] as i32;
-                let l = v[ro + x - 1] as i32;
-                let r_nb = v[ro + x + 1] as i32;
-                let u = v[r_up + x] as i32;
-                let dn = v[r_dn + x] as i32;
+                let gv = g[ro + x] as i32;
                 let odd_x = x & 1 != 0;
-                let (rv, gv, bv) = if !odd_y {
+                let (rv, bv) = if !odd_y {
                     if !odd_x {
-                        ((l + r_nb) >> 1, c, (u + dn) >> 1)
+                        ((v[ro + x - 1] as i32 + v[ro + x + 1] as i32) >> 1, (v[r_up + x] as i32 + v[r_dn + x] as i32) >> 1)
                     } else {
                         let diag = (v[r_up + x - 1] as i32 + v[r_up + x + 1] as i32 + v[r_dn + x - 1] as i32 + v[r_dn + x + 1] as i32) >> 2;
-                        (c, (l + r_nb + u + dn) >> 2, diag)
+                        (c, diag)
                     }
                 } else if !odd_x {
                     let diag = (v[r_up + x - 1] as i32 + v[r_up + x + 1] as i32 + v[r_dn + x - 1] as i32 + v[r_dn + x + 1] as i32) >> 2;
-                    (diag, (l + r_nb + u + dn) >> 2, c)
+                    (diag, c)
                 } else {
-                    ((u + dn) >> 1, c, (l + r_nb) >> 1)
+                    ((v[r_up + x] as i32 + v[r_dn + x] as i32) >> 1, (v[ro + x - 1] as i32 + v[ro + x + 1] as i32) >> 1)
                 };
                 let p = dev.px_i32(rv, gv, bv);
                 let d = x * 4;
@@ -604,15 +570,15 @@ pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u
             for x in [0, w - 1] {
                 let (xi, yi) = (x as isize, y as isize);
                 let c = at(xi, yi);
-                let cross = (at(xi - 1, yi) + at(xi + 1, yi) + at(xi, yi - 1) + at(xi, yi + 1)) >> 2;
+                let gv = g[ro + x] as i32;
                 let diag = (at(xi - 1, yi - 1) + at(xi + 1, yi - 1) + at(xi - 1, yi + 1) + at(xi + 1, yi + 1)) >> 2;
                 let horiz = (at(xi - 1, yi) + at(xi + 1, yi)) >> 1;
                 let vert = (at(xi, yi - 1) + at(xi, yi + 1)) >> 1;
-                let (rv, gv, bv) = match (y & 1, x & 1) {
-                    (0, 0) => (horiz, c, vert),
-                    (0, _) => (c, cross, diag),
-                    (_, 0) => (diag, cross, c),
-                    _ => (vert, c, horiz),
+                let (rv, bv) = match (y & 1, x & 1) {
+                    (0, 0) => (horiz, vert),
+                    (0, _) => (c, diag),
+                    (_, 0) => (diag, c),
+                    _ => (vert, horiz),
                 };
                 let p = dev.px_i32(rv, gv, bv);
                 let d = x * 4;
@@ -625,15 +591,15 @@ pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u
             for x in 0..w {
                 let xi = x as isize;
                 let c = at(xi, yi);
-                let cross = (at(xi - 1, yi) + at(xi + 1, yi) + at(xi, yi - 1) + at(xi, yi + 1)) >> 2;
+                let gv = g[ro + x] as i32;
                 let diag = (at(xi - 1, yi - 1) + at(xi + 1, yi - 1) + at(xi - 1, yi + 1) + at(xi + 1, yi + 1)) >> 2;
                 let horiz = (at(xi - 1, yi) + at(xi + 1, yi)) >> 1;
                 let vert = (at(xi, yi - 1) + at(xi, yi + 1)) >> 1;
-                let (rv, gv, bv) = match (y & 1, x & 1) {
-                    (0, 0) => (horiz, c, vert),
-                    (0, _) => (c, cross, diag),
-                    (_, 0) => (diag, cross, c),
-                    _ => (vert, c, horiz),
+                let (rv, bv) = match (y & 1, x & 1) {
+                    (0, 0) => (horiz, vert),
+                    (0, _) => (c, diag),
+                    (_, 0) => (diag, c),
+                    _ => (vert, horiz),
                 };
                 let p = dev.px_i32(rv, gv, bv);
                 let d = x * 4;
@@ -1458,6 +1424,24 @@ mod tests {
         let full = Ae { exposure: 1000, gain: 1.0, wb: [1.5, 1.6] }.scaled(0.5, MAX_FRAME_LINES);
         assert_eq!(full.exposure, 500);
         assert!((full.gain - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn median5_all_permutations() {
+        let vals = [-5, 0, 7, 42, 999];
+        for a in 0..5 {
+            for b in 0..5 {
+                if b == a { continue; }
+                for c in 0..5 {
+                    if c == a || c == b { continue; }
+                    for d in 0..5 {
+                        if d == a || d == b || d == c { continue; }
+                        let e = 10 - a - b - c - d;
+                        assert_eq!(median5(vals[a], vals[b], vals[c], vals[d], vals[e]), 7);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
