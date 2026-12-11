@@ -1,0 +1,42 @@
+{
+  "_": "Install steps for the Lumia 636 (RM-1027). Same boot chain as the Lumia 735 (BootShim + lk1st from the Windows boot menu), Cheip OS on the microSD, Windows Phone kept.",
+  "methods": {
+    "lumia-sd": {
+      "name": {
+        "en": "Install to the microSD (Windows Phone stays)"
+      },
+      "summary": {
+        "en": "Cheip OS runs from the microSD card. Windows Phone stays on the internal memory and comes back with one change to the boot menu."
+      },
+      "requirements": {
+        "en": [
+          "Lumia 636 RM-1027",
+          "A Windows PC with WPInternals, and the FFU of your RM-1027 plus a donor FFU",
+          "A microSD card of 8 GB or more inside the phone. It will be erased",
+          "A Linux PC (or WSL) to build the image, with dtc, debugfs, sfdisk and python3"
+        ]
+      },
+      "steps": [
+        {
+          "title": { "en": "Unlock the bootloader" },
+          "body": { "en": "In WPInternals, unlock the bootloader with your RM-1027 FFU and a donor FFU, as for the Lumia 735 on the install page." }
+        },
+        {
+          "title": { "en": "Add Cheip OS to the boot menu" },
+          "body": { "en": "WPInternals > Switch to Mass Storage mode. On the install page pick Lumia 735 and press Start Cheip OS by default in step 3: the bootloader files and the boot menu entry are the same for the 636. The original menu is kept as BCD.cheipbak." }
+        },
+        {
+          "title": { "en": "Build and write the 636 image" },
+          "body": { "en": "Download dist-qcom-msm8226.img.xz from the latest release, decompress it and run devices/microsoft-moneypenny-lte/build.sh on it. Write the image to the microSD with a card reader (dd bs=4M conv=fsync)." }
+        },
+        {
+          "title": { "en": "Start Cheip OS" },
+          "body": { "en": "Put the card back and restart the phone with Power + Volume down. The first start grows the system to fill the card." }
+        }
+      ],
+      "revert": {
+        "en": "In Mass Storage mode copy BCD.cheipbak over BCD in EFIESP\\efi\\Microsoft\\Boot, or press Start Windows Phone by default on the install page."
+      }
+    }
+  }
+}

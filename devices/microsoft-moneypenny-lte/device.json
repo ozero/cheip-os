@@ -1,0 +1,31 @@
+{
+  "name": "Lumia 636",
+  "codename": "microsoft-moneypenny-lte",
+  "arch": "armv7",
+  "pmos_device": "qcom-msm8226",
+  "status": "port",
+  "maintainer": "ozero",
+  "tested": "0.6.35",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "smp",
+    "rotation",
+    "charging",
+    "battery",
+    "usb",
+    "wifi",
+    "audio-speaker",
+    "vibration",
+    "power-key",
+    "volume-keys"
+  ],
+  "missing": [
+    "modem",
+    "camera",
+    "suspend"
+  ],
+  "install": "lumia-sd",
+  "notes": "RM-1027 (TD-LTE, China), MSM8926 (Snapdragon 400, 4x Cortex-A7), 1 GB RAM, Adreno 305, 480x854. The Lumia 630/635/636/638 board (moneypenny) on the Lumia 735's SoC: same kernel, BootShim and lk1st as the 735, only the device tree differs (dtb.py). Wi-Fi connects (wcn36xx); Bluetooth shows hci0, pairing not tested. Battery level is estimated from the PMIC's battery voltage, as on the 735 (no fuel gauge driver). Sound: the speaker plays through the 735's sound card (\"Lumia 735\", WCD9302 codec), which registers about two minutes after boot; headphones and microphone not tested. Vibration: the motor runs from PMIC LDO28 (regulator-haptic). Sensors: KX022 accelerometer only; the proximity sensor is the touchscreen's (Windows driver), none under Linux. Other moneypenny models (630/635/638) are untested; the 630 is MSM8226 and needs its own tree."
+}
