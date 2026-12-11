@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn read_trim(p: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
@@ -1414,6 +1415,11 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
 
 /// Volume ALSA 0..1 (la shell gira fuori dalla sessione utente, niente PipeWire)
 pub fn volume() -> Option<f32> {
+    // the codec sits at the top under a volume before the mix: nothing to
+    // read there, the saved levels stand
+    if soft_volume() {
+        return None;
+    }
     let ctl = mixer_control()?;
     if ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital") {
         // Codec digital gain (WCD9306/9302): read in dB from RX1, the slider
@@ -1480,9 +1486,81 @@ pub fn db_to_level(db: f32) -> f32 {
 const HP_TOP_DB: i32 = -4;
 const SPK_TOP_DB: i32 = -12;
 
+/// The output's volume goes in dB (Lumia codec) rather than in percent:
+/// set by set_volume, read by volume_ratio
+static CODEC_DB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How loud a stream at level `a` must play under the hardware at level
+/// `b` (a system sound lifted it) to sound at `a`: the share in amplitude
+pub fn volume_ratio(a: f32, b: f32) -> f32 {
+    volume_ratio_for(CODEC_DB.load(std::sync::atomic::Ordering::Relaxed), a, b)
+}
+
+/// On the codec the slider is dB (level_to_db): a plain a / b left music
+/// 5 dB louder while a notification played (0.5 under 0.7, Lumia 636 10/12)
+pub fn volume_ratio_for(codec_db: bool, a: f32, b: f32) -> f32 {
+    if a <= 0.001 || b <= 0.001 {
+        return 0.0;
+    }
+    let r = if codec_db { 10f32.powf((level_to_db(a) - level_to_db(b)) as f32 / 20.0) } else { a / b };
+    r.min(1.0)
+}
+
+/// The phone's sound takes its volume before the mix (asound.conf v3 on
+/// the Lumia): media on the softvol "Cheip Media", system sounds at their
+/// own gain through cheipsystem, the codec fixed at the top
+pub fn soft_volume() -> bool {
+    fs::read_to_string(ASOUND_CONF).map(|t| t.contains("pcm.cheipmedia")).unwrap_or(false)
+}
+
+/// The ALSA device for system sounds: past the media volume when there is one
+pub fn system_sound_device() -> Option<&'static str> {
+    soft_volume().then_some("cheipsystem")
+}
+
+/// Amplitude for a slider level on the dB scale of the codec and of
+/// Cheip Media (-40..0 dB): a system sound's gain over the fixed codec
+pub fn level_gain(v: f32) -> f32 {
+    let db = level_to_db(v);
+    if db <= -84 { 0.0 } else { 10f32.powf(db as f32 / 20.0) }
+}
+
+/// The last media level asked for: set again on a new sound output
+static LAST_VOLUME: AtomicU32 = AtomicU32::new(0x3f19999a); // 0.6
+/// The route the codec was last put at the top for
+static TOP_GEN: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Cheip Media at level v, on the 41 steps of the softvol (1 dB each, 0 is
+/// silence). The control appears when the pcm is first opened: open it
+/// once if it is not there yet
+fn set_soft_volume(v: f32) {
+    let gen = audio_route_gen();
+    if TOP_GEN.swap(gen, Ordering::Relaxed) != gen {
+        run("amixer", &["-q", "--", "set", "RX3 Digital", &format!("{SPK_TOP_DB}dB")]);
+        for c in ["RX1 Digital", "RX2 Digital"] {
+            run("amixer", &["-q", "--", "set", c, &format!("{HP_TOP_DB}dB")]);
+        }
+    }
+    let db = level_to_db(v);
+    let raw = if db <= -84 { 0 } else { db + 40 };
+    let val = raw.clamp(0, 40).to_string();
+    let set = || run("amixer", &["-q", "-c", "L735", "cset", "name=Cheip Media", &val]);
+    if !set() {
+        run("aplay", &["-q", "-D", "cheipmedia", "-t", "raw", "-f", "S16_LE", "-c", "2", "-r", "48000", "/dev/null"]);
+        set();
+    }
+}
+
 pub fn set_volume(v: f32) {
+    LAST_VOLUME.store(v.to_bits(), Ordering::Relaxed);
+    if soft_volume() {
+        set_soft_volume(v);
+        return;
+    }
     let Some(ctl) = mixer_control() else { return };
-    if ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital") {
+    let codec = ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital");
+    CODEC_DB.store(codec, std::sync::atomic::Ordering::Relaxed);
+    if codec {
         // Speaker (RX4 on the WCD9306, RX3 on the WCD9302) and headphones or
         // earpiece (RX1, RX2) together, so the level does not jump when the
         // output changes. The speaker sums both channels: 6 dB less there
@@ -1599,20 +1677,70 @@ pub const ASOUND_CONF: &str = "/etc/asound.conf";
 pub fn asound_mark(bt: Option<&str>) -> String {
     match bt {
         Some(mac) => format!("# Cheip OS: sound goes to Bluetooth {mac}"),
-        None => "# Cheip OS: sound goes to the phone, v2".into(),
+        None => "# Cheip OS: sound goes to the phone, v3".into(),
     }
 }
 
 /// ALSA "default" for every app: the Bluetooth headphones when connected
 /// (bluealsa), otherwise the sound card
 pub fn audio_route() {
+    route_audio(false);
+}
+
+/// The sound card came up after the shell: written without it, the file
+/// may hold only its first line (the helper sets up the mix only for a card
+/// that is there). Write it again and set the volume on the card
+pub fn audio_route_again() {
+    route_audio(true);
+}
+
+fn route_audio(again: bool) {
     let bt = bt_audio_sink();
     let want = asound_mark(bt.as_deref());
     let have = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| t.lines().next().map(str::to_string));
-    if have.as_deref() != Some(want.as_str()) {
-        helper(&["audio-route", bt.as_deref().unwrap_or("phone")]);
+    if (again || have.as_deref() != Some(want.as_str())) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
+        alsa_reload();
+        ROUTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // the media level on the new output (softvol or the headphones')
+        set_volume(f32::from_bits(LAST_VOLUME.load(Ordering::Relaxed)));
     }
 }
+
+/// Bumped at every new sound output: the players open theirs again
+static ROUTE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn audio_route_gen() -> u32 {
+    ROUTE_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// alsa-lib reads its configuration once per process and afterwards only
+/// checks alsa.conf for changes, not /etc/asound.conf loaded from it: the
+/// shell's own players (Music, system sounds) kept opening the phone's
+/// speaker with the Bluetooth headphones connected, while a new process
+/// played on them (Lumia 636, 10/12). Drop the cached configuration so the
+/// next stream reads the new file. Safe with streams open: alsa-lib frees
+/// only what no stream uses. libasound comes with GStreamer's ALSA plugin:
+/// not loaded yet, nothing cached, nothing to do (RTLD_NOLOAD)
+#[cfg(feature = "native")]
+fn alsa_reload() {
+    // SAFETY: plain C calls; the symbol has the signature int (void) in
+    // every alsa-lib, and the handle is only used here
+    unsafe {
+        let h = libc::dlopen(b"libasound.so.2\0".as_ptr().cast(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+        if h.is_null() {
+            return;
+        }
+        let f = libc::dlsym(h, b"snd_config_update_free_global\0".as_ptr().cast());
+        if !f.is_null() {
+            let free_global: extern "C" fn() -> libc::c_int = std::mem::transmute(f);
+            free_global();
+        }
+        libc::dlclose(h);
+    }
+}
+
+#[cfg(not(feature = "native"))]
+fn alsa_reload() {}
 
 pub fn bt_paired() -> Vec<String> {
     Command::new("bluetoothctl")
@@ -1695,6 +1823,29 @@ mod tests {
         assert_eq!(level_to_db(0.0), -84);
         assert_eq!(level_to_db(1.0), 0);
         assert!((db_to_level(-20.0) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn system_sound_gain_on_the_db_scale() {
+        // 0.7 is -12 dB under the fixed codec: x0.251; the top is x1, 0 silent
+        assert!((level_gain(0.7) - 10f32.powf(-12.0 / 20.0)).abs() < 0.001);
+        assert!((level_gain(1.0) - 1.0).abs() < 1e-6);
+        assert_eq!(level_gain(0.0), 0.0);
+    }
+
+    #[test]
+    fn media_share_of_a_louder_hardware_level() {
+        // Lumia codec: the slider is -40..0 dB, so media 0.5 (-20 dB) under
+        // a system sound at 0.7 (-12 dB, 8 dB up) plays 8 dB down: x0.398
+        let r = volume_ratio_for(true, 0.5, 0.7);
+        assert!((r - 10f32.powf(-8.0 / 20.0)).abs() < 0.001, "{r}");
+        assert!((volume_ratio_for(true, 0.6, 0.6) - 1.0).abs() < 1e-6);
+        assert_eq!(volume_ratio_for(true, 0.0, 0.7), 0.0);
+        // percent controls (amixer -M): the share as before
+        assert!((volume_ratio_for(false, 0.5, 0.7) - 0.5 / 0.7).abs() < 1e-6);
+        assert_eq!(volume_ratio_for(false, 0.5, 0.0), 0.0);
+        // never louder than the stream itself
+        assert!(volume_ratio_for(true, 0.9, 0.5) <= 1.0);
     }
 
     #[test]

@@ -68,6 +68,24 @@ if [ -z "$SLINT_BACKEND" ] && ! grep -qaE 'qcom,msm8(2|9)26' /proc/device-tree/c
 	fi
 fi
 
+# Whether a shell binary has the Skia display pipe. grep through the 55 MB
+# binary took 35-80 s on the Lumia 636 (busybox grep), the screen black all
+# that time and the lock screen at 110 s (11/12). The answer is kept with
+# the binary's size and time: a new binary starts on FemtoVG once, while
+# the search runs in the background for the next start
+has_skia_mdp() {
+	key="$1 $(stat -c '%s %Y' "$1" 2>/dev/null)"
+	c="${XDG_CACHE_HOME:-$HOME/.cache}/cheip-skia-mdp"
+	if [ -r "$c" ] && [ "$(sed -n 1p "$c")" = "$key" ]; then
+		[ "$(sed -n 2p "$c")" = yes ]
+		return
+	fi
+	mkdir -p "${c%/*}" 2>/dev/null
+	( if nice -n 19 grep -qaF skia-mdp "$1" 2>/dev/null; then a=yes; else a=no; fi
+	  printf '%s\n%s\n' "$key" "$a" > "$c.new" && mv "$c.new" "$c" ) </dev/null >/dev/null 2>&1 &
+	return 1
+}
+
 if [ -z "$SLINT_BACKEND" ]; then
 	if [ ! -e /var/lib/cheip/gpu-ui-off ] && [ -e /dev/dri/renderD128 ]; then
 		# GPU (Adreno 305B) straight to the display pipe, see mdpdisplay.rs
@@ -89,7 +107,7 @@ if [ -z "$SLINT_BACKEND" ]; then
 		if [ "$n" -ge 2 ]; then
 			export CHEIP_FORCE_SW=1
 			export SLINT_BACKEND=linuxkms-femtovg-mdp
-		elif [ "$n" -ge 1 ] || [ "$R" = femtovg ] || ! grep -qa skia-mdp /usr/bin/cheip-shell 2>/dev/null; then
+		elif [ "$n" -ge 1 ] || [ "$R" = femtovg ] || ! has_skia_mdp /usr/bin/cheip-shell; then
 			export SLINT_BACKEND=linuxkms-femtovg-mdp
 		else
 			export SLINT_BACKEND=linuxkms-skia-mdp
@@ -130,7 +148,7 @@ BIN=/usr/bin/cheip-shell
 if [ -n "$CHEIP_SHELL_BIN" ] && [ -x "$CHEIP_SHELL_BIN" ] && [ ! -e "$XDG_RUNTIME_DIR/test-shell-tried" ]; then
 	touch "$XDG_RUNTIME_DIR/test-shell-tried"
 	unset CHEIP_FORCE_SW
-	case "$SLINT_BACKEND" in *femtovg-mdp*) grep -qa skia-mdp "$CHEIP_SHELL_BIN" && export SLINT_BACKEND=linuxkms-skia-mdp ;; esac
+	case "$SLINT_BACKEND" in *femtovg-mdp*) has_skia_mdp "$CHEIP_SHELL_BIN" && export SLINT_BACKEND=linuxkms-skia-mdp ;; esac
 	BIN=$CHEIP_SHELL_BIN
 fi
 exec "$BIN"

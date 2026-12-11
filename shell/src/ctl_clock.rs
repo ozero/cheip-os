@@ -410,6 +410,14 @@ fn ring(ui: &AppWindow, kind: &str, label: &str, title: &str) {
     g.set_ring_label(label.into());
     g.set_ring_time(if kind == "timer" { title.into() } else { ui.global::<Sys>().get_time() });
     g.set_ringing(true);
+    // on screen at once, like an incoming call: it stayed black until the
+    // power key was pressed
+    crate::controller::wake_screen();
+    // at once: the next check is a second away, and the sleep daemon may look
+    // in between
+    if ui_handle().is_some() && crate::controller::shared().map(|s| s.try_borrow().map(|b| b.live).unwrap_or(true)).unwrap_or(false) {
+        write_next_wake(1);
+    }
     C.with(|c| {
         let t = slint::Timer::default();
         let play = || {
@@ -431,10 +439,44 @@ fn stop_ring(ui: &AppWindow) {
     C.with(|c| c.borrow_mut().ring = None);
 }
 
+/// When the phone must be awake next, in seconds since 1970 (0: nothing
+/// due): the next alarm, a snoozed one, a running timer, and 1 (long due)
+/// while one rings. cheip-sleepd reads $XDG_RUNTIME_DIR/cheip-next-wake and
+/// wakes the phone before it: asleep the shell's clock stops, and an alarm
+/// is only rung in its own minute. While it rang the phone fell asleep in
+/// the pauses between the tones, and it rang in bits (Lumia 636, 12/11).
+/// Written when it changes
+fn publish_next_wake(st: &Shared, now: NaiveDateTime, ringing: bool) {
+    use chrono::TimeZone;
+    if !st.borrow().live {
+        return;
+    }
+    let alarm = st.borrow().store.data.alarms.iter().filter_map(|a| next_fire(a, now)).min().and_then(|t| Local.from_local_datetime(&t).earliest()).map(|t| t.timestamp());
+    let (snooze, timer) = C.with(|c| {
+        let c = c.borrow();
+        (c.snooze_at.as_ref().map(|(at, _)| at / 1000), (c.timer_state == 1).then_some(c.timer_end / 1000))
+    });
+    write_next_wake(if ringing { 1 } else { [alarm, snooze, timer].into_iter().flatten().min().unwrap_or(0) });
+}
+
+fn write_next_wake(next: i64) {
+    thread_local! { static LAST: std::cell::Cell<i64> = const { std::cell::Cell::new(-1) }; }
+    if LAST.with(|l| l.get()) == next {
+        return;
+    }
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else { return };
+    let path = std::path::Path::new(&dir).join("cheip-next-wake");
+    let tmp = path.with_extension("new");
+    if std::fs::write(&tmp, format!("{next}\n")).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        LAST.with(|l| l.set(next));
+    }
+}
+
 /// Controllo delle sveglie, una volta al secondo
 fn check_alarms(st: &Shared) {
     let Some(ui) = ui_handle() else { return };
     let now = Local::now().naive_local();
+    publish_next_wake(st, now, ui.global::<Clock>().get_ringing());
     let key = now.format("%Y%m%d%H%M").to_string();
     // posticipata
     let snoozed = C.with(|c| {

@@ -791,9 +791,15 @@ case "${1:-}" in
 					# else: GStreamer asked for the file's own format and the
 					# driver refused (no sound and a video that never started in
 					# the browser, 09/12). So everything is converted to that, and
-					# mixed, so a system sound does not find the card busy
+					# mixed, so a system sound does not find the card busy.
+					# The volume is set before the mix, not on the codec: media
+					# (every app, "default") through the softvol "Cheip Media",
+					# system sounds through cheipsystem at their own level from
+					# the shell. A system sound louder than the music lifted the
+					# codec and the music jumped or dipped with it, the two
+					# never in step through the buffers (10/12)
 					cat > /etc/asound.conf.new <<-'EOF'
-					# Cheip OS: sound goes to the phone, v2
+					# Cheip OS: sound goes to the phone, v3
 					pcm.cheipmix {
 						type dmix
 						ipc_key 573148
@@ -807,7 +813,22 @@ case "${1:-}" in
 							buffer_size 8192
 						}
 					}
+					pcm.cheipmedia {
+						type softvol
+						slave.pcm "cheipmix"
+						control {
+							name "Cheip Media"
+							card L735
+						}
+						min_dB -40.0
+						max_dB 0.0
+						resolution 41
+					}
 					pcm.!default {
+						type plug
+						slave.pcm "cheipmedia"
+					}
+					pcm.cheipsystem {
 						type plug
 						slave.pcm "cheipmix"
 					}
@@ -817,7 +838,7 @@ case "${1:-}" in
 					}
 					EOF
 				else
-					echo "# Cheip OS: sound goes to the phone, v2" > /etc/asound.conf.new
+					echo "# Cheip OS: sound goes to the phone, v3" > /etc/asound.conf.new
 				fi
 				;;
 			[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f])

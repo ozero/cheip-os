@@ -3,11 +3,14 @@ rc-update add cheip-shell default >/dev/null 2>&1 || true
 # Bluetooth headphones and speakers (A2DP) for every app, through ALSA
 rc-update add bluealsa default >/dev/null 2>&1 || true
 rc-service bluealsa start >/dev/null 2>&1 || true
+# Lumia: sleep with the screen off (it checks the phone can wake from it
+# and stays idle where it cannot)
+rc-update add cheip-sleepd default >/dev/null 2>&1 || true
 # Our own files in /etc are never edited by hand: when apk kept an old copy
 # and wrote the new one as .apk-new (0.4.90 ran an old init script), use it
 for f in /etc/NetworkManager/conf.d/cheip-wifi.conf /etc/doas.d/cheip.conf \
 	/etc/init.d/cheip-bootcheck /etc/init.d/cheip-firmware /etc/init.d/cheip-shell \
-	/etc/init.d/cheip-usb /etc/modprobe.d/cheip-gpu.conf /etc/sysctl.d/90-cheip.conf; do
+	/etc/init.d/cheip-usb /etc/init.d/cheip-sleepd /etc/modprobe.d/cheip-gpu.conf /etc/sysctl.d/90-cheip.conf; do
 	[ -e "$f.apk-new" ] && mv -f "$f.apk-new" "$f"
 done
 # Boot logo: cheip-bootfix writes Theme=cheip in plymouthd.conf and rebuilds

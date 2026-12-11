@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+# Lumia: true sleep while the screen is off (see /usr/libexec/cheip/cheip-sleepd)
+
+name="Cheip OS sleep"
+description="Suspends the phone while the screen is off and it is not on a cable"
+supervisor=supervise-daemon
+command="/usr/libexec/cheip/cheip-sleepd"
+respawn_delay=10
+
+depend() {
+	need localmount
+	after cheip-shell
+}
