@@ -172,11 +172,20 @@ impl Player {
         Ok(Player { playbin, _sink: sink, playing: false, held: Default::default() })
     }
 
+    /// The video waits for the sound by what the output holds back unseen
+    /// (the Bluetooth relay): playbin's av-offset delays the video side.
+    /// Set at every opening, for the output of that moment
+    fn sync_to_output(&self) {
+        let ms = crate::system::output_hidden_delay_ms() as i64;
+        self.playbin.set_property("av-offset", ms * 1_000_000);
+    }
+
     pub fn load(&mut self, path: &Path) -> Result<(), String> {
         let uri = media::file_uri(path).ok_or("percorso non valido")?;
         self.held.set(None);
         let _ = self.playbin.set_state(gst::State::Null);
         self.playbin.set_property("uri", &uri);
+        self.sync_to_output();
         self.playbin.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
         self.playing = true;
         Ok(())
@@ -187,6 +196,7 @@ impl Player {
         self.held.set(None);
         let _ = self.playbin.set_state(gst::State::Null);
         self.playbin.set_property("uri", uri);
+        self.sync_to_output();
         self.playbin.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
         self.playing = true;
         Ok(())
@@ -242,6 +252,7 @@ impl Player {
         if seekable {
             self.start_at(at, self.playing);
         } else {
+            self.sync_to_output();
             let _ = self.playbin.set_state(if self.playing { gst::State::Playing } else { gst::State::Paused });
         }
     }
@@ -249,6 +260,7 @@ impl Player {
     /// Open the sink again from NULL and go on at `at`: the seek needs the
     /// pipeline prerolled (PAUSED), a local file gets there at once
     fn start_at(&self, at: gst::ClockTime, play: bool) {
+        self.sync_to_output();
         let _ = self.playbin.set_state(gst::State::Paused);
         let _ = self.playbin.state(gst::ClockTime::from_seconds(3));
         if at > gst::ClockTime::ZERO {

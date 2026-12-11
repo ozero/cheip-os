@@ -1658,6 +1658,21 @@ pub fn bt_relay_lost() -> bool {
     relayed && !relay_running(fs::read_to_string("/run/cheip-btrelay.pid").ok().as_deref())
 }
 
+/// What the output holds back past what ALSA reports to a player: the
+/// relay to Bluetooth headphones (alsaloop's latency, in asound.conf). A
+/// player sees only the dmix on the loopback, so a video ran that much
+/// ahead of its sound (Files, Lumia 636 12/11)
+pub fn output_hidden_delay_ms() -> u32 {
+    fs::read_to_string(ASOUND_CONF).ok().and_then(|t| relay_latency_ms(&t)).unwrap_or(0)
+}
+
+/// "# relayed: ..., latency 200 ms" in asound.conf
+pub fn relay_latency_ms(conf: &str) -> Option<u32> {
+    let line = conf.lines().find(|l| l.starts_with("# relayed:"))?;
+    let at = line.find("latency ")? + "latency ".len();
+    line[at..].split_whitespace().next()?.parse().ok()
+}
+
 pub fn relay_running(pid: Option<&str>) -> bool {
     pid.and_then(|p| p.trim().parse::<u32>().ok())
         .is_some_and(|p| fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "alsaloop"))
@@ -1791,6 +1806,15 @@ mod tests {
         assert_eq!(soft_volume_card(bt).as_deref(), Some("Loopback"));
         // straight to BlueALSA: no volume before the mix
         assert_eq!(soft_volume_card("pcm.!default {\n\ttype plug\n\tslave.pcm \"bluealsa\"\n}\n"), None);
+    }
+
+    #[test]
+    fn relay_latency_from_conf() {
+        let bt = "# Cheip OS: sound goes to Bluetooth AA:BB:CC:DD:EE:FF\n# relayed: dmix on the loopback, alsaloop to BlueALSA, latency 200 ms\npcm.cheipmix {\n}\n";
+        assert_eq!(relay_latency_ms(bt), Some(200));
+        // relayed before the latency was written: nothing to add
+        assert_eq!(relay_latency_ms("# Cheip OS: sound goes to Bluetooth AA:BB:CC:DD:EE:FF\n# relayed: dmix on the loopback, alsaloop to BlueALSA\n"), None);
+        assert_eq!(relay_latency_ms("# Cheip OS: sound goes to the phone, v3\n"), None);
     }
 
     #[test]
