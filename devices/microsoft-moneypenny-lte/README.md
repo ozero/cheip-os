@@ -7,10 +7,11 @@ only the device tree is its own. Status: **port**, tested on 0.6.35.
 
 | Works | Not yet |
 |---|---|
-| Display (480×854, GPU) | Modem, camera, suspend |
+| Display (480×854, GPU) | Modem, suspend |
 | Touch (Synaptics, I2C5) | Proximity (the touchscreen's, no Linux driver) |
 | Four cores | Headphones, microphone (untested) |
 | Auto-rotate (KX022 accelerometer) | Bluetooth pairing (untested) |
+| Rear camera (5 MP SMIA + AF, photos & video) | |
 | Charging; battery level from the voltage, as on the 735 | |
 | Speaker (the 735's sound card) | |
 | Vibration (LDO28) | |
@@ -121,3 +122,10 @@ default" on the install page.
 - Proximity: ACPI `CAP_PRX`, "Nokia capacitive proximity", a user-mode
   driver over the touchscreen. No separate chip, no light sensor, no
   magnetometer.
+- Rear camera: ACPI `CAMS` (`QCOM2436`) / `CAMP` (`QCOM245E`), 5 MP SMIA 1.0
+  sensor (Toshiba `0x0c-563a` rev `0302`, sensor `0x00-8658`) on CCI bus 0
+  address `0x10`, with built-in VCM autofocus (`ACTUATOR_CAPABILITY` 0x04,
+  `focus_change` at reg `0x0d80`). Supplies: `vana` L19 (2.85 V), `vcore`
+  and CSI `vdda` L4 (1.2 V), `vio` LVS1 (1.8 V); MCLK0 on GPIO 26 (19.2 MHz);
+  2 data lanes on CSIPHY0 (clock lane 1, data lanes 0 and 2). No front camera
+  or flash LED.
