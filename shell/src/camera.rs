@@ -55,12 +55,21 @@ pub fn list() -> Vec<CamInfo> {
         let node_s = node.to_string_lossy().to_string();
         let Some(i) = node_s.find("/devicetree/base/") else { continue };
         let id = format!("/base/{}", &node_s[i + "/devicetree/base/".len()..]);
+        // a sensor can have more than one subdevice (ccs: pixel array,
+        // binner, scaler), all on the same node
+        if out.iter().any(|c: &CamInfo| c.id == id) {
+            continue;
+        }
         let model = std::fs::read(node.join("compatible"))
             .ok()
             .and_then(|c| c.split(|b| *b == 0).next().map(|s| String::from_utf8_lossy(s).to_string()))
             .map(|c| c.rsplit(',').next().unwrap_or("").to_string())
             .unwrap_or_default();
-        let max = max_size(&Path::new("/dev").join(&name)).unwrap_or((0, 0));
+        let max = if crate::camera_raw::is_raw(&model) {
+            crate::camera_raw::PHOTO_SIZE
+        } else {
+            max_size(&Path::new("/dev").join(&name)).unwrap_or((0, 0))
+        };
         out.push(CamInfo { id, front: orient == 0, rotation: read_u32(&node.join("rotation")).unwrap_or(0) % 360, model, max });
     }
     let rank = |c: &CamInfo| (c.front, c.lens_label() != "1×", c.id.clone());
@@ -285,9 +294,16 @@ mod real {
 
     /// The running camera: preview only, or preview and recording
     pub struct Preview {
-        pipe: gst::Pipeline,
+        pipe: Option<gst::Pipeline>,
+        /// A camera libcamera cannot drive: frames straight from V4L2
+        raw: Option<crate::camera_raw::Preview>,
         pub recording: bool,
         started: Instant,
+    }
+
+    /// The media nodes of a camera on the raw path, or None for libcamera
+    fn raw_nodes(cam: &CamInfo) -> Option<Result<crate::camera_raw::Nodes, String>> {
+        crate::camera_raw::is_raw(&cam.model).then(|| crate::camera_raw::find(&cam.id).ok_or_else(|| "camera pipeline not found".to_string()))
     }
 
     pub struct Rec<'a> {
@@ -304,6 +320,13 @@ mod real {
         where
             F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
         {
+            if let Some(nodes) = raw_nodes(cam) {
+                if rec.is_some() {
+                    return Err("video is not ready on this camera yet".into());
+                }
+                let raw = crate::camera_raw::Preview::start(&nodes?, rot, mirror, on_frame)?;
+                return Ok(Preview { pipe: None, raw: Some(raw), recording: false, started: Instant::now() });
+            }
             if !media::gst_ready() {
                 return Err("GStreamer not available".into());
             }
@@ -357,7 +380,7 @@ mod real {
                 gst::Element::link_many([&src, &caps, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             }
             pipe.set_state(gst::State::Playing).map_err(|e| format!("camera did not start: {e}"))?;
-            Ok(Preview { pipe, recording, started: Instant::now() })
+            Ok(Preview { pipe: Some(pipe), raw: None, recording, started: Instant::now() })
         }
 
         pub fn elapsed(&self) -> Duration {
@@ -366,7 +389,10 @@ mod real {
 
         /// The first error on the bus, if any
         pub fn error(&self) -> Option<String> {
-            let bus = self.pipe.bus()?;
+            if let Some(r) = &self.raw {
+                return r.error();
+            }
+            let bus = self.pipe.as_ref()?.bus()?;
             while let Some(msg) = bus.pop() {
                 if let gst::MessageView::Error(e) = msg.view() {
                     return Some(format!("{} ({})", e.error(), e.debug().map(|d| d.to_string()).unwrap_or_default()));
@@ -376,20 +402,26 @@ mod real {
         }
 
         /// End the file cleanly (the muxer writes its index on EOS), then stop
-        pub fn finish(self) {
+        pub fn finish(mut self) {
+            if let Some(r) = self.raw.take() {
+                r.finish();
+            }
+            let Some(pipe) = self.pipe.take() else { return };
             if self.recording {
-                self.pipe.send_event(gst::event::Eos::new());
-                if let Some(bus) = self.pipe.bus() {
+                pipe.send_event(gst::event::Eos::new());
+                if let Some(bus) = pipe.bus() {
                     let _ = bus.timed_pop_filtered(gst::ClockTime::from_seconds(5), &[gst::MessageType::Eos, gst::MessageType::Error]);
                 }
             }
-            let _ = self.pipe.set_state(gst::State::Null);
+            let _ = pipe.set_state(gst::State::Null);
         }
     }
 
     impl Drop for Preview {
         fn drop(&mut self) {
-            let _ = self.pipe.set_state(gst::State::Null);
+            if let Some(p) = &self.pipe {
+                let _ = p.set_state(gst::State::Null);
+            }
         }
     }
 
@@ -398,6 +430,9 @@ mod real {
 
     impl Still {
         pub fn grab(cam: &CamInfo, settle: u32) -> Result<(u32, u32, Vec<u8>), String> {
+            if let Some(nodes) = raw_nodes(cam) {
+                return crate::camera_raw::Still::grab(&nodes?, settle);
+            }
             if !media::gst_ready() {
                 return Err("GStreamer not available".into());
             }
