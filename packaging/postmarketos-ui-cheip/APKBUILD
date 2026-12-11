@@ -9,8 +9,10 @@ pkgdesc="Cheip OS: interfaccia leggera per telefoni con 1 GB di RAM"
 url="https://cheipstudio.org"
 arch="noarch"
 license="GPL-3.0-or-later"
-depends="cheip-shell networkmanager networkmanager-wifi wpa_supplicant waydroid webkit2gtk-6.0 py3-gobject3 gtk4.0 adwaita-icon-theme xdg-desktop-portal"
-# The browser is Cheip Web (WebKit 6, GTK 4): light, mobile pages, one process
+depends="cheip-shell networkmanager networkmanager-wifi wpa_supplicant waydroid webkit2gtk-6.0 py3-gobject3 gtk4.0 adwaita-icon-theme xdg-desktop-portal font-noto-cjk"
+# The browser is Cheip Web (WebKit 6, GTK 4): light, mobile pages, one process.
+# font-noto-cjk: Chinese, Japanese and Korean pages (JP cut by default, see
+# system/fonts/66-cheip-noto-cjk-jp.conf in cheip-shell)
 install="$pkgname.post-install"
 # Repository OTA firmato e chiave pubblica per verificarlo
 source="cheip-os.rsa.pub"
