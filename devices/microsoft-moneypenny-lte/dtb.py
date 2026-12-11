@@ -27,6 +27,9 @@ from the moneypenny DTB that linux-postmarketos-qcom-msm8226 ships:
    display pipe running (cheip-sleepd only sleeps with it gone).
 8. Backlight: the PMIC WLED, with the settings the UEFI left in it (needs
    the qcom-wled module).
+9. Rear camera: SMIA/CCS 5 MP sensor on CCI bus 0 (0x10) with l19/l4/lvs1
+   supplies and MCLK0 on GPIO 26, wired to MSM8226 CAMSS (csiphy0, 2 data
+   lanes), rotation 270 for portrait.
 
 Then scripts/dtb-lumia.py adds what every MSM8x26 Lumia needs (SMP through
 the parking protocol, GPU, Wi-Fi, audio). The parking mailboxes in the 636
@@ -132,8 +135,108 @@ def edit(dts):
     if dts[fb:end].count("\t\t\tpower-domains = <0x02 0x01>;\n") != 1:
         raise SystemExit("expected the MDSS power domain in the boot framebuffer node")
     dts = dts[:fb] + dts[fb:end].replace("\t\t\tpower-domains = <0x02 0x01>;\n", "") + dts[end:]
+    # Rear camera (5 MP SMIA sensor on CCI bus 0, 0x10) and MSM8226 CAMSS.
+    # Power: vana = L19 (2.85 V), vcore / CSI vdda = L4 (1.2 V), vio = LVS1
+    # (1.8 V). MCLK0 on GPIO 26 at 19.2 MHz. Sensor mounted along the phone:
+    # 270 degrees clockwise stands upright in portrait (owner check 12/12).
+    mmcc_start = dts.index('\t\tclock-controller@fd8c0000 {\n')
+    mmcc_end = dts.index('\t\t};\n', mmcc_start)
+    mmcc_m = re.search(r'phandle = <0x([0-9a-f]+)>;', dts[mmcc_start:mmcc_end])
+    if not mmcc_m:
+        raise SystemExit("expected phandle on clock-controller@fd8c0000")
+    ph_mmcc = int(mmcc_m.group(1), 16)
+    ph_l4 = ph + 1
+    ph_l19 = ph + 2
+    ph_lvs1 = ph + 3
+    ph_mclk0 = ph + 4
+    ph_cam_ep = ph + 5
+    ph_camss_ep = ph + 6
+    dts = replace_once(dts, "\t\t\t\t\tl4 {\n", f"\t\t\t\t\tl4 {{\n\t\t\t\t\t\tphandle = <{ph_l4:#x}>;\n")
+    dts = replace_once(dts, "\t\t\t\t\tl19 {\n", f"\t\t\t\t\tl19 {{\n\t\t\t\t\t\tphandle = <{ph_l19:#x}>;\n")
+    dts = replace_once(
+        dts,
+        "\t\t\t\t\tl28 {\n",
+        f"\t\t\t\t\tlvs1 {{\n\t\t\t\t\t\tphandle = <{ph_lvs1:#x}>;\n\t\t\t\t\t}};\n\n\t\t\t\t\tl28 {{\n",
+    )
+    cam_mclk_pin = (
+        "\t\t\tcam-mclk0-default-state {\n"
+        '\t\t\t\tpins = "gpio26";\n'
+        '\t\t\t\tfunction = "cam_mclk0";\n'
+        "\t\t\t\tdrive-strength = <0x02>;\n"
+        f"\t\t\t\tphandle = <{ph_mclk0:#x}>;\n"
+        "\t\t\t};\n\n"
+    )
+    cci_start = dts.index("\t\tcci@fda0c000 {\n")
+    cci_end = dts.index("\n\t\t};\n", cci_start) + len("\n\t\t};\n")
+    cci = dts[cci_start:cci_end]
+    cci = replace_once(cci, '\t\t\tstatus = "disabled";\n', '\t\t\tstatus = "okay";\n')
+    cam_node = (
+        "\t\t\t\tcamera@10 {\n"
+        '\t\t\t\t\tcompatible = "nokia,smia";\n'
+        "\t\t\t\t\treg = <0x10>;\n"
+        f"\t\t\t\t\tvana-supply = <{ph_l19:#x}>;\n"
+        f"\t\t\t\t\tvcore-supply = <{ph_l4:#x}>;\n"
+        f"\t\t\t\t\tvio-supply = <{ph_lvs1:#x}>;\n"
+        f"\t\t\t\t\tclocks = <{ph_mmcc:#x} 0x4d>;\n"
+        "\t\t\t\t\tclock-frequency = <0x124f800>;\n"
+        '\t\t\t\t\tpinctrl-names = "default";\n'
+        f"\t\t\t\t\tpinctrl-0 = <{ph_mclk0:#x}>;\n"
+        "\t\t\t\t\torientation = <0x01>;\n"
+        "\t\t\t\t\trotation = <0x10e>;\n"
+        "\n"
+        "\t\t\t\t\tport {\n"
+        "\t\t\t\t\t\tendpoint {\n"
+        "\t\t\t\t\t\t\tbus-type = <0x04>;\n"
+        "\t\t\t\t\t\t\tdata-lanes = <0x01 0x02>;\n"
+        "\t\t\t\t\t\t\tlink-frequencies = <0x00 0xc96a800 0x00 0xb71b000 0x00 0xa4cb800 0x00 0x927c000 0x00 0x5b8d800>;\n"
+        f"\t\t\t\t\t\t\tphandle = <{ph_cam_ep:#x}>;\n"
+        f"\t\t\t\t\t\t\tremote-endpoint = <{ph_camss_ep:#x}>;\n"
+        "\t\t\t\t\t\t};\n"
+        "\t\t\t\t\t};\n"
+        "\t\t\t\t};\n"
+    )
+    cci = replace_once(cci, "\t\t\t};\n\t\t};\n", "\n" + cam_node + "\t\t\t};\n\t\t};\n")
+    camss_clks = " ".join(
+        f"{ph_mmcc:#x} {cid:#x}"
+        for cid in (85, 70, 81, 82, 83, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 88, 66, 90, 91)
+    )
+    camss_node = (
+        "\t\tcamss@fda00000 {\n"
+        '\t\t\tcompatible = "qcom,msm8226-camss";\n'
+        "\t\t\treg = <0xfda0ac00 0x200 0xfda00030 0x04 0xfda0b000 0x200 0xfda00038 0x04 "
+        "0xfda08000 0x100 0xfda08400 0x100 0xfda0a000 0x500 0xfda00020 0x10 0xfda10000 0x1000>;\n"
+        '\t\t\treg-names = "csiphy0", "csiphy0_clk_mux", "csiphy1", "csiphy1_clk_mux", '
+        '"csid0", "csid1", "ispif", "csi_clk_mux", "vfe0";\n'
+        "\t\t\tinterrupts = <0x00 0x4e 0x01 0x00 0x4f 0x01 0x00 0x33 0x01 0x00 0x34 0x01 0x00 0x37 0x01 0x00 0x39 0x01>;\n"
+        '\t\t\tinterrupt-names = "csiphy0", "csiphy1", "csid0", "csid1", "ispif", "vfe0";\n'
+        f"\t\t\tpower-domains = <{ph_mmcc:#x} 0x03>;\n"
+        f"\t\t\tclocks = <{camss_clks}>;\n"
+        '\t\t\tclock-names = "top_ahb", "ispif_ahb", "ahb", "csiphy0_timer", "csiphy1_timer", '
+        '"csi0_ahb", "csi0", "csi0_phy", "csi0_pix", "csi0_rdi", '
+        '"csi1_ahb", "csi1", "csi1_phy", "csi1_pix", "csi1_rdi", '
+        '"vfe0", "csi_vfe0", "vfe_ahb", "vfe_axi";\n'
+        f"\t\t\tvdda-supply = <{ph_l4:#x}>;\n"
+        "\n"
+        "\t\t\tports {\n"
+        "\t\t\t\t#address-cells = <0x01>;\n"
+        "\t\t\t\t#size-cells = <0x00>;\n"
+        "\n"
+        "\t\t\t\tport@0 {\n"
+        "\t\t\t\t\treg = <0x00>;\n"
+        "\n"
+        "\t\t\t\t\tendpoint {\n"
+        "\t\t\t\t\t\tclock-lanes = <0x01>;\n"
+        "\t\t\t\t\t\tdata-lanes = <0x00 0x02>;\n"
+        f"\t\t\t\t\t\tphandle = <{ph_camss_ep:#x}>;\n"
+        f"\t\t\t\t\t\tremote-endpoint = <{ph_cam_ep:#x}>;\n"
+        "\t\t\t\t\t};\n"
+        "\t\t\t\t};\n"
+        "\t\t\t};\n"
+        "\t\t};\n\n"
+    )
+    dts = dts[:cci_start] + camss_node + cci + dts[cci_end:]
     anchor = "\t\t\ttouchscreen-default-state {"
-    return replace_once(dts, anchor, HOG + anchor)
+    return replace_once(dts, anchor, cam_mclk_pin + HOG + anchor)
 
 
 def main():
