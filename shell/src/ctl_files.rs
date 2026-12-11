@@ -39,6 +39,10 @@ pub struct FilesState {
     /// Copy or move waiting for "Paste here"
     pub clip: Vec<PathBuf>,
     pub cut: bool,
+    /// The sound output the player was opened on (system::audio_route_gen)
+    pub route_seen: u32,
+    /// When a lost Bluetooth relay last sent for a new output
+    pub relay_asked: Option<std::time::Instant>,
 }
 
 fn kind_id(k: &Kind) -> i32 {
@@ -780,11 +784,43 @@ pub fn timer(ui: &AppWindow, st: &Shared) -> slint::Timer {
         slint::TimerMode::Repeated,
         std::time::Duration::from_millis(250),
         with!(ui, st, |ui, s| {
-            let Some(p) = s.fx.player.as_ref() else { return };
             let f = ui.global::<Files>();
-            if !f.get_audio_active() && f.get_viewer() != "video" {
+            // a new sound output (Bluetooth headphones on or off): the video
+            // or the song goes on there from the same place, as in Music.
+            // Seen with no player too, so a new one does not take an old
+            // change for its own
+            let route = crate::system::audio_route_gen();
+            let changed = std::mem::replace(&mut s.fx.route_seen, route) != route;
+            // nothing open (no player, the viewer closed, no song): nothing
+            // to follow, and a stopped player keeps no place
+            let active = f.get_audio_active() || f.get_viewer() == "video";
+            if !active || s.fx.player.is_none() {
                 return;
             }
+            if changed {
+                // the headphones went: pause where it was, not on out loud
+                // from the speaker
+                let lost = crate::system::audio_route_lost(route);
+                if let Some(p) = s.fx.player.as_mut() {
+                    if lost {
+                        p.halt();
+                        f.set_playing(false);
+                    } else {
+                        p.reopen();
+                    }
+                }
+            }
+            // the Bluetooth relay quit (headphones off or out of reach):
+            // find the output now, not at the 15 s check
+            #[cfg(feature = "native")]
+            {
+                let playing = s.fx.player.as_ref().is_some_and(|p| p.is_playing());
+                if playing && crate::system::bt_relay_lost() && s.fx.relay_asked.is_none_or(|at| at.elapsed().as_secs() >= 3) {
+                    s.fx.relay_asked = Some(std::time::Instant::now());
+                    std::thread::spawn(crate::system::audio_route);
+                }
+            }
+            let Some(p) = s.fx.player.as_ref() else { return };
             let (pos, dur) = (p.position(), p.duration());
             f.set_pos_label(media::fmt_duration(pos).into());
             f.set_dur_label(media::fmt_duration(dur).into());
@@ -804,8 +840,17 @@ pub fn timer(ui: &AppWindow, st: &Shared) -> slint::Timer {
                     }
                 }
                 Event::Error(e) => {
+                    // close the pipeline and keep the place: left running
+                    // after an output error it raced on in silence (Music,
+                    // Bluetooth headphones off, 10/12). Play goes on from
+                    // there, on the output of that moment
+                    if let Some(p) = s.fx.player.as_mut() {
+                        p.halt();
+                    }
                     f.set_status(e.into());
                     f.set_playing(false);
+                    #[cfg(feature = "native")]
+                    std::thread::spawn(crate::system::audio_route);
                 }
                 Event::None => {}
             }
