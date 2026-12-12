@@ -683,7 +683,18 @@ case "${1:-}" in
 		# while the phone is on); it never does on its own once it found
 		# the modem without a SIM
 		case "${2:-}" in
-			reprobe) rc-service modemmanager restart >/dev/null 2>&1 & ;;
+			reprobe)
+				(
+					[ -x /usr/libexec/cheip/cheip-sim-activate ] && python3 /usr/libexec/cheip/cheip-sim-activate >/dev/null 2>&1 || true
+					if rc-service modemmanager status >/dev/null 2>&1; then
+						rc-service modemmanager restart >/dev/null 2>&1 || true
+					else
+						killall ModemManager 2>/dev/null || true
+						sleep 1
+						mmcli -S >/dev/null 2>&1 || true
+					fi
+				) </dev/null >/dev/null 2>&1 &
+				;;
 			# gps-on: the modem's GPS straight over QMI, also without a SIM
 			# (ModemManager gives up on a modem with no SIM and never turns
 			# its GPS on). The modem goes to low power if it was left
