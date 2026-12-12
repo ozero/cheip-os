@@ -55,6 +55,10 @@ class Profile(unittest.TestCase):
             "3gpp,1,apn=a.jp,pdp-type=IPV4V6,auth=BOTH,username=me@isp,password=pw",
         )
 
+    def test_user_without_a_password(self):
+        self.assertEqual(m.profile_arg({"apn": "a.jp", "username": "me"}),
+                         "3gpp,1,apn=a.jp,pdp-type=IPV4V6,auth=BOTH,username=me")
+
     def test_leaves_the_modem_alone_without_a_usable_apn(self):
         for gsm in (None, {}, {"apn": ""}, {"apn": "a,disabled=yes"}, {"apn": "a b"},
                     {"apn": "a.jp", "username": "x,y", "password": "p"}):

@@ -58,9 +58,10 @@ def profile_arg(gsm):
         # the modem refuses an empty user name, so it is not sent
         return arg + ",auth=NONE"
     # a comma, a quote or a space would end the value
-    if not all(re.fullmatch(r"[^\s,'\"=]+", v) for v in (user, password)):
+    if not all(re.fullmatch(r"[^\s,'\"=]*", v) for v in (user, password)):
         return None
-    return f"{arg},auth=BOTH,username={user},password={password}"
+    arg += f",auth=BOTH,username={user}"
+    return f"{arg},password={password}" if password else arg
 
 
 def set_profile(device, arg):
