@@ -220,8 +220,115 @@ pub fn crop_16_9(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
     (nw, nh, cut.into_raw())
 }
 
-/// Turn a captured RGBA frame upright and save it as JPEG; gives back a
-/// small RGBA thumbnail of it
+/// Read device Make & Model from `/sys/firmware/devicetree/base/model`
+fn device_make_model() -> (String, String) {
+    let raw = std::fs::read("/sys/firmware/devicetree/base/model").ok().unwrap_or_default();
+    let model = String::from_utf8_lossy(&raw).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
+    if model.is_empty() {
+        return ("Cheip OS".into(), "Cheip OS Camera".into());
+    }
+    let make = model.split_whitespace().next().unwrap_or("Cheip OS").to_string();
+    (make, model)
+}
+
+/// Build a standards-compliant EXIF APP1 JPEG segment (big-endian TIFF) with
+/// `Orientation = 1` (pixels are already physically upright), `Make`, `Model`,
+/// `Software`, `DateTime*`, `ColorSpace = sRGB`, and `PixelX/YDimension`.
+pub fn build_exif_app1(width: u32, height: u32, make: &str, model: &str, datetime: &str) -> Vec<u8> {
+    fn ascii_nul(s: &str) -> Vec<u8> {
+        let mut b: Vec<u8> = s.bytes().filter(|&c| c != 0).collect();
+        b.push(0);
+        b
+    }
+    fn put_entry(out: &mut Vec<u8>, tag: u16, typ: u16, count: u32, val_or_off: u32) {
+        out.extend_from_slice(&tag.to_be_bytes());
+        out.extend_from_slice(&typ.to_be_bytes());
+        out.extend_from_slice(&count.to_be_bytes());
+        out.extend_from_slice(&val_or_off.to_be_bytes());
+    }
+    fn pack_inline(b: &[u8]) -> u32 {
+        let mut a = [0u8; 4];
+        for (i, &v) in b.iter().take(4).enumerate() {
+            a[i] = v;
+        }
+        u32::from_be_bytes(a)
+    }
+
+    let make_b = ascii_nul(make);
+    let model_b = ascii_nul(model);
+    let soft_b = ascii_nul("Cheip OS");
+    let dt_b = ascii_nul(datetime);
+
+    // TIFF layout (offsets relative to TIFF header start):
+    //   0..8:   TIFF header ("MM", 0x002A, IFD0 offset = 8)
+    //   8..86:  IFD0 (2B count=6 + 6*12B entries + 4B next=0 = 78B)
+    //   86..:   IFD0 string data (Make, Model, Software, DateTime)
+    //   sub_off: Exif SubIFD (2B count=5 + 5*12B entries + 4B next=0 = 66B)
+    let ifd0_entries = 6u16;
+    let ifd0_size = 2 + (ifd0_entries as usize) * 12 + 4;
+    let mut data_off = 8 + ifd0_size;
+
+    let mut alloc = |bytes: &[u8], data: &mut Vec<u8>| -> (u32, u32) {
+        let cnt = bytes.len() as u32;
+        if bytes.len() <= 4 {
+            (cnt, pack_inline(bytes))
+        } else {
+            let off = data_off as u32;
+            data.extend_from_slice(bytes);
+            if bytes.len() % 2 == 1 {
+                data.push(0);
+            }
+            data_off = 8 + ifd0_size + data.len();
+            (cnt, off)
+        }
+    };
+
+    let mut ifd0_data = Vec::new();
+    let (make_c, make_v) = alloc(&make_b, &mut ifd0_data);
+    let (model_c, model_v) = alloc(&model_b, &mut ifd0_data);
+    let (soft_c, soft_v) = alloc(&soft_b, &mut ifd0_data);
+    let (dt_c, dt_v) = alloc(&dt_b, &mut ifd0_data);
+    let sub_off = data_off as u32;
+
+    let mut tiff = Vec::with_capacity(256);
+    // TIFF Header
+    tiff.extend_from_slice(b"MM");
+    tiff.extend_from_slice(&42u16.to_be_bytes());
+    tiff.extend_from_slice(&8u32.to_be_bytes());
+    // IFD0 (tags strictly ascending)
+    tiff.extend_from_slice(&ifd0_entries.to_be_bytes());
+    put_entry(&mut tiff, 0x010F, 2, make_c, make_v); // Make
+    put_entry(&mut tiff, 0x0110, 2, model_c, model_v); // Model
+    put_entry(&mut tiff, 0x0112, 3, 1, 1u32 << 16); // Orientation = 1 (Horizontal/normal)
+    put_entry(&mut tiff, 0x0131, 2, soft_c, soft_v); // Software
+    put_entry(&mut tiff, 0x0132, 2, dt_c, dt_v); // DateTime
+    put_entry(&mut tiff, 0x8769, 4, 1, sub_off); // ExifIFDPointer
+    tiff.extend_from_slice(&0u32.to_be_bytes()); // Next IFD = 0
+    tiff.extend_from_slice(&ifd0_data);
+    debug_assert_eq!(tiff.len(), sub_off as usize);
+
+    // Exif SubIFD (tags strictly ascending; DateTimeOriginal & Digitized share dt_v)
+    let sub_entries = 5u16;
+    tiff.extend_from_slice(&sub_entries.to_be_bytes());
+    put_entry(&mut tiff, 0x9003, 2, dt_c, dt_v); // DateTimeOriginal
+    put_entry(&mut tiff, 0x9004, 2, dt_c, dt_v); // DateTimeDigitized
+    put_entry(&mut tiff, 0xA001, 3, 1, 1u32 << 16); // ColorSpace = 1 (sRGB)
+    put_entry(&mut tiff, 0xA002, 4, 1, width); // PixelXDimension
+    put_entry(&mut tiff, 0xA003, 4, 1, height); // PixelYDimension
+    tiff.extend_from_slice(&0u32.to_be_bytes());
+
+    let payload_len = 6 + tiff.len(); // "Exif\0\0" + TIFF
+    let mut app1 = Vec::with_capacity(4 + payload_len);
+    app1.extend_from_slice(&[0xFF, 0xE1]);
+    app1.extend_from_slice(&((payload_len + 2) as u16).to_be_bytes());
+    app1.extend_from_slice(b"Exif\0\0");
+    app1.extend_from_slice(&tiff);
+    app1
+}
+
+/// Turn a captured RGBA frame upright and save it as JPEG with standard EXIF
+/// metadata (`Orientation = 1`, `Make`, `Model`, `DateTime*`, dimensions);
+/// gives back a small RGBA thumbnail of it.
 pub fn save_jpeg(w: u32, h: u32, rgba: Vec<u8>, rot: u32, dst: &Path) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::RgbaImage::from_raw(w, h, rgba).ok_or("bad frame")?;
     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
@@ -231,11 +338,26 @@ pub fn save_jpeg(w: u32, h: u32, rgba: Vec<u8>, rot: u32, dst: &Path) -> Result<
         270 => image::imageops::rotate270(&rgb),
         _ => rgb,
     };
+    let mut jpeg = Vec::with_capacity((rgb.width() * rgb.height() / 4) as usize);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92).encode_image(&rgb).map_err(|e| e.to_string())?;
+    let (make, model) = device_make_model();
+    let dt = chrono::Local::now().format("%Y:%m:%d %H:%M:%S").to_string();
+    let app1 = build_exif_app1(rgb.width(), rgb.height(), &make, &model, &dt);
+
     let tmp = dst.with_extension("part");
-    let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    let mut wr = std::io::BufWriter::new(f);
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut wr, 92).encode_image(&rgb).map_err(|e| e.to_string())?;
-    drop(wr);
+    {
+        use std::io::Write;
+        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut wr = std::io::BufWriter::new(f);
+        if jpeg.len() >= 2 && jpeg[0] == 0xFF && jpeg[1] == 0xD8 {
+            wr.write_all(&jpeg[..2]).map_err(|e| e.to_string())?;
+            wr.write_all(&app1).map_err(|e| e.to_string())?;
+            wr.write_all(&jpeg[2..]).map_err(|e| e.to_string())?;
+        } else {
+            wr.write_all(&jpeg).map_err(|e| e.to_string())?;
+        }
+        wr.flush().map_err(|e| e.to_string())?;
+    }
     std::fs::rename(&tmp, dst).map_err(|e| e.to_string())?;
     let t = image::DynamicImage::ImageRgb8(rgb).thumbnail(160, 160).to_rgba8();
     Ok((t.width(), t.height(), t.into_raw()))
@@ -505,5 +627,24 @@ mod real {
             stop(&pipe);
             frame.ok_or_else(|| format!("{w}x{h}: no frame"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exif_app1_has_valid_header_and_orientation() {
+        let app1 = build_exif_app1(2592, 1944, "Microsoft", "Microsoft Lumia 636", "2026:12:12 21:55:00");
+        assert_eq!(&app1[0..2], &[0xFF, 0xE1]);
+        let seg_len = u16::from_be_bytes([app1[2], app1[3]]) as usize;
+        assert_eq!(seg_len + 2, app1.len());
+        assert_eq!(&app1[4..10], b"Exif\0\0");
+        assert_eq!(&app1[10..14], &[b'M', b'M', 0, 42]);
+        // IFD0 entry 2 (index 2, offset 10 + 8 + 2 + 2*12 = 44): Orientation = 1
+        let o = 10 + 8 + 2 + 2 * 12;
+        assert_eq!(u16::from_be_bytes([app1[o], app1[o + 1]]), 0x0112);
+        assert_eq!(u16::from_be_bytes([app1[o + 8], app1[o + 9]]), 1);
     }
 }

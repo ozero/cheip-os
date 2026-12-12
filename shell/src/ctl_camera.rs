@@ -154,8 +154,10 @@ fn start_recording(ui: &AppWindow, s: &mut St) {
     let path = camera::new_path("Videos", "VID", "mp4");
     s.ui_rot = crate::ctl_rotate::current();
     let rot = total_rot(&cam, s.ui_rot);
+    let dev_rot = crate::ctl_rotate::device_orientation().unwrap_or(s.ui_rot);
+    let rec_rot = total_rot(&cam, dev_rot);
     let audio = REC_AUDIO.load(Ordering::Relaxed) && crate::perms::allowed("camera", "mic");
-    let rec = Rec { path: &path, rot, audio };
+    let rec = Rec { path: &path, rot: rec_rot, audio };
     match Preview::start(&cam, rot, cam.front, Some(rec), on_frame) {
         Ok(p) => {
             eprintln!("camera: recording {} (audio {audio})", path.display());
@@ -209,7 +211,10 @@ fn take_photo(ui: &AppWindow, s: &mut St) {
     c.set_busy(true);
     CAPTURING.store(true, Ordering::Release);
     stop_preview(s);
-    let rot = total_rot(&cam, crate::ctl_rotate::current());
+    // Use the phone's physical orientation from the accelerometer so landscape
+    // photos are saved upright even when screen auto-rotate is locked off.
+    let dev_rot = crate::ctl_rotate::device_orientation().unwrap_or_else(crate::ctl_rotate::current);
+    let rot = total_rot(&cam, dev_rot);
     let wide = c.get_aspect() == 1;
     let flash = c.get_flash() == 1 && !cam.front;
     let torch = c.get_flash() == 2 && !cam.front;
