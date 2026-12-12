@@ -184,30 +184,93 @@ audio_defaults() {
 }
 elf_u32() { od -A n -t u4 -j "$2" -N 4 "$1" | tr -d ' '; }
 elf_u16() { od -A n -t u2 -j "$2" -N 2 "$1" | tr -d ' '; }
-# Modem (MSS): only once switched on (/var/lib/cheip/modem-on, still being
-# brought up). Windows keeps the MBA as qcdsp1v28926.mbn and the modem as
-# qcdsp28926.mbn (one ELF, 50 MB) in MainOS\Windows\System32
-if [ -e /var/lib/cheip/modem-on ] && { [ ! -s "$FW/mba.b00" ] || [ ! -s "$FW/modem.mbn" ]; }; then
-	modprobe ntfs3 2>/dev/null
-	mkdir -p /mnt/wp
-	DEV=$(partdev MainOS)
-	if [ -n "$DEV" ] && { mount -o ro "$DEV" /mnt/wp 2>/dev/null || mount -t ntfs3 -o ro "$DEV" /mnt/wp; }; then
-		mba=$(find /mnt/wp/Windows -maxdepth 2 -iname 'qcdsp1v28926.mbn' 2>/dev/null | head -n 1)
-		mpss=$(find /mnt/wp/Windows -maxdepth 2 -iname 'qcdsp28926.mbn' 2>/dev/null | head -n 1)
-		# the kernel wants the MBA code alone (mba.b00), loaded where it is
-		# linked (0x0fe00000): Windows' file is an ELF with one segment
-		if [ -n "$mba" ]; then
-			phoff=$(elf_u32 "$mba" 28); off=$(elf_u32 "$mba" $((phoff + 4))); fs=$(elf_u32 "$mba" $((phoff + 16)))
-			tail -c +$((off + 1)) "$mba" | head -c "$fs" > "$FW/mba.b00"
-			echo "modem: MBA extracted ($(stat -c %s "$FW/mba.b00") of $fs bytes)" >> "$LOG"
+# Modem (MSS): only once switched on (/var/lib/cheip/modem-on).
+# Windows keeps the MBA as qcdsp1v28926.mbn and the modem as qcdsp28926.mbn
+# (one ELF, ~41-50 MB) in MainOS\Windows\System32. On Lumias either or both
+# can be Nokia SSD encrypted, and TrustZone only allows ONE metadata parse per
+# boot (a second fails, a third hangs a CPU core):
+#   Stage 1 (boot 1): extract/decrypt MBA -> mba.b00 (uses TZ if encrypted)
+#   Stage 2 (boot 2, or same boot if MBA was plain): decrypt MPSS -> modem.mbn
+#   Ready: back up EFS once and start rmtfs (which boots the modem)
+modem_fw_stamp() {
+	[ -s "$FW/mba.b00" ] && [ -s "$FW/modem.mbn" ] || return 1
+	printf '%s %s\n' "$(stat -c '%s:%Y' "$FW/mba.b00" 2>/dev/null)" "$(stat -c '%s:%Y' "$FW/modem.mbn" 2>/dev/null)"
+}
+modem_fw_ready=0
+if [ -e /var/lib/cheip/modem-on ]; then
+	SSDTOOL=/usr/libexec/cheip/cheip-ssdtool
+	TZ_MARK=/run/cheip-ssd-used
+	FW_STAMP=/var/lib/cheip/modem-fw.ok
+	cur_stamp=$(modem_fw_stamp 2>/dev/null || true)
+	if [ -n "$cur_stamp" ] && [ -f "$FW_STAMP" ] && [ "$cur_stamp" = "$(cat "$FW_STAMP" 2>/dev/null)" ]; then
+		modem_fw_ready=1
+	elif [ -x "$SSDTOOL" ]; then
+		mba_ok=0; mpss_ok=0
+		python3 "$SSDTOOL" check-mba "$FW/mba.b00" >> "$LOG" 2>&1 && mba_ok=1
+		python3 "$SSDTOOL" check-modem "$FW/modem.mbn" >> "$LOG" 2>&1 && mpss_ok=1
+		if [ "$mba_ok" = 0 ] || [ "$mpss_ok" = 0 ]; then
+			modprobe ntfs3 2>/dev/null
+			mkdir -p /mnt/wp "$FW" /var/lib/cheip
+			DEV=$(partdev MainOS)
+			if [ -n "$DEV" ] && { mount -o ro "$DEV" /mnt/wp 2>/dev/null || mount -t ntfs3 -o ro "$DEV" /mnt/wp; }; then
+				mba=$(find /mnt/wp/Windows -maxdepth 2 -iname 'qcdsp1v28926.mbn' 2>/dev/null | head -n 1)
+				mpss=$(find /mnt/wp/Windows -maxdepth 2 -iname 'qcdsp28926.mbn' 2>/dev/null | head -n 1)
+				ssd_loaded=0
+				if [ ! -e /dev/cheip_ssd ] && modprobe cheip_ssd >> "$LOG" 2>&1; then
+					ssd_loaded=1
+				fi
+				if [ "$mba_ok" = 0 ]; then
+					if [ -n "$mba" ]; then
+						rc=0
+						python3 "$SSDTOOL" --tz-marker "$TZ_MARK" mba-elf "$mba" "$FW/mba.b00" >> "$LOG" 2>&1 || rc=$?
+						if [ "$rc" = 0 ]; then
+							mba_ok=1
+							echo "modem: MBA ready ($(stat -c %s "$FW/mba.b00") bytes)" >> "$LOG"
+						elif [ "$rc" = 2 ]; then
+							echo "modem: MBA decrypt deferred to next boot (TrustZone already used)" >> "$LOG"
+						else
+							echo "modem: MBA decrypt failed (rc=$rc)" >> "$LOG"
+						fi
+					else
+						echo "modem: qcdsp1v28926.mbn not found on MainOS" >> "$LOG"
+					fi
+				fi
+				if [ "$mba_ok" = 1 ] && [ "$mpss_ok" = 0 ]; then
+					if [ -n "$mpss" ]; then
+						rc=0
+						python3 "$SSDTOOL" --tz-marker "$TZ_MARK" modem "$mpss" "$FW/modem.mbn" >> "$LOG" 2>&1 || rc=$?
+						if [ "$rc" = 0 ]; then
+							mpss_ok=1
+							echo "modem: MPSS ready ($(stat -c %s "$FW/modem.mbn") bytes)" >> "$LOG"
+						elif [ "$rc" = 2 ]; then
+							echo "modem: stage 1/2 done (MBA ready); MPSS will decrypt on next boot" >> "$LOG"
+						else
+							echo "modem: MPSS decrypt failed (rc=$rc)" >> "$LOG"
+						fi
+					else
+						echo "modem: qcdsp28926.mbn not found on MainOS" >> "$LOG"
+					fi
+				fi
+				[ "$ssd_loaded" = 1 ] && rmmod cheip_ssd 2>/dev/null
+				umount /mnt/wp
+			else
+				echo "modem: MainOS mount failed" >> "$LOG"
+			fi
 		fi
-		[ -n "$mpss" ] && cp "$mpss" "$FW/modem.mbn" && echo "modem: firmware copied ($(stat -c %s "$FW/modem.mbn") bytes)" >> "$LOG"
-		umount /mnt/wp
+		if [ "$mba_ok" = 1 ] && [ "$mpss_ok" = 1 ]; then
+			mkdir -p /var/lib/cheip
+			modem_fw_stamp > "$FW_STAMP"
+			sync
+			modem_fw_ready=1
+		fi
+	else
+		echo "modem: $SSDTOOL missing" >> "$LOG"
+		[ -s "$FW/mba.b00" ] && [ -s "$FW/modem.mbn" ] && modem_fw_ready=1
 	fi
 fi
 # The modem keeps its settings (IMEI, calibration, network) in MODEM_FS1/2,
 # FSG and FSC, served by rmtfs: copied once before Linux ever writes them
-if [ -e /var/lib/cheip/modem-on ] && [ -s "$FW/mba.b00" ] && [ -s "$FW/modem.mbn" ]; then
+if [ -e /var/lib/cheip/modem-on ] && [ "$modem_fw_ready" = 1 ]; then
 	B=/var/lib/cheip/modem-backup
 	if [ ! -s "$B/MODEM_FSG.img" ]; then
 		mkdir -p "$B"
