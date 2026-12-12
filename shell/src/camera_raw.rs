@@ -1,0 +1,2820 @@
+//! Cameras libcamera cannot drive yet: a SMIA sensor on the ccs driver
+//! behind the Qualcomm camss (MSM8226, the Lumia 630/635/636). libcamera finds
+//! no image format on it (ccs lists no frame sizes), so the pipeline is set
+//! here with media-ctl and the frames come raw (10-bit Bayer, packed) from
+//! the VFE's RDI output, to be developed here:
+//!
+//! - Sensor OTP NVM calibration (factory 9x7x4 lens shading tables for
+//!   Daylight and Tungsten illuminants + Planckian white-balance locus)
+//! - Online multi-frame burst merge with per-pixel motion rejection in low
+//!   light (zero ghosting when moving, +6 dB photon SNR when steady)
+//! - Hot & cold pixel despiking + outlier R/B column concealment
+//! - Malvar-He-Cutler 5x5 gradient-corrected linear demosaicing
+//! - Neutral-weighted AWB constrained to the sensor's factory Planckian locus
+//! - Optical veiling-glare subtraction, calibrated white-preserving 3x3 CCM,
+//!   smooth highlight roll-off, and filmic sRGB tone curve
+//! - Fast O(N) edge-preserving guided-filter chroma & luma denoising +
+//!   thresholded luminance unsharp masking
+//! - Tenengrad squared-gradient contrast autofocus with parabolic peak fitting
+//!
+//! The sensor's analogue gain stays at 1x: above it the column amplifiers on
+//! this Toshiba 0x0c-563a module develop severe R/B column FPN. Brightness
+//! comes from real exposure time (up to 4800 lines ~150 ms + 4-frame burst
+//! for stills), then software gain only when strictly necessary.
+//!
+//! Preview & video: the sensor bins 2x2 to 1280x960 at 31 fps (width 1296
+//! corrupts CSI-2 line framing on this module, while 1280 aligns to 1600
+//! B/line with zero padding); each 2x2 Bayer quad becomes one pixel (640x480)
+//! with precomputed Q8 LSC and fixed-point 3x3 CCM.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// Black level of the 10-bit data (measured dark pedestal on this sensor ~63.3)
+pub const BLACK: f32 = 63.3;
+const BLACK_I32: i32 = 63;
+const WHITE: f32 = 1023.0;
+/// Green mean the preview exposure aims at, of the range over black
+const TARGET: f32 = 0.16;
+/// Default full-size frame line limit (~15.6 fps; kept for compatibility)
+pub const MAX_FRAME_LINES: i32 = 2050;
+/// Longest frame for full-res still photos (~150 ms at 84.48 MHz pixel rate)
+pub const MAX_FRAME_LINES_STILL: i32 = 4800;
+/// Longest frame for 2x2 binned preview/video (at 2x pixel rate: 1976 = 31 fps, 3950 = 15.6 fps)
+pub const MAX_FRAME_LINES_BIN: i32 = 3950;
+const MAX_SOFT_GAIN: f32 = 6.0;
+/// A photo: the sensor's 2600x1948 less a few columns for the scaler's
+/// limit (2596 wide at most) and the even crop
+pub const PHOTO_SIZE: (u32, u32) = (2592, 1944);
+
+/// White-preserving 3x3 colour correction matrix calibrated for the Toshiba
+/// 0x0c-563a Bayer CFA (each row sums to 1.00 so neutral greys stay neutral)
+const CCM: [[f32; 3]; 3] = [
+    [1.92, -0.56, -0.36],
+    [-0.35, 1.48, -0.13],
+    [-0.12, -0.75, 1.87],
+];
+
+/// Fast LUT for `x^0.85` on `x in [0.5, 5.5]` (512 entries, linear interpolation).
+/// Eliminates millions of soft-libm `powf` calls on ARMv7 during LSC.
+fn pow085_fast(x: f32) -> f32 {
+    static LUT: OnceLock<[f32; 513]> = OnceLock::new();
+    let t = LUT.get_or_init(|| {
+        let mut a = [0.0f32; 513];
+        for (i, slot) in a.iter_mut().enumerate() {
+            let v = 0.5 + (i as f32) * (5.0 / 512.0);
+            *slot = v.powf(0.85);
+        }
+        a
+    });
+    if x <= 0.5 {
+        return x.max(0.0).powf(0.85);
+    }
+    if x >= 5.5 {
+        return x.powf(0.85);
+    }
+    let f = (x - 0.5) * (512.0 / 5.0);
+    let i = (f as usize).min(511);
+    let frac = f - i as f32;
+    t[i] + (t[i + 1] - t[i]) * frac
+}
+
+/// Fast 4096-entry LUT for `filmic_srgb(x)` covering `x in [0.0, 1.6]`.
+/// Bakes highlight roll-off, sRGB gamma, and 24% filmic S-curve into a single
+/// table lookup (eliminates 15M `powf`/`exp` calls per 5 MP still on ARMv7!).
+#[inline(always)]
+fn filmic_srgb(x: f32) -> f32 {
+    static LUT: OnceLock<[f32; 4097]> = OnceLock::new();
+    let t = LUT.get_or_init(|| {
+        let mut a = [0.0f32; 4097];
+        for (i, slot) in a.iter_mut().enumerate() {
+            let mut v = (i as f32) * (1.6 / 4096.0);
+            if v > 0.85 {
+                v = 0.85 + 0.15 * (1.0 - (-(v - 0.85) / 0.15).exp());
+            }
+            v = v.min(1.0);
+            let y = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+            let s = y * y * (3.0 - 2.0 * y);
+            *slot = y * 0.76 + s * 0.24;
+        }
+        a
+    });
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.6 {
+        return 1.0;
+    }
+    let idx = (x * (4096.0 / 1.6) + 0.5) as usize;
+    t[idx.min(4096)]
+}
+
+/// Fixed-point Q8 version of `CCM` for single-pass preview development
+/// (each row sums to 256)
+const CCM_Q8: [[i32; 3]; 3] = [
+    [492, -143, -93],
+    [-90, 379, -33],
+    [-31, -192, 479],
+];
+
+/// Factory OTP NVM calibration decoded from a Nokia/Toshiba SMIA sensor
+/// (`/sys/class/video4linux/<subdev>/device/nvm`, 1088 bytes).
+/// Contains two 9x7x4 lens-shading illumination grids (Daylight & Tungsten)
+/// in channel order `[R, Gr, B, Gb]` and their pedestal-corrected white-balance
+/// reference gains `[R/G_inv, B/G_inv]` defining the sensor's Planckian locus.
+#[derive(Clone, Debug)]
+pub struct NvmCal {
+    /// Daylight (Grid 1) 7x9x4 relative illumination table (`[row][col][ch]`)
+    pub lsc_d: [[[f32; 4]; 9]; 7],
+    /// Tungsten (Grid 2) 7x9x4 relative illumination table (`[row][col][ch]`)
+    pub lsc_a: [[[f32; 4]; 9]; 7],
+    /// Factory Daylight WB gains `(r_gain, b_gain)` after black-pedestal removal
+    pub wb_d: [f32; 2],
+    /// Factory Tungsten WB gains `(r_gain, b_gain)` after black-pedestal removal
+    pub wb_a: [f32; 2],
+    /// Optional VCM focus calibration range `(infinity, macro)` from NVM
+    pub af_range: Option<(i32, i32)>,
+}
+
+impl NvmCal {
+    /// Parse a Nokia/Toshiba SMIA 1088-byte OTP NVM blob.
+    /// Returns `None` if the data is too short or fails structural sanity checks
+    /// (so other SMIA sensors fall back cleanly to identity shading / AWB).
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        if data.len() < 0x236 {
+            return None;
+        }
+        let (lsc_d, wb_d) = Self::parse_grid(data, 0x000e)?;
+        let (lsc_a, wb_a) = Self::parse_grid(data, 0x010e)?;
+        // Sanity-check factory locus: Daylight should need higher R gain and
+        // lower B gain than Tungsten.
+        if !(wb_d[0] > 0.7 && wb_d[0] < 3.0 && wb_d[1] > 0.7 && wb_d[1] < 3.0) {
+            return None;
+        }
+        if !(wb_a[0] > 0.5 && wb_a[0] < 2.5 && wb_a[1] > 0.9 && wb_a[1] < 3.5) {
+            return None;
+        }
+        // Optional AF stop calibration at 0x022e (macro) and 0x0232 (infinity)
+        let macro_p = u16::from_le_bytes([data[0x022e], data[0x022f]]) as i32;
+        let inf_p = u16::from_le_bytes([data[0x0232], data[0x0233]]) as i32;
+        let af_range = if inf_p >= 20 && inf_p < macro_p && macro_p <= 900 {
+            Some((inf_p, macro_p))
+        } else {
+            None
+        };
+        Some(NvmCal { lsc_d, lsc_a, wb_d, wb_a, af_range })
+    }
+
+    fn parse_grid(data: &[u8], base: usize) -> Option<([[[f32; 4]; 9]; 7], [f32; 2])> {
+        // 31 cells * 4B + 1 centre cell * 5B (4x 10-bit raw10) + 31 cells * 4B = 253 bytes
+        if base + 253 > data.len() {
+            return None;
+        }
+        let mut flat = [[0.0f32; 4]; 63];
+        for i in 0..31 {
+            let o = base + i * 4;
+            for c in 0..4 {
+                flat[i][c] = data[o + c] as f32;
+            }
+        }
+        let co = base + 31 * 4;
+        let lo = data[co + 4] as u16;
+        let mut c10 = [0.0f32; 4];
+        for i in 0..4 {
+            let v = (((data[co + i] as u16) << 2) | ((lo >> (2 * i)) & 3)) as f32;
+            c10[i] = (v - 64.0).max(1.0);
+        }
+        let g_c = 0.5 * (c10[1] + c10[3]);
+        let wb = [g_c / c10[0], g_c / c10[2]];
+        for i in 0..31 {
+            let o = base + 31 * 4 + 5 + i * 4;
+            for c in 0..4 {
+                flat[32 + i][c] = data[o + c] as f32;
+            }
+        }
+        let mut g = [[[0.0f32; 4]; 9]; 7];
+        for r in 0..7 {
+            for c in 0..9 {
+                g[r][c] = flat[r * 9 + c];
+            }
+        }
+        // Smooth parabolic extrapolation for centre cell (3, 4) from its neighbours
+        for ch in 0..4 {
+            let n1 = 0.25 * (g[2][4][ch] + g[4][4][ch] + g[3][3][ch] + g[3][5][ch]);
+            let n2 = 0.25 * (g[1][4][ch] + g[5][4][ch] + g[3][2][ch] + g[3][6][ch]);
+            g[3][4][ch] = n1 + 0.33 * (n1 - n2);
+            // Sanity check: centre must be bright (>120) and brighter than corners (>15)
+            let corner_min = g[0][0][ch].min(g[0][8][ch]).min(g[6][0][ch]).min(g[6][8][ch]);
+            if g[3][4][ch] < 120.0 || corner_min < 15.0 || corner_min > g[3][4][ch] {
+                return None;
+            }
+        }
+        Some((g, wb))
+    }
+
+    /// Blend Daylight and Tungsten LSC grids for a given tungsten factor `t_tung` (0..1)
+    fn blended_grid(&self, t_tung: f32) -> [[[f32; 4]; 9]; 7] {
+        let t = t_tung.clamp(0.0, 1.0);
+        let mut out = [[[0.0f32; 4]; 9]; 7];
+        for r in 0..7 {
+            for c in 0..9 {
+                for ch in 0..4 {
+                    out[r][c][ch] = self.lsc_d[r][c][ch] * (1.0 - t) + self.lsc_a[r][c][ch] * t;
+                }
+            }
+        }
+        out
+    }
+
+    /// Constrain an estimated `(r_gain, b_gain)` gently toward the sensor's
+    /// factory-calibrated Planckian locus in log-chromaticity space.
+    /// Allows a ±0.12 log-unit deadzone so real-world LED/fluorescent Duv
+    /// variations keep accurate neutral whites without green/magenta bias,
+    /// while still pulling extreme single-colour scenes back toward the locus.
+    pub fn constrain_wb(&self, est: [f32; 2]) -> [f32; 2] {
+        let pd = [self.wb_d[0].ln(), self.wb_d[1].ln()];
+        let pa = [self.wb_a[0].ln(), self.wb_a[1].ln()];
+        let pe = [est[0].clamp(0.5, 4.0).ln(), est[1].clamp(0.5, 4.0).ln()];
+        let d = [pa[0] - pd[0], pa[1] - pd[1]];
+        let dd = (d[0] * d[0] + d[1] * d[1]).max(1e-6);
+        let t = (((pe[0] - pd[0]) * d[0] + (pe[1] - pd[1]) * d[1]) / dd).clamp(-0.25, 1.25);
+        let pl = [pd[0] + t * d[0], pd[1] + t * d[1]];
+        let off = [pe[0] - pl[0], pe[1] - pl[1]];
+        let dist = (off[0] * off[0] + off[1] * off[1]).sqrt();
+        let deadzone = 0.12;
+        let pf = if dist <= deadzone {
+            [pl[0] + off[0], pl[1] + off[1]]
+        } else {
+            let keep = (deadzone + 0.30 * (dist - deadzone)).min(0.24);
+            let s = keep / dist;
+            [pl[0] + off[0] * s, pl[1] + off[1] * s]
+        };
+        [pf[0].exp().clamp(0.6, 4.0), pf[1].exp().clamp(0.6, 4.0)]
+    }
+
+    /// Precompute per-quad Q8 LSC multipliers `[R, G, B]` for fast preview development
+    pub fn preview_lsc_q8(&self, sw: usize, sh: usize, luma_pow: f32) -> Vec<[u16; 3]> {
+        let grid = self.blended_grid(0.25);
+        let c_r = grid[3][4][0];
+        let c_g = 0.5 * (grid[3][4][1] + grid[3][4][3]);
+        let c_b = grid[3][4][2];
+        let mut lut = vec![[256u16; 3]; sw * sh];
+        let sy_den = (sh.saturating_sub(1)).max(1) as f32;
+        let sx_den = (sw.saturating_sub(1)).max(1) as f32;
+        for y in 0..sh {
+            let fy_g = (y as f32) * 6.0 / sy_den;
+            let iy = (fy_g.floor() as usize).min(5);
+            let fy = fy_g - iy as f32;
+            for x in 0..sw {
+                let fx_g = (x as f32) * 8.0 / sx_den;
+                let ix = (fx_g.floor() as usize).min(7);
+                let fx = fx_g - ix as f32;
+                let mut v = [0.0f32; 4];
+                for ch in 0..4 {
+                    let v00 = grid[iy][ix][ch];
+                    let v01 = grid[iy][ix + 1][ch];
+                    let v10 = grid[iy + 1][ix][ch];
+                    let v11 = grid[iy + 1][ix + 1][ch];
+                    v[ch] = (1.0 - fy) * ((1.0 - fx) * v00 + fx * v01) + fy * ((1.0 - fx) * v10 + fx * v11);
+                }
+                let g_r = c_r / v[0].max(1.0);
+                let g_g = c_g / (0.5 * (v[1] + v[3])).max(1.0);
+                let g_b = c_b / v[2].max(1.0);
+                let luma_eff = if (luma_pow - 0.85).abs() < 0.06 { pow085_fast(g_g) } else { g_g.powf(luma_pow) };
+                let s = luma_eff / g_g;
+                lut[y * sw + x] = [
+                    ((g_r * s * 256.0).round() as u32).clamp(128, 1280) as u16,
+                    ((luma_eff * 256.0).round() as u32).clamp(128, 1280) as u16,
+                    ((g_b * s * 256.0).round() as u32).clamp(128, 1280) as u16,
+                ];
+            }
+        }
+        lut
+    }
+}
+
+/// Exposure and colour, kept between the preview and the photo
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ae {
+    /// Exposure in lines
+    pub exposure: i32,
+    /// Gain in software over the sensor's data
+    pub gain: f32,
+    /// White balance: red and blue against green
+    pub wb: [f32; 2],
+}
+
+impl Default for Ae {
+    fn default() -> Self {
+        Ae { exposure: 1200, gain: 2.0, wb: [1.18, 1.45] }
+    }
+}
+
+/// Means of a frame over black, 0..1 of the range, and the share of
+/// clipped green
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub clipped: f32,
+}
+
+impl Ae {
+    /// Update exposure and gain for `stats` using the default full-size frame limit
+    pub fn update(&mut self, st: &Stats) {
+        self.update_max(st, MAX_FRAME_LINES);
+    }
+
+    /// Update exposure, gain, and white balance (optionally constrained to `nvm` locus)
+    pub fn update_max(&mut self, st: &Stats, max_lines: i32) {
+        self.update_max_cal(st, max_lines, None);
+    }
+
+    /// The next exposure and gain for a frame's `stats`: exposure first up to
+    /// `max_lines`, then software gain; WB gently follows grey-world / factory locus.
+    pub fn update_max_cal(&mut self, st: &Stats, max_lines: i32, nvm: Option<&NvmCal>) {
+        let max_exp = (max_lines - 8).max(1) as f32;
+        let total = self.exposure as f32 * self.gain;
+        let mut ratio = if st.g > 0.0005 { TARGET / st.g } else { 4.0 };
+        if st.clipped > 0.02 {
+            ratio = ratio.min(0.7);
+        }
+        // a step at most twice up or half down, a little damped
+        let ratio = ratio.clamp(0.5, 2.0).powf(0.8);
+        let want = (total * ratio).clamp(1.0, max_exp * MAX_SOFT_GAIN);
+        let exp = want.min(max_exp).max(1.0);
+        self.exposure = exp.round() as i32;
+        self.gain = (want / exp).clamp(1.0, MAX_SOFT_GAIN);
+        if st.r > 0.002 && st.b > 0.002 && st.g > 0.002 {
+            let raw_wb = [(st.g / st.r).clamp(0.6, 4.0), (st.g / st.b).clamp(0.6, 4.0)];
+            let tgt = match nvm {
+                Some(c) => c.constrain_wb(raw_wb),
+                None => raw_wb,
+            };
+            self.wb[0] += (tgt[0] - self.wb[0]) * 0.25;
+            self.wb[1] += (tgt[1] - self.wb[1]) * 0.25;
+        }
+    }
+
+    /// Convert exposure between modes with different line times (e.g. 2x2
+    /// binned runs pixel array at 2x rate, so full-res needs half the lines)
+    pub fn scaled(&self, factor: f32, max_lines: i32) -> Self {
+        let max_exp = (max_lines - 8).max(1) as f32;
+        let want = (self.exposure as f32 * self.gain * factor).clamp(1.0, max_exp * MAX_SOFT_GAIN);
+        let exp = want.min(max_exp).max(1.0);
+        Ae {
+            exposure: exp.round() as i32,
+            gain: (want / exp).clamp(1.0, MAX_SOFT_GAIN),
+            wb: self.wb,
+        }
+    }
+
+    /// Vertical blanking for the exposure in a mode whose pixel-array height
+    /// is `pa_height` lines and whose shortest blanking is `vb_min`
+    pub fn vblank(&self, pa_height: i32, vb_min: i32) -> i32 {
+        (self.exposure + 8 - pa_height).max(vb_min)
+    }
+}
+
+/// Lookup from linear (0..1023 over black) to 8-bit sRGB with a small black
+/// toe, smooth highlight roll-off, and gentle S-curve contrast
+pub fn gamma_lut() -> &'static [u8; 1024] {
+    static LUT: OnceLock<[u8; 1024]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0u8; 1024];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let mut x = ((i as f32 / 1023.0 - 0.012) / 0.988).clamp(0.0, 1.0);
+            if x > 0.85 {
+                x = 0.85 + 0.15 * (1.0 - (-(x - 0.85) / 0.15).exp());
+            }
+            let y = if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+            let s = y * y * (3.0 - 2.0 * y);
+            let y = y * 0.76 + s * 0.24;
+            *slot = (y * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+        t
+    })
+}
+
+/// Fast preview develop parameters: fixed-point Q8 channel multipliers from
+/// 10-bit over black to 0..1023 linear, followed by Q8 3x3 CCM and sRGB LUT.
+pub struct Dev {
+    mul_q8: [i32; 3],
+    lut: &'static [u8; 1024],
+}
+
+impl Dev {
+    pub fn new(ae: &Ae) -> Self {
+        let k = 1023.0 / (WHITE - BLACK) * ae.gain * 256.0;
+        Dev {
+            mul_q8: [(k * ae.wb[0]).round() as i32, k.round() as i32, (k * ae.wb[1]).round() as i32],
+            lut: gamma_lut(),
+        }
+    }
+
+    /// One pixel from 10-bit integer R, G, B over black through WB + 3x3 CCM + filmic sRGB LUT
+    #[inline(always)]
+    fn px_i32(&self, r: i32, g: i32, b: i32) -> [u8; 3] {
+        // Clamp WB-scaled linear channels to 1023 before CCM so sensor-saturated
+        // highlights stay clean white instead of turning magenta/cyan after CCM.
+        let r = ((r * self.mul_q8[0]) >> 8).min(1023);
+        let g = ((g * self.mul_q8[1]) >> 8).min(1023);
+        let b = ((b * self.mul_q8[2]) >> 8).min(1023);
+        let rf = ((CCM_Q8[0][0] * r + CCM_Q8[0][1] * g + CCM_Q8[0][2] * b) >> 8).clamp(0, 1023) as usize;
+        let gf = ((CCM_Q8[1][0] * r + CCM_Q8[1][1] * g + CCM_Q8[1][2] * b) >> 8).clamp(0, 1023) as usize;
+        let bf = ((CCM_Q8[2][0] * r + CCM_Q8[2][1] * g + CCM_Q8[2][2] * b) >> 8).clamp(0, 1023) as usize;
+        [self.lut[rf], self.lut[gf], self.lut[bf]]
+    }
+}
+
+/// The 10-bit sample at column `c` of a packed RAW10 row (four samples
+/// in five bytes, the low bits together in the fifth)
+#[inline(always)]
+fn raw10(row: &[u8], c: usize) -> u16 {
+    let base = (c >> 2) * 5;
+    let i = c & 3;
+    ((row[base + i] as u16) << 2) | ((row[base + 4] as u16 >> (2 * i)) & 3)
+}
+
+/// Exact median of 5 integers (9-compare Bose-Nelson network, branchless min/max)
+#[inline(always)]
+#[cfg(test)]
+fn median5(a: i32, b: i32, c: i32, d: i32, e: i32) -> i32 {
+    #[inline(always)]
+    fn mm(x: i32, y: i32) -> (i32, i32) {
+        if x < y { (x, y) } else { (y, x) }
+    }
+    let (a, b) = mm(a, b);
+    let (d, e) = mm(d, e);
+    let (a, c) = mm(a, c);
+    let (b, c) = mm(b, c);
+    let (_, d) = mm(a, d);
+    let (c, d) = mm(c, d);
+    let (b, _) = mm(b, e);
+    let (b, d) = mm(b, d);
+    let (_, c) = mm(b, c);
+    let (c, _) = mm(c, d);
+    c
+}
+
+/// Means of a GRBG frame, every 8th quad (skipping column 0, which has a
+/// stuck pixel in 2x2 binning on this module)
+pub fn stats(raw: &[u8], w: usize, h: usize, bpl: usize) -> Stats {
+    stats_cal(raw, w, h, bpl, None)
+}
+
+/// Stats with optional preview Q8 LSC lookup (so AE and preview AWB measure
+/// shading-corrected brightness and neutral mid-tones)
+pub fn stats_cal(raw: &[u8], w: usize, h: usize, bpl: usize, lsc_q8: Option<&[[u16; 3]]>) -> Stats {
+    let (mut r, mut g, mut b, mut n, mut clip) = (0i64, 0i64, 0i64, 0u32, 0u32);
+    let range = WHITE - BLACK;
+    let sw = w / 2;
+    let sh = h / 2;
+    let x0 = if sw > 4 { 1 } else { 0 };
+    let has_lsc = lsc_q8.is_some_and(|l| l.len() >= sw * sh);
+    for y in (0..sh).step_by(4) {
+        let r0 = &raw[2 * y * bpl..];
+        let r1 = &raw[(2 * y + 1) * bpl..];
+        for x in (x0..sw).step_by(4) {
+            let gv = raw10(r0, 2 * x) as i32;
+            let mut rv = (raw10(r0, 2 * x + 1) as i32 - BLACK_I32).max(0);
+            let mut bv = (raw10(r1, 2 * x) as i32 - BLACK_I32).max(0);
+            let mut gg = (gv - BLACK_I32).max(0);
+            if has_lsc {
+                let l = lsc_q8.unwrap()[y * sw + x];
+                rv = (rv * l[0] as i32) >> 8;
+                gg = (gg * l[1] as i32) >> 8;
+                bv = (bv * l[2] as i32) >> 8;
+            }
+            r += rv as i64;
+            g += gg as i64;
+            b += bv as i64;
+            if gv >= 1015 {
+                clip += 1;
+            }
+            n += 1;
+        }
+    }
+    let n = n.max(1) as f64;
+    let k = 1.0 / (n * range as f64);
+    Stats { r: (r as f64 * k) as f32, g: (g as f64 * k) as f32, b: (b as f64 * k) as f32, clipped: clip as f32 / n as f32 }
+}
+
+/// Noise-robust locally-normalized Tenengrad contrast focus score in the centre
+/// 36% of a GRBG RAW10 frame. Scales differentiation stride with resolution
+/// (2 px binned, 4 px full-res) so both modes measure identical spatial scale.
+pub fn focus_score(raw: &[u8], w: usize, h: usize, bpl: usize) -> f32 {
+    if w < 16 || h < 16 {
+        return 0.0;
+    }
+    let d = if w > 1600 { 4 } else { 2 };
+    let x0 = ((w * 32 / 100) & !1).max(2);
+    let x1 = ((w * 68 / 100) & !1).min(w.saturating_sub(d + 2));
+    let y0 = ((h * 32 / 100) & !1).max(2);
+    let y1 = ((h * 68 / 100) & !1).min(h.saturating_sub(d + 2));
+    let (mut grad2, mut sum, mut n) = (0.0f64, 0.0f64, 0u32);
+    for y in (y0..y1).step_by(d) {
+        let r0 = &raw[y * bpl..];
+        let r1 = &raw[(y + 1) * bpl..];
+        let rd0 = &raw[(y + d) * bpl..];
+        let rd1 = &raw[(y + d + 1) * bpl..];
+        for x in (x0..x1).step_by(d) {
+            // Average the two green sites in each quad (Gr + Gb) to suppress shot noise
+            let g0 = ((raw10(r0, x) as i32 + raw10(r1, x + 1) as i32 - 2 * BLACK_I32).max(0)) as f64 * 0.5;
+            let gx = ((raw10(r0, x + d) as i32 + raw10(r1, x + d + 1) as i32 - 2 * BLACK_I32).max(0)) as f64 * 0.5;
+            let gy = ((raw10(rd0, x) as i32 + raw10(rd1, x + 1) as i32 - 2 * BLACK_I32).max(0)) as f64 * 0.5;
+            let dx = g0 - gx;
+            let dy = g0 - gy;
+            grad2 += (dx * dx + dy * dy) / (g0 + 16.0);
+            sum += g0;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    let mean = sum / n as f64 + 4.0;
+    (grad2 / (n as f64 * mean)) as f32
+}
+
+/// Two-stage contrast autofocus controller with 3-point parabolic peak fitting
+/// (coarse sweep across infinity..macro -> fine 15-step sweep -> parabolic lock
+/// with scene-change refocus)
+#[derive(Clone, Debug)]
+pub struct Af {
+    phase: AfPhase,
+    min_pos: i32,
+    max_pos: i32,
+    pub pos: i32,
+    best_pos: i32,
+    best_score: f32,
+    /// `(pos, score)` samples collected during the fine sweep for parabolic interpolation
+    fine_samples: Vec<(i32, f32)>,
+    /// Frames left to wait after moving the lens before measuring
+    wait: u8,
+    /// Frame counter while locked
+    hold: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum AfPhase {
+    Coarse(Vec<i32>, usize),
+    Fine(Vec<i32>, usize),
+    /// Moving to the final parabolic peak and waiting for the VCM to settle
+    Settling(u8),
+    Locked,
+}
+
+// Wait 3 frames after moving the VCM so queued V4L2 DMA buffers exposed at the
+// previous focus position drain completely before measuring the new position.
+const AF_SETTLE: u8 = 3;
+
+impl Af {
+    pub fn new(initial_pos: Option<i32>, max_pos: i32) -> Self {
+        Self::with_range(initial_pos, 150, max_pos)
+    }
+
+    pub fn with_range(initial_pos: Option<i32>, min_pos: i32, max_pos: i32) -> Self {
+        let max_pos = max_pos.clamp(60, 1023);
+        let min_pos = min_pos.clamp(0, max_pos - 40);
+        // 6 coarse points spanning min_pos..max_pos (~90 steps apart, locks in ~20 frames)
+        let steps = 6usize;
+        let coarse: Vec<i32> = (0..steps)
+            .map(|i| min_pos + (max_pos - min_pos) * i as i32 / (steps as i32 - 1))
+            .collect();
+        let pos = initial_pos.unwrap_or(coarse[0]).clamp(0, max_pos);
+        Af {
+            phase: AfPhase::Coarse(coarse, 0),
+            min_pos,
+            max_pos,
+            pos,
+            best_pos: pos,
+            best_score: -1.0,
+            fine_samples: Vec::new(),
+            wait: AF_SETTLE,
+            hold: 0,
+        }
+    }
+
+    /// Parabolic sub-step refinement from the fine sweep's peak and its two neighbours
+    fn parabolic_best(&self) -> i32 {
+        if self.fine_samples.len() < 3 {
+            return self.best_pos;
+        }
+        let mut sorted = self.fine_samples.clone();
+        sorted.sort_by_key(|&(p, _)| p);
+        let mut bi = 0;
+        for i in 1..sorted.len() {
+            if sorted[i].1 > sorted[bi].1 {
+                bi = i;
+            }
+        }
+        if bi == 0 || bi + 1 >= sorted.len() {
+            return sorted[bi].0;
+        }
+        let (x0, y0) = (sorted[bi - 1].0 as f32, sorted[bi - 1].1);
+        let (x1, y1) = (sorted[bi].0 as f32, sorted[bi].1);
+        let (x2, y2) = (sorted[bi + 1].0 as f32, sorted[bi + 1].1);
+        let denom = (x0 - x1) * (x0 - x2) * (x1 - x2);
+        if denom.abs() < 1e-3 {
+            return sorted[bi].0;
+        }
+        let a = (x2 * (y1 - y0) + x1 * (y0 - y2) + x0 * (y2 - y1)) / denom;
+        let b = (x2 * x2 * (y0 - y1) + x1 * x1 * (y2 - y0) + x0 * x0 * (y1 - y2)) / denom;
+        if a >= -1e-9 {
+            return sorted[bi].0;
+        }
+        let xv = (-b / (2.0 * a)).clamp(x0, x2);
+        (xv.round() as i32).clamp(0, self.max_pos)
+    }
+
+    /// Feed one frame's focus score; returns `Some(new_pos)` whenever the lens
+    /// should move to a new position
+    pub fn step(&mut self, score: f32) -> Option<i32> {
+        if self.wait > 0 {
+            self.wait -= 1;
+            return None;
+        }
+        match self.phase.clone() {
+            AfPhase::Coarse(pts, idx) => {
+                let cur = pts[idx];
+                if score > self.best_score {
+                    self.best_score = score;
+                    self.best_pos = cur;
+                }
+                if idx + 1 < pts.len() {
+                    let next = pts[idx + 1];
+                    self.phase = AfPhase::Coarse(pts, idx + 1);
+                    self.pos = next;
+                    self.wait = AF_SETTLE;
+                    return Some(next);
+                }
+                // Fine sweep around coarse peak: -40, -20, +20, +40 (parabolic peak interpolates within ±5)
+                let base = self.best_pos;
+                self.fine_samples.clear();
+                self.fine_samples.push((base, self.best_score));
+                let fpts: Vec<i32> = [-40, -20, 20, 40]
+                    .into_iter()
+                    .map(|d| (base + d).clamp(0, self.max_pos))
+                    .filter(|&p| p != base)
+                    .collect();
+                if let Some(&first) = fpts.first() {
+                    self.phase = AfPhase::Fine(fpts, 0);
+                    self.pos = first;
+                    self.wait = AF_SETTLE;
+                    Some(first)
+                } else {
+                    self.phase = AfPhase::Settling(3);
+                    self.hold = 0;
+                    self.pos = self.best_pos;
+                    Some(self.best_pos)
+                }
+            }
+            AfPhase::Fine(pts, idx) => {
+                let cur = pts[idx];
+                self.fine_samples.push((cur, score));
+                if score > self.best_score {
+                    self.best_score = score;
+                    self.best_pos = cur;
+                }
+                if idx + 1 < pts.len() {
+                    let next = pts[idx + 1];
+                    self.phase = AfPhase::Fine(pts, idx + 1);
+                    self.pos = next;
+                    self.wait = AF_SETTLE;
+                    Some(next)
+                } else {
+                    let peak = self.parabolic_best();
+                    self.phase = AfPhase::Settling(3);
+                    self.hold = 0;
+                    self.best_pos = peak;
+                    self.pos = peak;
+                    Some(peak)
+                }
+            }
+            AfPhase::Settling(left) => {
+                if left > 1 {
+                    self.phase = AfPhase::Settling(left - 1);
+                } else {
+                    self.phase = AfPhase::Locked;
+                    self.hold = 0;
+                }
+                None
+            }
+            AfPhase::Locked => {
+                self.hold += 1;
+                if self.hold == 1 {
+                    self.best_score = score;
+                    return None;
+                }
+                if self.hold >= 60 && self.best_score > 0.005 {
+                    let diff = (score - self.best_score).abs() / self.best_score;
+                    if diff > 0.35 {
+                        let steps = 6usize;
+                        let coarse: Vec<i32> = (0..steps)
+                            .map(|i| self.min_pos + (self.max_pos - self.min_pos) * i as i32 / (steps as i32 - 1))
+                            .collect();
+                        let next = coarse[0];
+                        self.phase = AfPhase::Coarse(coarse, 0);
+                        self.best_score = -1.0;
+                        self.fine_samples.clear();
+                        self.pos = next;
+                        self.wait = AF_SETTLE;
+                        self.hold = 0;
+                        return Some(next);
+                    }
+                    self.hold = 20;
+                }
+                None
+            }
+        }
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.phase == AfPhase::Locked
+    }
+}
+
+/// Output dimensions after turning `w` x `h` by `rot` degrees clockwise
+fn turned_size(w: usize, h: usize, rot: u32) -> (usize, usize) {
+    if rot % 180 == 90 { (h, w) } else { (w, h) }
+}
+
+/// Source pixel for output (x, y) after `rot` clockwise
+#[inline]
+#[cfg(test)]
+fn src_of(x: usize, y: usize, w: usize, h: usize, rot: u32) -> (usize, usize) {
+    match rot % 360 {
+        90 => (y, h - 1 - x),
+        180 => (w - 1 - x, h - 1 - y),
+        270 => (w - 1 - y, x),
+        _ => (x, y),
+    }
+}
+
+/// Destination (ox, oy) in an `ow` x `oh` output for source (sx, sy) after
+/// `rot` clockwise and optional horizontal mirror
+#[inline(always)]
+fn dst_of(sx: usize, sy: usize, sw: usize, sh: usize, rot: u32, mirror: bool) -> (usize, usize) {
+    let (ox, oy, ow) = match rot % 360 {
+        90 => (sh - 1 - sy, sx, sh),
+        180 => (sw - 1 - sx, sh - 1 - sy, sw),
+        270 => (sy, sw - 1 - sx, sh),
+        _ => (sx, sy, sw),
+    };
+    (if mirror { ow - 1 - ox } else { ox }, oy)
+}
+
+/// The preview picture: one RGBA pixel for every `step`th 2x2 quad
+/// across and down, turned `rot` clockwise and mirrored for the screen
+pub fn preview_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, step: usize, dev: &Dev, rot: u32, mirror: bool) -> (u32, u32, Vec<u8>) {
+    preview_rgba_ex(raw, w, h, bpl, step, dev, rot, mirror, false)
+}
+
+/// Single-pass fixed-point preview development, writing directly into the
+/// rotated/mirrored RGBA buffer. `skip_left` masks the stuck leftmost quad
+/// that appears in 2x2 binning mode on the Toshiba 0x0c-563a sensor.
+pub fn preview_rgba_ex(raw: &[u8], w: usize, h: usize, bpl: usize, step: usize, dev: &Dev, rot: u32, mirror: bool, skip_left: bool) -> (u32, u32, Vec<u8>) {
+    preview_rgba_lsc(raw, w, h, bpl, step, dev, rot, mirror, skip_left, None)
+}
+
+/// Single-pass fixed-point preview development with optional precomputed Q8 LSC table
+pub fn preview_rgba_lsc(
+    raw: &[u8],
+    w: usize,
+    h: usize,
+    bpl: usize,
+    step: usize,
+    dev: &Dev,
+    rot: u32,
+    mirror: bool,
+    skip_left: bool,
+    lsc_q8: Option<&[[u16; 3]]>,
+) -> (u32, u32, Vec<u8>) {
+    let step = step.max(1);
+    let (sw, sh) = (w / 2 / step, h / 2 / step);
+    let (ow, oh) = turned_size(sw, sh, rot);
+    let mut rgba = vec![255u8; ow * oh * 4];
+    let has_lsc = lsc_q8.is_some_and(|l| l.len() >= sw * sh);
+    for sy in 0..sh {
+        let r0 = &raw[2 * sy * step * bpl..];
+        let r1 = &raw[(2 * sy * step + 1) * bpl..];
+        for sx in 0..sw {
+            let src_x = if skip_left && sx == 0 && sw > 1 { 1 } else { sx };
+            let c = 2 * src_x * step;
+            let g1 = (raw10(r0, c) as i32 - BLACK_I32).max(0);
+            let mut r = (raw10(r0, c + 1) as i32 - BLACK_I32).max(0);
+            let mut b = (raw10(r1, c) as i32 - BLACK_I32).max(0);
+            let g2 = (raw10(r1, c + 1) as i32 - BLACK_I32).max(0);
+            let mut g = (g1 + g2) >> 1;
+            if has_lsc {
+                let l = lsc_q8.unwrap()[sy * sw + sx];
+                r = (r * l[0] as i32) >> 8;
+                g = (g * l[1] as i32) >> 8;
+                b = (b * l[2] as i32) >> 8;
+            }
+            let p = dev.px_i32(r, g, b);
+            let (ox, oy) = dst_of(sx, sy, sw, sh, rot, mirror);
+            let d = (oy * ow + ox) * 4;
+            rgba[d] = p[0];
+            rgba[d + 1] = p[1];
+            rgba[d + 2] = p[2];
+        }
+    }
+    (ow as u32, oh as u32, rgba)
+}
+
+/// Unpack a packed RAW10 frame into `u16` (0..1023)
+fn unpack_raw10(raw: &[u8], w: usize, h: usize, bpl: usize) -> Vec<u16> {
+    let mut out = vec![0u16; w * h];
+    for y in 0..h {
+        let row = &raw[y * bpl..];
+        let ro = y * w;
+        for bx in 0..w / 4 {
+            let p = bx * 5;
+            let lo = row[p + 4] as u16;
+            let x = bx * 4;
+            out[ro + x] = ((row[p] as u16) << 2) | (lo & 3);
+            out[ro + x + 1] = ((row[p + 1] as u16) << 2) | ((lo >> 2) & 3);
+            out[ro + x + 2] = ((row[p + 2] as u16) << 2) | ((lo >> 4) & 3);
+            out[ro + x + 3] = ((row[p + 3] as u16) << 2) | ((lo >> 6) & 3);
+        }
+        for x in (w / 4 * 4)..w {
+            out[ro + x] = raw10(row, x);
+        }
+    }
+    out
+}
+
+/// Online burst accumulator: holds frame 0 as reference (`u16`) and merges
+/// subsequent frames with per-pixel soft motion rejection so steady areas gain
+/// full multi-frame photon SNR (+6 dB for 4 frames) without ghosting on motion.
+pub struct BurstAcc {
+    w: usize,
+    h: usize,
+    ref_px: Vec<u16>,
+    acc: Vec<u32>,
+    wsum: Vec<u16>,
+    pub count: u32,
+}
+
+impl BurstAcc {
+    pub fn new(raw0: &[u8], w: usize, h: usize, bpl: usize) -> Self {
+        let ref_px = unpack_raw10(raw0, w, h, bpl);
+        let acc: Vec<u32> = ref_px.iter().map(|&v| (v as u32) << 8).collect();
+        let wsum = vec![256u16; w * h];
+        BurstAcc { w, h, ref_px, acc, wsum, count: 1 }
+    }
+
+    /// Merge another packed RAW10 frame into the accumulator with pure-integer
+    /// noise-adaptive motion rejection (Q8 weights `0..256`, zero float/sqrt in loop).
+    pub fn add_frame(&mut self, raw: &[u8], bpl: usize) {
+        // Precompute integer motion thresholds per 10-bit reference DN (0..1023)
+        static THRESH: OnceLock<[(i32, i32, i32); 1024]> = OnceLock::new();
+        let lut = THRESH.get_or_init(|| {
+            let mut a = [(0i32, 0i32, 0i32); 1024];
+            for (r, slot) in a.iter_mut().enumerate() {
+                let sig = ((r as i32 - BLACK_I32).max(4)) as f32;
+                let th = 3.5 * (sig * 0.35 + 6.0).sqrt();
+                let lo = (th * 0.5).round() as i32;
+                let hi = (th * 1.5).round() as i32;
+                let span = (hi - lo).max(1);
+                // inv_q16 = (256 << 8) / span
+                let inv_q16 = (65536 + span / 2) / span;
+                *slot = (lo, hi, inv_q16);
+            }
+            a
+        });
+        let w = self.w;
+        let h = self.h;
+        for y in 0..h {
+            let row = &raw[y * bpl..];
+            let ro = y * w;
+            for bx in 0..w / 4 {
+                let p = bx * 5;
+                let lo_b = row[p + 4] as u16;
+                let samples = [
+                    ((row[p] as u16) << 2) | (lo_b & 3),
+                    ((row[p + 1] as u16) << 2) | ((lo_b >> 2) & 3),
+                    ((row[p + 2] as u16) << 2) | ((lo_b >> 4) & 3),
+                    ((row[p + 3] as u16) << 2) | ((lo_b >> 6) & 3),
+                ];
+                let x = bx * 4;
+                for i in 0..4 {
+                    let idx = ro + x + i;
+                    let r = self.ref_px[idx] as usize;
+                    let v = samples[i] as i32;
+                    let diff = (v - r as i32).abs();
+                    let (t_lo, t_hi, inv_q16) = lut[r & 1023];
+                    let wi = if diff <= t_lo {
+                        256u32
+                    } else if diff >= t_hi {
+                        0u32
+                    } else {
+                        ((t_hi - diff) * inv_q16 >> 8).clamp(0, 256) as u32
+                    };
+                    self.acc[idx] += (v as u32) * wi;
+                    self.wsum[idx] += wi as u16;
+                }
+            }
+            for x in (w / 4 * 4)..w {
+                let idx = ro + x;
+                let r = self.ref_px[idx] as usize;
+                let v = raw10(row, x) as i32;
+                let diff = (v - r as i32).abs();
+                let (t_lo, t_hi, inv_q16) = lut[r & 1023];
+                let wi = if diff <= t_lo {
+                    256u32
+                } else if diff >= t_hi {
+                    0u32
+                } else {
+                    ((t_hi - diff) * inv_q16 >> 8).clamp(0, 256) as u32
+                };
+                self.acc[idx] += (v as u32) * wi;
+                self.wsum[idx] += wi as u16;
+            }
+        }
+        self.count += 1;
+    }
+
+    /// Finalize into a black-subtracted linear `f32` Bayer buffer
+    pub fn into_bayer(self) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.w * self.h];
+        for i in 0..out.len() {
+            let val = self.acc[i] as f32 / (self.wsum[i].max(1) as f32);
+            out[i] = (val - BLACK).max(0.0);
+        }
+        out
+    }
+}
+
+/// Despike isolated hot and cold pixels on each Bayer sub-plane independently,
+/// plus conceal any genuine outlier R/B leaky column (without blurring edges).
+fn despike_bayer(bayer: &mut [f32], w: usize, h: usize) {
+    if w < 5 || h < 5 {
+        return;
+    }
+    // 1. Isolated hot/cold pixels and 2-pixel hot pairs on all 4 Bayer phases
+    // (same-phase 4-neighbours at ±2). Checking the 2nd-largest neighbour catches
+    // vertical RTS hot-pixel pairs on leaky R/B columns in dark scenes without
+    // touching real edges or thin 1-px lines (where >= 2 neighbours are bright).
+    for y in 2..h - 2 {
+        let ro = y * w;
+        let r_up = (y - 2) * w;
+        let r_dn = (y + 2) * w;
+        for x in 2..w - 2 {
+            let c = bayer[ro + x];
+            let n0 = bayer[r_up + x];
+            let n1 = bayer[r_dn + x];
+            let n2 = bayer[ro + x - 2];
+            let n3 = bayer[ro + x + 2];
+            // Sort 4 neighbours (5-compare network): a <= b <= d <= e
+            let (a0, b0) = if n0 < n1 { (n0, n1) } else { (n1, n0) };
+            let (c0, d0) = if n2 < n3 { (n2, n3) } else { (n3, n2) };
+            let mn = a0.min(c0);
+            let mx = b0.max(d0);
+            let mid_lo = a0.max(c0);
+            let mid_hi = b0.min(d0);
+            let mx2 = mid_lo.max(mid_hi);
+            let hot1 = c > mx + 3.5 && c > mx * 1.45 + 3.0;
+            let cold = c < mn - 10.0 && c < mn * 0.6 - 5.0;
+            if hot1 || cold {
+                bayer[ro + x] = 0.25 * (n0 + n1 + n2 + n3);
+            } else if c > mx2 + 6.0 && c > mx2 * 2.5 + 5.0 && mx > mx2 * 2.5 + 5.0 {
+                // 2-pixel hot pair: replace using the 3 clean neighbours (exclude the hot partner `mx`)
+                bayer[ro + x] = (n0 + n1 + n2 + n3 - mx) * (1.0 / 3.0);
+            }
+        }
+    }
+    // 2. Conceal any single-column leaky FPN defect on R (even y, odd x) and B (odd y, even x)
+    // Only touches columns whose whole-column mean deviates strongly from both same-colour neighbours.
+    if w >= 8 && h >= 8 {
+        let mut col_sum = vec![0.0f64; w];
+        let mut col_cnt = vec![0u32; w];
+        for y in (0..h).step_by(2) {
+            let r0 = y * w;
+            let r1 = (y + 1).min(h - 1) * w;
+            for x in (1..w).step_by(2) {
+                col_sum[x] += bayer[r0 + x] as f64;
+                col_cnt[x] += 1;
+            }
+            for x in (0..w).step_by(2) {
+                col_sum[x] += bayer[r1 + x] as f64;
+                col_cnt[x] += 1;
+            }
+        }
+        let col_mean: Vec<f32> = (0..w).map(|x| (col_sum[x] / col_cnt[x].max(1) as f64) as f32).collect();
+        for x in 2..w - 2 {
+            let m = col_mean[x];
+            let ml = col_mean[x - 2];
+            let mr = col_mean[x + 2];
+            let nb = 0.5 * (ml + mr);
+            // Defect column: consistent offset > 6 DN and far from both neighbours
+            if (m - nb).abs() > 6.0 && (m - ml).abs() > 5.0 && (m - mr).abs() > 5.0 && (m - ml).signum() == (m - mr).signum() {
+                let is_r_col = (x & 1) == 1;
+                let y0 = if is_r_col { 0 } else { 1 };
+                for y in (y0..h).step_by(2) {
+                    let ro = y * w;
+                    // Subtract column offset rather than blind replacement so vertical detail survives,
+                    // or interpolate if spike is huge (> 25 DN)
+                    if (m - nb).abs() > 25.0 {
+                        bayer[ro + x] = 0.5 * (bayer[ro + x - 2] + bayer[ro + x + 2]);
+                    } else {
+                        bayer[ro + x] = (bayer[ro + x] - (m - nb)).max(0.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Apply factory NVM lens-shading correction in place on a GRBG Bayer plane
+/// (100% colour-shading correction + 85% luminance-shading correction).
+/// Returns the half-res (`(w/2) x (h/2)`) effective luminance gain map so
+/// highlight-clipping recovery knows the local post-LSC saturation ceiling.
+fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) -> Vec<f32> {
+    // Estimate centre R/B ratio to blend Daylight (Grid 1) and Tungsten (Grid 2)
+    let (cy0, cy1) = ((h / 3) & !1, (2 * h / 3) & !1);
+    let (cx0, cx1) = ((w / 3) & !1, (2 * w / 3) & !1);
+    let (mut rc, mut bc) = (0.0f64, 0.0f64);
+    for y in (cy0..cy1).step_by(4) {
+        let r0 = y * w;
+        let r1 = (y + 1).min(h - 1) * w;
+        for x in (cx0..cx1).step_by(4) {
+            rc += bayer[r0 + x + 1] as f64;
+            bc += bayer[r1 + x] as f64;
+        }
+    }
+    let rb = (rc / bc.max(1.0)) as f32;
+    let t_tung = ((rb - 1.35) / (2.10 - 1.35)).clamp(0.0, 0.85);
+    let grid = nvm.blended_grid(t_tung);
+
+    let hh = h / 2;
+    let hw = w / 2;
+    let mut lsc_luma = vec![1.0f32; hw * hh];
+    let sy_den = (hh.saturating_sub(1)).max(1) as f32;
+    let sx_den = (hw.saturating_sub(1)).max(1) as f32;
+    // Precompute horizontal grid indices & weights
+    let mut ix_tab = vec![0usize; hw];
+    let mut fx_tab = vec![0.0f32; hw];
+    for x in 0..hw {
+        let f = (x as f32) * 8.0 / sx_den;
+        let i = (f.floor() as usize).min(7);
+        ix_tab[x] = i;
+        fx_tab[x] = f - i as f32;
+    }
+    let c0 = grid[3][4][0]; // R
+    let c1 = grid[3][4][1]; // Gr
+    let c2 = grid[3][4][2]; // B
+    let c3 = grid[3][4][3]; // Gb
+
+    for qy in 0..hh {
+        let fy_g = (qy as f32) * 6.0 / sy_den;
+        let iy = (fy_g.floor() as usize).min(5);
+        let fy = fy_g - iy as f32;
+        let r0 = (2 * qy) * w;
+        let r1 = (2 * qy + 1) * w;
+        let lro = qy * hw;
+        for qx in 0..hw {
+            let ix = ix_tab[qx];
+            let fx = fx_tab[qx];
+            let w00 = (1.0 - fy) * (1.0 - fx);
+            let w01 = (1.0 - fy) * fx;
+            let w10 = fy * (1.0 - fx);
+            let w11 = fy * fx;
+            let v0 = w00 * grid[iy][ix][0] + w01 * grid[iy][ix + 1][0] + w10 * grid[iy + 1][ix][0] + w11 * grid[iy + 1][ix + 1][0];
+            let v1 = w00 * grid[iy][ix][1] + w01 * grid[iy][ix + 1][1] + w10 * grid[iy + 1][ix][1] + w11 * grid[iy + 1][ix + 1][1];
+            let v2 = w00 * grid[iy][ix][2] + w01 * grid[iy][ix + 1][2] + w10 * grid[iy + 1][ix][2] + w11 * grid[iy + 1][ix + 1][2];
+            let v3 = w00 * grid[iy][ix][3] + w01 * grid[iy][ix + 1][3] + w10 * grid[iy + 1][ix][3] + w11 * grid[iy + 1][ix + 1][3];
+            let gr_g = c1 / v1.max(1.0);
+            let gb_g = c3 / v3.max(1.0);
+            let luma_g = 0.5 * (gr_g + gb_g);
+            let luma_eff = pow085_fast(luma_g);
+            let s = luma_eff / luma_g;
+            lsc_luma[lro + qx] = luma_eff;
+            let x = 2 * qx;
+            bayer[r0 + x] *= gr_g * s; // Gr
+            bayer[r0 + x + 1] *= (c0 / v0.max(1.0)) * s; // R
+            bayer[r1 + x] *= (c2 / v2.max(1.0)) * s; // B
+            bayer[r1 + x + 1] *= gb_g * s; // Gb
+        }
+    }
+    lsc_luma
+}
+
+/// Compute percentile `pct` (0..100) on a small scratch slice (sorts in place)
+fn percentile_inplace(vals: &mut [f32], pct: f32) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_unstable_by(|a, b| a.total_cmp(b));
+    let idx = ((pct / 100.0) * (vals.len() - 1) as f32).round() as usize;
+    vals[idx.min(vals.len() - 1)]
+}
+
+/// Measured 10-bit sensor saturation over black (Toshiba 0x0c-563a clips at
+/// ~1014 DN = ~950.7 over black; using 942 catches clipped speculars cleanly).
+const SAT_RAW: f32 = 942.0;
+
+/// Estimate neutral-weighted + locus-constrained AWB gains `[R, G=1, B]`,
+/// highlight-safe linear exposure scale, and optical veiling glare directly
+/// from the LSC-corrected Bayer plane (every 4th quad -> < 2 ms!).
+fn estimate_still_params(
+    bayer: &[f32],
+    w: usize,
+    h: usize,
+    nvm: Option<&NvmCal>,
+    lsc_luma: Option<&[f32]>,
+    fallback: Option<&Ae>,
+) -> ([f32; 3], f32, f32) {
+    let sw = w / 2;
+    let sh = h / 2;
+    let cap = (sh / 4 + 1) * (sw / 4 + 1);
+    let mut rs = Vec::with_capacity(cap);
+    let mut gs = Vec::with_capacity(cap);
+    let mut bs = Vec::with_capacity(cap);
+    let mut lums = Vec::with_capacity(cap);
+    let mut unclipped = Vec::with_capacity(cap);
+    for qy in (0..sh).step_by(4) {
+        let r0 = (2 * qy) * w;
+        let r1 = (2 * qy + 1) * w;
+        let lro = qy * sw;
+        for qx in (0..sw).step_by(4) {
+            let x = 2 * qx;
+            let rv = bayer[r0 + x + 1];
+            let gv = 0.5 * (bayer[r0 + x] + bayer[r1 + x + 1]);
+            let bv = bayer[r1 + x];
+            let lg = lsc_luma.map(|t| t[lro + qx]).unwrap_or(1.0);
+            let sat_lim = 0.90 * SAT_RAW * lg;
+            rs.push(rv);
+            gs.push(gv);
+            bs.push(bv);
+            lums.push(0.299 * rv + 0.587 * gv + 0.114 * bv);
+            unclipped.push(rv < sat_lim && gv < sat_lim && bv < sat_lim);
+        }
+    }
+    if lums.len() < 16 {
+        let wb = fallback.map(|a| [a.wb[0], 1.0, a.wb[1]]).unwrap_or([1.15, 1.0, 1.48]);
+        let sc = fallback.map(|a| a.gain / (WHITE - BLACK)).unwrap_or(1.0 / (WHITE - BLACK));
+        return (wb, sc, 0.0);
+    }
+
+    let mut lum_s = lums.clone();
+    let p15 = percentile_inplace(&mut lum_s, 15.0);
+    let p97 = percentile_inplace(&mut lum_s, 97.0);
+    let lo = p15.max(6.0);
+
+    // 1. Initial grey-world on mid-to-bright unclipped pixels
+    let (mut sr, mut sg, mut sb, mut n) = (0.0f64, 0.0f64, 0.0f64, 0u32);
+    for i in 0..lums.len() {
+        if unclipped[i] && lums[i] > lo && lums[i] < p97 && gs[i] > 3.0 {
+            sr += rs[i] as f64;
+            sg += gs[i] as f64;
+            sb += bs[i] as f64;
+            n += 1;
+        }
+    }
+    let (gw_r, gw_b) = if n >= 32 && sr > 1.0 && sb > 1.0 {
+        ((sg / sr) as f32, (sg / sb) as f32)
+    } else if let Some(a) = fallback {
+        (a.wb[0], a.wb[1])
+    } else {
+        (1.15, 1.48)
+    };
+
+    // 2. Refine using bright-weighted neutral unclipped pixels (rejecting strongly coloured objects)
+    let (mut wr, mut wgr, mut wb_sum, mut wgb, mut n_neu) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0u32);
+    let p97_inv = 1.0 / p97.max(1.0);
+    for i in 0..lums.len() {
+        if unclipped[i] && lums[i] > lo && lums[i] < p97 && gs[i] > 3.0 {
+            let rn = rs[i] * gw_r;
+            let bn = bs[i] * gw_b;
+            let chroma = ((rn - gs[i]).abs() + (bn - gs[i]).abs()) / (gs[i] + 4.0);
+            if chroma < 0.35 {
+                let wt = ((lums[i] * p97_inv).clamp(0.2, 1.0)).powf(1.2) as f64;
+                wr += rs[i] as f64 * wt;
+                wgr += gs[i] as f64 * wt;
+                wb_sum += bs[i] as f64 * wt;
+                wgb += gs[i] as f64 * wt;
+                n_neu += 1;
+            }
+        }
+    }
+    let est = if n_neu >= 100 && wr > 1.0 && wb_sum > 1.0 {
+        [0.70 * (wgr / wr) as f32 + 0.30 * gw_r, 0.70 * (wgb / wb_sum) as f32 + 0.30 * gw_b]
+    } else {
+        [gw_r, gw_b]
+    };
+    let wb2 = match nvm {
+        Some(c) => c.constrain_wb(est),
+        None => [est[0].clamp(0.6, 4.0), est[1].clamp(0.6, 4.0)],
+    };
+    let wb = [wb2[0], 1.0, wb2[1]];
+
+    // 3. Auto exposure scaling (highlight-safe for normal scenes, plus midtone
+    // protection when a small bright spotlight saturates the top 4% of pixels)
+    let mut g_s = gs.clone();
+    let g_p50 = percentile_inplace(&mut g_s, 50.0);
+    let g_p90 = percentile_inplace(&mut g_s, 90.0);
+    let g_p96 = percentile_inplace(&mut g_s, 96.0);
+    let g_p995 = percentile_inplace(&mut g_s, 99.5);
+    let g_mean = (gs.iter().map(|&v| v as f64).sum::<f64>() / gs.len() as f64) as f32;
+    let base_scale = (0.58 / g_p96.max(1.0))
+        .min(0.94 / g_p995.max(1.0))
+        .min(0.35 / g_mean.max(1.0))
+        .max((0.55 / g_p96.max(1.0)).min(0.92 / g_p995.max(1.0)));
+    // High-contrast / spotlight floor: keep well-lit midtones readable while
+    // letting highlight white-recovery + filmic shoulder compress the speculars.
+    let hdr_w = ((g_p50 - 12.0) / 18.0).clamp(0.0, 1.0);
+    let hdr_scale = (0.14 / g_p50.max(1.0))
+        .min(0.88 / g_p90.max(1.0))
+        .min(0.32 / g_mean.max(1.0));
+    let mut scale = base_scale.max(base_scale + hdr_w * (hdr_scale - base_scale));
+    // Cap digital amplification so pitch-black scenes stay dark instead of amplifying pure noise
+    let max_scale = MAX_SOFT_GAIN / (WHITE - BLACK);
+    scale = scale.clamp(0.5 / (WHITE - BLACK), max_scale);
+
+    // 4. Optical veiling-glare floor (2nd percentile of min(R,G,B) scaled)
+    let mut mins: Vec<f32> = (0..rs.len())
+        .step_by(2)
+        .map(|i| (rs[i] * wb[0]).min(gs[i]).min(bs[i] * wb[2]) * scale)
+        .collect();
+    let p2_min = percentile_inplace(&mut mins, 2.0);
+    let glare = (p2_min * 0.52).clamp(0.0, 0.020);
+    (wb, scale, glare)
+}
+
+/// Separable O(N) sliding-window box filter (`radius` on each side, edge-clamped)
+fn box_blur(src: &[f32], dst: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w == 0 || h == 0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let k = (2 * radius + 1) as f32;
+    let inv_k = 1.0 / k;
+    let r = radius as isize;
+    let wm1 = (w - 1) as isize;
+    let hm1 = (h - 1) as isize;
+    // Horizontal pass: src -> tmp
+    for y in 0..h {
+        let ro = y * w;
+        let mut acc = 0.0f32;
+        for dx in -r..=r {
+            acc += src[ro + dx.clamp(0, wm1) as usize];
+        }
+        tmp[ro] = acc * inv_k;
+        for x in 1..w {
+            let add_x = (x as isize + r).min(wm1) as usize;
+            let sub_x = (x as isize - r - 1).max(0) as usize;
+            acc += src[ro + add_x] - src[ro + sub_x];
+            tmp[ro + x] = acc * inv_k;
+        }
+    }
+    // Vertical pass: tmp -> dst (row-major loop for cache locality)
+    let mut col_acc = vec![0.0f32; w];
+    for dy in -r..=r {
+        let sy = dy.clamp(0, hm1) as usize * w;
+        for x in 0..w {
+            col_acc[x] += tmp[sy + x];
+        }
+    }
+    for x in 0..w {
+        dst[x] = col_acc[x] * inv_k;
+    }
+    for y in 1..h {
+        let add_y = (y as isize + r).min(hm1) as usize * w;
+        let sub_y = (y as isize - r - 1).max(0) as usize * w;
+        let doff = y * w;
+        for x in 0..w {
+            col_acc[x] += tmp[add_y + x] - tmp[sub_y + x];
+            dst[doff + x] = col_acc[x] * inv_k;
+        }
+    }
+}
+
+/// Compute guided-filter linear coefficients `(mean_a, mean_b)` for guide `guide`
+/// and input `p` (He et al.). If `same_guide` is true (`p == guide`), avoids
+/// duplicate box blurs.
+fn guided_coeffs(guide: &[f32], p: &[f32], w: usize, h: usize, radius: usize, eps: f32, same_guide: bool) -> (Vec<f32>, Vec<f32>) {
+    let n = w * h;
+    let mut tmp = vec![0.0f32; n];
+    let mut mean_i = vec![0.0f32; n];
+    box_blur(guide, &mut mean_i, &mut tmp, w, h, radius);
+
+    let mut ii: Vec<f32> = guide.iter().map(|&v| v * v).collect();
+    let mut corr_i = vec![0.0f32; n];
+    box_blur(&ii, &mut corr_i, &mut tmp, w, h, radius);
+
+    let mut a = vec![0.0f32; n];
+    let mut b = vec![0.0f32; n];
+    if same_guide {
+        for i in 0..n {
+            let var = (corr_i[i] - mean_i[i] * mean_i[i]).max(0.0);
+            let ai = var / (var + eps);
+            a[i] = ai;
+            b[i] = mean_i[i] * (1.0 - ai);
+        }
+    } else {
+        let mut mean_p = vec![0.0f32; n];
+        box_blur(p, &mut mean_p, &mut tmp, w, h, radius);
+        for i in 0..n {
+            ii[i] = guide[i] * p[i];
+        }
+        let mut corr_ip = vec![0.0f32; n];
+        box_blur(&ii, &mut corr_ip, &mut tmp, w, h, radius);
+        for i in 0..n {
+            let var = (corr_i[i] - mean_i[i] * mean_i[i]).max(0.0);
+            let cov = corr_ip[i] - mean_i[i] * mean_p[i];
+            let ai = cov / (var + eps);
+            a[i] = ai;
+            b[i] = mean_p[i] - ai * mean_i[i];
+        }
+    }
+    drop(ii);
+    drop(corr_i);
+    drop(mean_i);
+    let mut mean_a = vec![0.0f32; n];
+    let mut mean_b = vec![0.0f32; n];
+    box_blur(&a, &mut mean_a, &mut tmp, w, h, radius);
+    box_blur(&b, &mut mean_b, &mut tmp, w, h, radius);
+    (mean_a, mean_b)
+}
+
+/// Filmic sRGB transfer is now implemented via the 4096-entry LUT `filmic_srgb()`
+/// near the top of this module.
+
+/// Full-resolution still ISP pipeline on a linear black-subtracted GRBG Bayer
+/// frame (single or burst-merged). Memory-optimized (~70 MB peak for 5 MP) and
+/// parallelized across 4 CPU threads for fast execution on quad-core ARMv7.
+pub fn develop_still(
+    mut bayer: Vec<f32>,
+    w: usize,
+    h: usize,
+    nvm: Option<&NvmCal>,
+    n_frames: u32,
+    fallback_ae: Option<&Ae>,
+    use_auto_params: bool,
+) -> Vec<u8> {
+    // 1. Hot/cold pixel despike + defect column concealment
+    despike_bayer(&mut bayer, w, h);
+
+    // 2. Factory OTP NVM Lens Shading Correction
+    let lsc_luma = nvm.map(|cal| apply_nvm_lsc(&mut bayer, w, h, cal));
+
+    // 3. White balance, exposure scaling, and veiling glare
+    let (wb, scale, glare) = if use_auto_params {
+        estimate_still_params(&bayer, w, h, nvm, lsc_luma.as_deref(), fallback_ae)
+    } else {
+        let ae = fallback_ae.cloned().unwrap_or_default();
+        ([ae.wb[0], 1.0, ae.wb[1]], ae.gain / (WHITE - BLACK), 0.008)
+    };
+    let inv_glare = 1.0 / (1.0 - glare).max(0.5);
+    let k_r = wb[0] * scale;
+    let k_g = wb[1] * scale;
+    let k_b = wb[2] * scale;
+    let min_wb = wb[0].min(wb[1]).min(wb[2]);
+
+    // 4. Fused Malvar-He-Cutler 5x5 demosaicing -> WB + glare + CCM + filmic sRGB
+    // -> full-res Y plane + 2x2 half-res (Y_sub, Cb_sub, Cr_sub) planes (4-way parallel by row pairs!)
+    let hw = (w / 2).max(1);
+    let hh = (h / 2).max(1);
+    let mut y_full = vec![0.0f32; w * h];
+    let mut y_sub = vec![0.0f32; hw * hh];
+    let mut cb_sub = vec![0.0f32; hw * hh];
+    let mut cr_sub = vec![0.0f32; hw * hh];
+
+    // Warm LUT once before parallel threads
+    let _ = filmic_srgb(0.5);
+
+    let bayer_ref: &[f32] = &bayer;
+    let lsc_luma_ref: Option<&[f32]> = lsc_luma.as_deref();
+    let wm1 = (w - 1) as isize;
+    let hm1 = (h - 1) as isize;
+    let n_threads = if h >= 64 { 4 } else { 1 };
+    let pair_rows = (hh + n_threads - 1) / n_threads;
+
+    std::thread::scope(|sc| {
+        let mut y_rem = &mut y_full[..];
+        let mut ys_rem = &mut y_sub[..];
+        let mut cb_rem = &mut cb_sub[..];
+        let mut cr_rem = &mut cr_sub[..];
+        for t in 0..n_threads {
+            let sy0 = t * pair_rows;
+            if sy0 >= hh {
+                break;
+            }
+            let sy1 = ((t + 1) * pair_rows).min(hh);
+            let y0 = sy0 * 2;
+            let y1 = if t + 1 == n_threads || sy1 >= hh { h } else { sy1 * 2 };
+            let (y_chunk, y_next) = y_rem.split_at_mut((y1 - y0) * w);
+            y_rem = y_next;
+            let (ys_chunk, ys_next) = ys_rem.split_at_mut((sy1 - sy0) * hw);
+            ys_rem = ys_next;
+            let (cb_chunk, cb_next) = cb_rem.split_at_mut((sy1 - sy0) * hw);
+            cb_rem = cb_next;
+            let (cr_chunk, cr_next) = cr_rem.split_at_mut((sy1 - sy0) * hw);
+            cr_rem = cr_next;
+
+            sc.spawn(move || {
+                let at = |x: isize, y: isize| -> f32 {
+                    bayer_ref[(y.clamp(0, hm1) as usize) * w + (x.clamp(0, wm1) as usize)]
+                };
+                for y in y0..y1 {
+                    let yi = y as isize;
+                    let ro = y * w;
+                    let local_ro = (y - y0) * w;
+                    let sy = (y / 2).min(sy1 - 1) - sy0;
+                    let sub_ro = sy * hw;
+                    let g_sub_ro = (y / 2).min(hh - 1) * hw;
+                    let odd_y = (y & 1) != 0;
+                    let interior_y = y >= 2 && y + 2 < h;
+                    let rm2 = if interior_y { (y - 2) * w } else { 0 };
+                    let rm1 = if interior_y { (y - 1) * w } else { 0 };
+                    let rp1 = if interior_y { (y + 1) * w } else { 0 };
+                    let rp2 = if interior_y { (y + 2) * w } else { 0 };
+
+                    for x in 0..w {
+                        let odd_x = (x & 1) != 0;
+                        let (rv, gv, bv) = if interior_y && x >= 2 && x + 2 < w {
+                            let c = bayer_ref[ro + x];
+                            if !odd_y && !odd_x {
+                                let r_h = (5.0 * c
+                                    + 4.0 * (bayer_ref[ro + x - 1] + bayer_ref[ro + x + 1])
+                                    - (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2])
+                                    + 0.5 * (bayer_ref[rm2 + x] + bayer_ref[rp2 + x]))
+                                    * 0.125;
+                                let b_v = (5.0 * c
+                                    + 4.0 * (bayer_ref[rm1 + x] + bayer_ref[rp1 + x])
+                                    - (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1] + bayer_ref[rm2 + x] + bayer_ref[rp2 + x])
+                                    + 0.5 * (bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
+                                    * 0.125;
+                                (r_h, c, b_v)
+                            } else if !odd_y && odd_x {
+                                let g_i = (4.0 * c
+                                    + 2.0 * (bayer_ref[rm1 + x] + bayer_ref[rp1 + x] + bayer_ref[ro + x - 1] + bayer_ref[ro + x + 1])
+                                    - (bayer_ref[rm2 + x] + bayer_ref[rp2 + x] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
+                                    * 0.125;
+                                let b_d = (6.0 * c
+                                    + 2.0 * (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1])
+                                    - 1.5 * (bayer_ref[rm2 + x] + bayer_ref[rp2 + x] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
+                                    * 0.125;
+                                (c, g_i, b_d)
+                            } else if odd_y && !odd_x {
+                                let g_i = (4.0 * c
+                                    + 2.0 * (bayer_ref[rm1 + x] + bayer_ref[rp1 + x] + bayer_ref[ro + x - 1] + bayer_ref[ro + x + 1])
+                                    - (bayer_ref[rm2 + x] + bayer_ref[rp2 + x] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
+                                    * 0.125;
+                                let r_d = (6.0 * c
+                                    + 2.0 * (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1])
+                                    - 1.5 * (bayer_ref[rm2 + x] + bayer_ref[rp2 + x] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
+                                    * 0.125;
+                                (r_d, g_i, c)
+                            } else {
+                                let r_v = (5.0 * c
+                                    + 4.0 * (bayer_ref[rm1 + x] + bayer_ref[rp1 + x])
+                                    - (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1] + bayer_ref[rm2 + x] + bayer_ref[rp2 + x])
+                                    + 0.5 * (bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
+                                    * 0.125;
+                                let b_h = (5.0 * c
+                                    + 4.0 * (bayer_ref[ro + x - 1] + bayer_ref[ro + x + 1])
+                                    - (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2])
+                                    + 0.5 * (bayer_ref[rm2 + x] + bayer_ref[rp2 + x]))
+                                    * 0.125;
+                                (r_v, c, b_h)
+                            }
+                        } else {
+                            let xi = x as isize;
+                            let c = at(xi, yi);
+                            let h_avg = 0.5 * (at(xi - 1, yi) + at(xi + 1, yi));
+                            let v_avg = 0.5 * (at(xi, yi - 1) + at(xi, yi + 1));
+                            let d_avg = 0.25 * (at(xi - 1, yi - 1) + at(xi + 1, yi - 1) + at(xi - 1, yi + 1) + at(xi + 1, yi + 1));
+                            let g_avg = 0.5 * (h_avg + v_avg);
+                            match (odd_y, odd_x) {
+                                (false, false) => (h_avg, c, v_avg),
+                                (false, true) => (c, g_avg, d_avg),
+                                (true, false) => (d_avg, g_avg, c),
+                                (true, true) => (v_avg, c, h_avg),
+                            }
+                        };
+
+                        let mut r_l = ((rv.max(0.0) * k_r) - glare).max(0.0) * inv_glare;
+                        let mut g_l = ((gv.max(0.0) * k_g) - glare).max(0.0) * inv_glare;
+                        let mut b_l = ((bv.max(0.0) * k_b) - glare).max(0.0) * inv_glare;
+
+                        // Pre-CCM highlight clipping recovery: when any raw channel nears
+                        // the sensor's saturation ceiling, clamp WB-scaled RGB to the unclipped
+                        // white ceiling and smoothly desaturate blown speculars to neutral white.
+                        let sx_sub = (x / 2).min(hw - 1);
+                        let sat_lsc = SAT_RAW * lsc_luma_ref.map(|t| t[g_sub_ro + sx_sub]).unwrap_or(1.0);
+                        let raw_max = rv.max(gv).max(bv);
+                        if raw_max > 0.90 * sat_lsc {
+                            let clip_lin = ((sat_lsc * min_wb * scale) - glare).max(0.05) * inv_glare;
+                            r_l = r_l.min(clip_lin);
+                            g_l = g_l.min(clip_lin);
+                            b_l = b_l.min(clip_lin);
+                            let sat_t = ((raw_max - 0.92 * sat_lsc) / (0.08 * sat_lsc)).clamp(0.0, 1.0);
+                            if sat_t > 0.0 {
+                                let hi = r_l.max(g_l).max(b_l);
+                                let mn = r_l.min(g_l).min(b_l);
+                                let ratio = (mn / hi.max(1e-4)).clamp(0.0, 1.0);
+                                let desat = sat_t * sat_t * (0.40 + 0.60 * ratio);
+                                r_l += (hi - r_l) * desat;
+                                g_l += (hi - g_l) * desat;
+                                b_l += (hi - b_l) * desat;
+                            }
+                        }
+
+                        let rs = filmic_srgb(CCM[0][0] * r_l + CCM[0][1] * g_l + CCM[0][2] * b_l);
+                        let gs = filmic_srgb(CCM[1][0] * r_l + CCM[1][1] * g_l + CCM[1][2] * b_l);
+                        let bs = filmic_srgb(CCM[2][0] * r_l + CCM[2][1] * g_l + CCM[2][2] * b_l);
+
+                        let yv = 0.299 * rs + 0.587 * gs + 0.114 * bs;
+                        let cb = -0.168736 * rs - 0.331264 * gs + 0.5 * bs;
+                        let cr = 0.5 * rs - 0.418688 * gs - 0.081312 * bs;
+
+                        y_chunk[local_ro + x] = yv;
+                        let sidx = sub_ro + sx_sub;
+                        ys_chunk[sidx] += 0.25 * yv;
+                        cb_chunk[sidx] += 0.25 * cb;
+                        cr_chunk[sidx] += 0.25 * cr;
+                    }
+                }
+            });
+        }
+    });
+    drop(bayer);
+    drop(lsc_luma);
+
+    // 5. Fast half-res edge-preserving guided filter on Cb, Cr (r_half=5 -> 21x21 effective)
+    // and Luma Y (r_half=1 -> 6x6 effective; full-res guide preserves 100% of sharp edges!)
+    let c_rad = if hw >= 16 && hh >= 16 { 5 } else { 1 };
+    let y_rad = if hw >= 8 && hh >= 8 { 1 } else { 0 };
+    let noise_lvl = (scale * 200.0) / (n_frames.max(1) as f32).sqrt();
+    let luma_eps = (0.00050 * noise_lvl).clamp(0.00035, 0.0018);
+
+    // Run Cb, Cr, and Y half-res guided coefficient solves in parallel on 3 cores!
+    let ((a_cb, b_cb), (a_cr, b_cr), y_ab) = std::thread::scope(|sc| {
+        let h_cb = sc.spawn(|| guided_coeffs(&y_sub, &cb_sub, hw, hh, c_rad, 0.0022, false));
+        let h_cr = sc.spawn(|| guided_coeffs(&y_sub, &cr_sub, hw, hh, c_rad, 0.0022, false));
+        let y_ab = if y_rad > 0 {
+            Some(guided_coeffs(&y_sub, &y_sub, hw, hh, y_rad, luma_eps, true))
+        } else {
+            None
+        };
+        (h_cb.join().unwrap(), h_cr.join().unwrap(), y_ab)
+    });
+    drop(y_sub);
+    drop(cb_sub);
+    drop(cr_sub);
+
+    // 6. Apply half-res luma guided coefficients to full-res Y (4-way parallel)
+    let mut y_den = vec![0.0f32; w * h];
+    if let Some((a_y, b_y)) = y_ab {
+        let y_ref: &[f32] = &y_full;
+        let ay_ref: &[f32] = &a_y;
+        let by_ref: &[f32] = &b_y;
+        let rows_per = (h + n_threads - 1) / n_threads;
+        std::thread::scope(|sc| {
+            for (t, chunk) in y_den.chunks_mut(rows_per * w).enumerate() {
+                let y0 = t * rows_per;
+                let n_rows = chunk.len() / w;
+                sc.spawn(move || {
+                    for dy in 0..n_rows {
+                        let y = y0 + dy;
+                        let ro = y * w;
+                        let lro = dy * w;
+                        let sro = (y / 2).min(hh - 1) * hw;
+                        for x in 0..w {
+                            let sidx = sro + (x / 2).min(hw - 1);
+                            chunk[lro + x] = (ay_ref[sidx] * y_ref[ro + x] + by_ref[sidx]).clamp(0.0, 1.0);
+                        }
+                    }
+                });
+            }
+        });
+    } else {
+        y_den.copy_from_slice(&y_full);
+    }
+
+    // 7. Fast 4-threaded separable [1, 2, 1]/4 Gaussian blur for thresholded unsharp mask
+    let mut y_blur = vec![0.0f32; w * h];
+    if w >= 4 && h >= 4 {
+        let mut h_tmp = vec![0.0f32; w * h];
+        let yd_ref: &[f32] = &y_den;
+        let rows_per = (h + n_threads - 1) / n_threads;
+        std::thread::scope(|sc| {
+            for (t, chunk) in h_tmp.chunks_mut(rows_per * w).enumerate() {
+                let y0 = t * rows_per;
+                let n_rows = chunk.len() / w;
+                sc.spawn(move || {
+                    for dy in 0..n_rows {
+                        let ro = (y0 + dy) * w;
+                        let lro = dy * w;
+                        chunk[lro] = 0.75 * yd_ref[ro] + 0.25 * yd_ref[ro + 1];
+                        for x in 1..w - 1 {
+                            chunk[lro + x] = 0.25 * yd_ref[ro + x - 1] + 0.5 * yd_ref[ro + x] + 0.25 * yd_ref[ro + x + 1];
+                        }
+                        chunk[lro + w - 1] = 0.25 * yd_ref[ro + w - 2] + 0.75 * yd_ref[ro + w - 1];
+                    }
+                });
+            }
+        });
+        let ht_ref: &[f32] = &h_tmp;
+        std::thread::scope(|sc| {
+            for (t, chunk) in y_blur.chunks_mut(rows_per * w).enumerate() {
+                let y0 = t * rows_per;
+                let n_rows = chunk.len() / w;
+                sc.spawn(move || {
+                    for dy in 0..n_rows {
+                        let y = y0 + dy;
+                        let ru = y.saturating_sub(1) * w;
+                        let r0 = y * w;
+                        let rd = (y + 1).min(h - 1) * w;
+                        let lro = dy * w;
+                        for x in 0..w {
+                            chunk[lro + x] = 0.25 * ht_ref[ru + x] + 0.5 * ht_ref[r0 + x] + 0.25 * ht_ref[rd + x];
+                        }
+                    }
+                });
+            }
+        });
+    } else {
+        y_blur.copy_from_slice(&y_den);
+    }
+
+    // 8. Recombine Y (sharpened) + guided Cb/Cr (with gentle shadow chroma roll-off) -> RGBA (4-way parallel)
+    let mut out = vec![255u8; w * h * 4];
+    let y0_ref: &[f32] = &y_full;
+    let yd_ref: &[f32] = &y_den;
+    let yb_ref: &[f32] = &y_blur;
+    let acb_ref: &[f32] = &a_cb;
+    let bcb_ref: &[f32] = &b_cb;
+    let acr_ref: &[f32] = &a_cr;
+    let bcr_ref: &[f32] = &b_cr;
+    let rows_per = (h + n_threads - 1) / n_threads;
+    std::thread::scope(|sc| {
+        for (t, out_chunk) in out.chunks_mut(rows_per * w * 4).enumerate() {
+            let y0 = t * rows_per;
+            let n_rows = out_chunk.len() / (w * 4);
+            sc.spawn(move || {
+                for dy in 0..n_rows {
+                    let y = y0 + dy;
+                    let ro = y * w;
+                    let sub_ro = (y / 2).min(hh - 1) * hw;
+                    let out_row = &mut out_chunk[dy * w * 4..(dy + 1) * w * 4];
+                    for x in 0..w {
+                        let idx = ro + x;
+                        let yv0 = y0_ref[idx];
+                        let yd = yd_ref[idx];
+                        let det = yd - yb_ref[idx];
+                        let mag = (det.abs() - 0.005).max(0.0);
+                        let y_out = (yd + 0.80 * det.signum() * mag).clamp(0.0, 1.0);
+
+                        let sidx = sub_ro + (x / 2).min(hw - 1);
+                        let sat_w = ((y_out - 0.03) / 0.16).clamp(0.42, 1.0);
+                        let cb = (acb_ref[sidx] * yv0 + bcb_ref[sidx]) * sat_w;
+                        let cr = (acr_ref[sidx] * yv0 + bcr_ref[sidx]) * sat_w;
+
+                        let rf = (y_out + 1.402 * cr).clamp(0.0, 1.0);
+                        let gf = (y_out - 0.344136 * cb - 0.714136 * cr).clamp(0.0, 1.0);
+                        let bf = (y_out + 1.772 * cb).clamp(0.0, 1.0);
+                        let d = x * 4;
+                        out_row[d] = (rf * 255.0 + 0.5) as u8;
+                        out_row[d + 1] = (gf * 255.0 + 0.5) as u8;
+                        out_row[d + 2] = (bf * 255.0 + 0.5) as u8;
+                    }
+                }
+            });
+        }
+    });
+    out
+}
+
+/// Full-size GRBG still development using the supplied `Dev` exposure/WB
+/// (kept for direct single-frame callers and unit tests).
+pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u8> {
+    let px = unpack_raw10(raw, w, h, bpl);
+    let bayer: Vec<f32> = px.into_iter().map(|v| (v as f32 - BLACK).max(0.0)).collect();
+    let k = (dev.mul_q8[1] as f32 / 256.0) * (WHITE - BLACK) / 1023.0;
+    let wb_r = if dev.mul_q8[1] > 0 { dev.mul_q8[0] as f32 / dev.mul_q8[1] as f32 } else { 1.0 };
+    let wb_b = if dev.mul_q8[1] > 0 { dev.mul_q8[2] as f32 / dev.mul_q8[1] as f32 } else { 1.0 };
+    let ae = Ae { exposure: 100, gain: k.max(0.1), wb: [wb_r, wb_b] };
+    develop_still(bayer, w, h, None, 1, Some(&ae), false)
+}
+
+/// The sensor's media entities and device nodes
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nodes {
+    pub media: PathBuf,
+    pub video: PathBuf,
+    /// The pixel array subdevice: exposure, blanking and built-in AF
+    pub sensor: PathBuf,
+    /// Optional sysfs OTP NVM file (`/sys/class/video4linux/<subdev>/device/nvm`)
+    pub nvm: Option<PathBuf>,
+    /// Optional sysfs runtime PM status (`/sys/class/video4linux/<subdev>/device/power/runtime_status`)
+    pub pm_status: Option<PathBuf>,
+    pub scaler: String,
+    pub binner: String,
+    pub csiphy: String,
+    pub native: (u32, u32),
+}
+
+/// A camera of this kind: the ccs driver's compatibles
+pub fn is_raw(model: &str) -> bool {
+    matches!(model, "smia" | "mipi-ccs" | "mipi-ccs-1.0" | "mipi-ccs-1.1")
+}
+
+/// The CSIPHY a sensor entity's source links to, in media-ctl -p output
+pub fn csiphy_of(print: &str, entity: &str) -> Option<String> {
+    let mut inside = false;
+    for l in print.lines() {
+        if l.starts_with("- entity") {
+            inside = l.contains(&format!(": {entity} ("));
+            continue;
+        }
+        if inside {
+            if let Some(i) = l.find("-> \"msm_csiphy") {
+                let rest = &l[i + 4..];
+                return rest.split('"').next().map(str::to_string);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "native")]
+pub use real::{find, Preview, Still};
+
+#[cfg(feature = "native")]
+mod real {
+    use super::*;
+    use crate::camera::Rec;
+    use crate::media;
+    use gstreamer as gst;
+    use gstreamer::prelude::*;
+    use gstreamer_app as gst_app;
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    // 2x2 binning to 1280x960 runs cleanly at 31.25 fps (1600 B/line, 16-byte
+    // aligned; width 1296 corrupts CSI-2 line framing on this sensor). Each
+    // 2x2 Bayer quad gives one RGB pixel -> 640x480 preview and video.
+    const PREVIEW: (u32, u32, u32) = (1280, 960, 2);
+    const PREVIEW_STEP: usize = 1;
+    const PHOTO: (u32, u32, u32) = (PHOTO_SIZE.0, PHOTO_SIZE.1, 1);
+
+    static AE: Mutex<Option<Ae>> = Mutex::new(None);
+    static AF_POS: Mutex<Option<i32>> = Mutex::new(None);
+
+    fn ae_get() -> Ae {
+        AE.lock().ok().and_then(|a| a.clone()).unwrap_or_default()
+    }
+
+    fn ae_put(a: &Ae) {
+        if let Ok(mut g) = AE.lock() {
+            *g = Some(a.clone());
+        }
+    }
+
+    fn af_get() -> Option<i32> {
+        AF_POS.lock().ok().and_then(|g| *g)
+    }
+
+    fn af_put(pos: i32) {
+        if let Ok(mut g) = AF_POS.lock() {
+            *g = Some(pos);
+        }
+    }
+
+    fn load_nvm(nodes: &Nodes) -> Option<NvmCal> {
+        let p = nodes.nvm.as_ref()?;
+        let data = std::fs::read(p).ok()?;
+        NvmCal::parse(&data)
+    }
+
+    fn sys_name(p: &Path) -> String {
+        std::fs::read_to_string(p.join("name")).unwrap_or_default().trim().to_string()
+    }
+
+    /// The nodes of the sensor at device tree path `id` ("/base/soc/...")
+    pub fn find(id: &str) -> Option<Nodes> {
+        let node = std::fs::canonicalize(format!("/sys/firmware/devicetree{id}")).ok()?;
+        let (mut scaler, mut binner, mut sensor) = (None, None, None);
+        let mut nvm = None;
+        let mut pm_status = None;
+        let mut video = None;
+        for e in std::fs::read_dir("/sys/class/video4linux").ok()?.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            let name = sys_name(&e.path());
+            if n.starts_with("video") && name == "msm_vfe0_video0" {
+                video = Some(Path::new("/dev").join(&n));
+            }
+            if !n.starts_with("v4l-subdev") {
+                continue;
+            }
+            if std::fs::canonicalize(e.path().join("device/of_node")).ok().as_ref() != Some(&node) {
+                continue;
+            }
+            if name.contains(" scaler ") {
+                scaler = Some(name);
+            } else if name.contains(" binner ") {
+                binner = Some(name);
+            } else if name.contains(" pixel_array ") {
+                sensor = Some(Path::new("/dev").join(&n));
+                let cand = e.path().join("device/nvm");
+                if cand.exists() {
+                    nvm = Some(cand);
+                }
+                let pms = e.path().join("device/power/runtime_status");
+                if pms.exists() {
+                    pm_status = Some(pms);
+                }
+            }
+        }
+        let (scaler, binner, sensor, video) = (scaler?, binner?, sensor?, video?);
+        for i in 0..8 {
+            let media = PathBuf::from(format!("/dev/media{i}"));
+            if !media.exists() {
+                continue;
+            }
+            let Ok(out) = Command::new("media-ctl").arg("-d").arg(&media).arg("-p").output() else { return None };
+            let print = String::from_utf8_lossy(&out.stdout);
+            if let Some(csiphy) = csiphy_of(&print, &scaler) {
+                let native = native_size(&sensor).unwrap_or((2600, 1948));
+                return Some(Nodes { media, video, sensor, nvm, pm_status, scaler, binner, csiphy, native });
+            }
+        }
+        None
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Selection {
+        which: u32,
+        pad: u32,
+        target: u32,
+        flags: u32,
+        left: i32,
+        top: i32,
+        width: u32,
+        height: u32,
+        stream: u32,
+        reserved: [u32; 7],
+    }
+
+    const fn iowr(nr: u32, size: usize) -> u32 {
+        (3 << 30) | ((size as u32) << 16) | (0x56 << 8) | nr
+    }
+    const fn iow(nr: u32, size: usize) -> u32 {
+        (1 << 30) | ((size as u32) << 16) | (0x56 << 8) | nr
+    }
+
+    fn ioctl<T>(f: &File, req: u32, arg: &mut T) -> Result<(), String> {
+        // SAFETY: every caller passes the struct the kernel expects for `req`
+        let r = unsafe { libc::ioctl(f.as_raw_fd(), req as _, arg as *mut T) };
+        if r < 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) }
+    }
+
+    fn native_size(sensor: &Path) -> Option<(u32, u32)> {
+        let f = File::open(sensor).ok()?;
+        // V4L2_SEL_TGT_NATIVE_SIZE, V4L2_SUBDEV_FORMAT_ACTIVE
+        let mut s = Selection { which: 1, target: 3, ..Default::default() };
+        ioctl(&f, iowr(61, std::mem::size_of::<Selection>()), &mut s).ok()?;
+        Some((s.width, s.height))
+    }
+
+    #[repr(C)]
+    struct Control {
+        id: u32,
+        value: i32,
+    }
+
+    #[repr(C)]
+    struct QueryCtrl {
+        id: u32,
+        typ: u32,
+        name: [u8; 32],
+        minimum: i32,
+        maximum: i32,
+        step: i32,
+        default: i32,
+        flags: u32,
+        reserved: [u32; 2],
+    }
+
+    const CID_EXPOSURE: u32 = 0x0098_0911;
+    const CID_FOCUS_ABSOLUTE: u32 = 0x009a_090a;
+    const CID_VBLANK: u32 = 0x009e_0901;
+    const CID_ANALOGUE_GAIN: u32 = 0x009e_0903;
+    const CID_DIGITAL_GAIN: u32 = 0x009f_0905;
+    const CID_TEST_PATTERN: u32 = 0x009f_0903;
+
+    fn set_ctrl(f: &File, id: u32, value: i32) -> Result<(), String> {
+        let mut c = Control { id, value };
+        ioctl(f, iowr(28, std::mem::size_of::<Control>()), &mut c)
+    }
+
+    fn query(f: &File, id: u32) -> Option<(i32, i32)> {
+        let mut q = QueryCtrl { id, typ: 0, name: [0; 32], minimum: 0, maximum: 0, step: 0, default: 0, flags: 0, reserved: [0; 2] };
+        ioctl(f, iowr(36, std::mem::size_of::<QueryCtrl>()), &mut q).ok()?;
+        Some((q.minimum, q.maximum))
+    }
+
+    /// The sensor's controls for one mode
+    struct Sensor {
+        f: File,
+        pa_height: i32,
+        vb_min: i32,
+        applied: (i32, i32),
+        focus_max: Option<i32>,
+    }
+
+    impl Sensor {
+        fn open(nodes: &Nodes) -> Result<Self, String> {
+            let f = std::fs::OpenOptions::new().read(true).write(true).open(&nodes.sensor).map_err(|e| format!("{}: {e}", nodes.sensor.display()))?;
+            let _ = set_ctrl(&f, CID_TEST_PATTERN, 0);
+            let gmin = query(&f, CID_ANALOGUE_GAIN).map(|q| q.0).unwrap_or(66);
+            let _ = set_ctrl(&f, CID_ANALOGUE_GAIN, gmin);
+            let _ = set_ctrl(&f, CID_DIGITAL_GAIN, 256);
+            let vb_min = query(&f, CID_VBLANK).map(|q| q.0).unwrap_or(28);
+            let focus_max = query(&f, CID_FOCUS_ABSOLUTE).map(|q| q.1);
+            Ok(Sensor { f, pa_height: nodes.native.1 as i32, vb_min, applied: (-1, -1), focus_max })
+        }
+
+        fn apply(&mut self, ae: &Ae) {
+            let vb = ae.vblank(self.pa_height, self.vb_min);
+            if (ae.exposure, vb) == self.applied {
+                return;
+            }
+            // the frame first: it bounds the exposure
+            if vb > self.applied.1 {
+                let _ = set_ctrl(&self.f, CID_VBLANK, vb);
+                let _ = set_ctrl(&self.f, CID_EXPOSURE, ae.exposure);
+            } else {
+                let _ = set_ctrl(&self.f, CID_EXPOSURE, ae.exposure);
+                let _ = set_ctrl(&self.f, CID_VBLANK, vb);
+            }
+            self.applied = (ae.exposure, vb);
+        }
+
+        fn set_focus(&self, pos: i32) {
+            if let Some(max) = self.focus_max {
+                let _ = set_ctrl(&self.f, CID_FOCUS_ABSOLUTE, pos.clamp(0, max));
+            }
+        }
+    }
+
+    fn media_ctl(nodes: &Nodes, args: &[&str]) -> Result<(), String> {
+        let out = Command::new("media-ctl").arg("-d").arg(&nodes.media).args(args).output().map_err(|e| format!("media-ctl: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!("media-ctl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    }
+
+    /// Links and formats for `w` x `h` with the sensor binning `bin` x `bin`
+    fn set_mode(nodes: &Nodes, w: u32, h: u32, bin: u32) -> Result<(), String> {
+        let (nw, nh) = nodes.native;
+        let links = format!(
+            "\"{}\":1->\"msm_csid0\":0[1],\"msm_csid0\":1->\"msm_ispif0\":0[1],\"msm_ispif0\":1->\"msm_vfe0_rdi0\":0[1]",
+            nodes.csiphy
+        );
+        let (bw, bh) = (nw / bin, nh / bin);
+        let (l, t) = ((bw - w) / 4 * 2, (bh - h) / 4 * 2);
+        let fmt = format!("fmt:SGRBG10_1X10/{w}x{h} field:none");
+        let pads = format!(
+            "\"{}\":0[compose:(0,0)/{bw}x{bh}],\"{}\":1[fmt:SGRBG10_1X10/{bw}x{bh}],\"{}\":0[crop:({l},{t})/{w}x{h}],\"{}\":0[{fmt}],\"msm_csid0\":0[{fmt}],\"msm_ispif0\":0[{fmt}],\"msm_vfe0_rdi0\":0[{fmt}]",
+            nodes.binner, nodes.binner, nodes.scaler, nodes.csiphy
+        );
+        media_ctl(nodes, &["-r", "-l", &links, "-V", &pads])
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Plane {
+        bytesused: u32,
+        length: u32,
+        mem_offset: u32,
+        data_offset: u32,
+        reserved: [u32; 11],
+    }
+
+    /// struct v4l2_buffer with the 64-bit timestamp of the kernel's own
+    /// layout (musl's time64)
+    #[repr(C)]
+    struct Buffer {
+        index: u32,
+        typ: u32,
+        bytesused: u32,
+        flags: u32,
+        field: u32,
+        timestamp: [i64; 2],
+        timecode: [u32; 4],
+        sequence: u32,
+        memory: u32,
+        planes: *mut Plane,
+        length: u32,
+        reserved2: u32,
+        request_fd: i32,
+    }
+
+    #[repr(C)]
+    struct ReqBufs {
+        count: u32,
+        typ: u32,
+        memory: u32,
+        caps: u32,
+        flags: u8,
+        reserved: [u8; 3],
+    }
+
+    const MPLANE: u32 = 9;
+    const MMAP: u32 = 1;
+
+    /// Frames from the video node, memory mapped
+    struct Stream {
+        f: File,
+        maps: Vec<(*mut libc::c_void, usize)>,
+        bpl: usize,
+        on: bool,
+    }
+
+    impl Stream {
+        fn open(video: &Path, w: u32, h: u32) -> Result<Self, String> {
+            let f = std::fs::OpenOptions::new().read(true).write(true).custom_flags_nonblock().open(video).map_err(|e| format!("{}: {e}", video.display()))?;
+            let mut fmt = [0u8; 204];
+            let put = |b: &mut [u8; 204], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_ne_bytes());
+            put(&mut fmt, 0, MPLANE);
+            put(&mut fmt, 4, w);
+            put(&mut fmt, 8, h);
+            put(&mut fmt, 12, u32::from_le_bytes(*b"pgAA"));
+            put(&mut fmt, 16, 1); // V4L2_FIELD_NONE
+            fmt[184] = 1; // num_planes
+            ioctl(&f, iowr(5, 204), &mut fmt).map_err(|e| format!("set format: {e}"))?;
+            let got_w = u32::from_ne_bytes(fmt[4..8].try_into().unwrap());
+            let got_h = u32::from_ne_bytes(fmt[8..12].try_into().unwrap());
+            if (got_w, got_h) != (w, h) {
+                return Err(format!("format {got_w}x{got_h}, wanted {w}x{h}"));
+            }
+            let bpl = u32::from_ne_bytes(fmt[28..32].try_into().unwrap()) as usize;
+            let mut rb = ReqBufs { count: 3, typ: MPLANE, memory: MMAP, caps: 0, flags: 0, reserved: [0; 3] };
+            ioctl(&f, iowr(8, std::mem::size_of::<ReqBufs>()), &mut rb).map_err(|e| format!("buffers: {e}"))?;
+            let mut s = Stream { f, maps: Vec::new(), bpl, on: false };
+            for i in 0..rb.count {
+                let mut pl = [Plane { bytesused: 0, length: 0, mem_offset: 0, data_offset: 0, reserved: [0; 11] }];
+                let mut b = s.buf(i, &mut pl);
+                ioctl(&s.f, iowr(9, std::mem::size_of::<Buffer>()), &mut b).map_err(|e| format!("query buffer: {e}"))?;
+                let len = pl[0].length as usize;
+                // SAFETY: maps the driver's buffer at the offset it gave
+                let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, s.f.as_raw_fd(), pl[0].mem_offset as libc::off_t) };
+                if p == libc::MAP_FAILED {
+                    return Err("mmap failed".into());
+                }
+                s.maps.push((p, len));
+                s.queue(i)?;
+            }
+            let mut t = MPLANE as i32;
+            ioctl(&s.f, iow(18, 4), &mut t).map_err(|e| format!("stream on: {e}"))?;
+            s.on = true;
+            Ok(s)
+        }
+
+        fn buf(&self, i: u32, pl: &mut [Plane; 1]) -> Buffer {
+            Buffer {
+                index: i,
+                typ: MPLANE,
+                bytesused: 0,
+                flags: 0,
+                field: 0,
+                timestamp: [0; 2],
+                timecode: [0; 4],
+                sequence: 0,
+                memory: MMAP,
+                planes: pl.as_mut_ptr(),
+                length: 1,
+                reserved2: 0,
+                request_fd: 0,
+            }
+        }
+
+        fn queue(&self, i: u32) -> Result<(), String> {
+            let mut pl = [Plane { bytesused: 0, length: 0, mem_offset: 0, data_offset: 0, reserved: [0; 11] }];
+            let mut b = self.buf(i, &mut pl);
+            ioctl(&self.f, iowr(15, std::mem::size_of::<Buffer>()), &mut b).map_err(|e| format!("queue: {e}"))
+        }
+
+        /// The next filled buffer, waiting up to `ms`
+        fn next(&self, ms: i32) -> Result<Option<u32>, String> {
+            let mut pfd = libc::pollfd { fd: self.f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd
+            let r = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if r <= 0 {
+                return Ok(None);
+            }
+            let mut pl = [Plane { bytesused: 0, length: 0, mem_offset: 0, data_offset: 0, reserved: [0; 11] }];
+            let mut b = self.buf(0, &mut pl);
+            ioctl(&self.f, iowr(17, std::mem::size_of::<Buffer>()), &mut b).map_err(|e| format!("dequeue: {e}"))?;
+            Ok(Some(b.index))
+        }
+
+        fn data(&self, i: u32) -> &[u8] {
+            let (p, len) = self.maps[i as usize];
+            // SAFETY: the mapping lives as long as the stream, read only
+            unsafe { std::slice::from_raw_parts(p as *const u8, len) }
+        }
+    }
+
+    // SAFETY: the mappings belong to the stream alone, which moves to its
+    // thread whole
+    unsafe impl Send for Stream {}
+
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            if self.on {
+                let mut t = MPLANE as i32;
+                let _ = ioctl(&self.f, iow(19, 4), &mut t);
+            }
+            for &(p, len) in &self.maps {
+                // SAFETY: unmaps what open() mapped
+                unsafe { libc::munmap(p, len) };
+            }
+            let mut rb = ReqBufs { count: 0, typ: MPLANE, memory: MMAP, caps: 0, flags: 0, reserved: [0; 3] };
+            let _ = ioctl(&self.f, iowr(8, std::mem::size_of::<ReqBufs>()), &mut rb);
+        }
+    }
+
+    trait NonBlock {
+        fn custom_flags_nonblock(&mut self) -> &mut Self;
+    }
+    impl NonBlock for std::fs::OpenOptions {
+        fn custom_flags_nonblock(&mut self) -> &mut Self {
+            use std::os::unix::fs::OpenOptionsExt;
+            self.custom_flags(libc::O_NONBLOCK)
+        }
+    }
+
+    /// GStreamer MP4 encoder fed with developed RGBA frames from the V4L2 loop
+    struct Recorder {
+        pipe: gst::Pipeline,
+        src: gst_app::AppSrc,
+        rot: u32,
+        finished: bool,
+    }
+
+    fn gst_make(name: &str) -> Result<gst::Element, String> {
+        gst::ElementFactory::make(name).build().map_err(|_| format!("GStreamer element {name} missing"))
+    }
+
+    impl Recorder {
+        fn start(rec: &Rec, sw: usize, sh: usize) -> Result<Self, String> {
+            if !media::gst_ready() {
+                return Err("GStreamer not available".into());
+            }
+            let (rw, rh) = turned_size(sw, sh, rec.rot);
+            let pipe = gst::Pipeline::new();
+            let caps = gst::Caps::builder("video/x-raw")
+                .field("format", "RGBA")
+                .field("width", rw as i32)
+                .field("height", rh as i32)
+                .build();
+            let src = gst_app::AppSrc::builder()
+                .caps(&caps)
+                .is_live(true)
+                .do_timestamp(true)
+                .format(gst::Format::Time)
+                .build();
+            let q = gst_make("queue")?;
+            q.set_property_from_str("leaky", "downstream");
+            q.set_property("max-size-buffers", 8u32);
+            let conv = gst_make("videoconvert")?;
+            let i420 = gst_make("capsfilter")?;
+            i420.set_property("caps", gst::Caps::builder("video/x-raw").field("format", "I420").build());
+            let enc = gst_make("openh264enc")?;
+            enc.set_property("bitrate", 3_000_000u32);
+            enc.set_property_from_str("complexity", "low");
+            let parse = gst_make("h264parse")?;
+            let mux = gst_make("mp4mux")?;
+            let file = gst_make("filesink")?;
+            file.set_property("location", rec.path.to_string_lossy().to_string());
+            pipe.add_many([src.upcast_ref(), &q, &conv, &i420, &enc, &parse, &mux, &file]).map_err(|e| e.to_string())?;
+            gst::Element::link_many([src.upcast_ref(), &q, &conv, &i420, &enc, &parse, &mux]).map_err(|e| e.to_string())?;
+            mux.link(&file).map_err(|e| e.to_string())?;
+            if rec.audio {
+                let asrc = gst_make("alsasrc")?;
+                let aconv = gst_make("audioconvert")?;
+                let ares = gst_make("audioresample")?;
+                let acaps = gst_make("capsfilter")?;
+                acaps.set_property("caps", gst::Caps::builder("audio/x-raw").field("rate", 48000i32).field("channels", 1i32).build());
+                let aq = gst_make("queue")?;
+                let aenc = gst_make("fdkaacenc").or_else(|_| gst_make("avenc_aac"))?;
+                pipe.add_many([&asrc, &aconv, &ares, &acaps, &aq, &aenc]).map_err(|e| e.to_string())?;
+                gst::Element::link_many([&asrc, &aconv, &ares, &acaps, &aq, &aenc, &mux]).map_err(|e| e.to_string())?;
+            }
+            pipe.set_state(gst::State::Playing).map_err(|e| format!("recorder did not start: {e}"))?;
+            Ok(Recorder { pipe, src, rot: rec.rot, finished: false })
+        }
+
+        fn push(&self, rgba: Vec<u8>) {
+            let buf = gst::Buffer::from_slice(rgba);
+            let _ = self.src.push_buffer(buf);
+        }
+
+        fn error(&self) -> Option<String> {
+            let bus = self.pipe.bus()?;
+            while let Some(msg) = bus.pop() {
+                if let gst::MessageView::Error(e) = msg.view() {
+                    return Some(format!("{} ({})", e.error(), e.debug().map(|d| d.to_string()).unwrap_or_default()));
+                }
+            }
+            None
+        }
+
+        fn finish(&mut self) {
+            if self.finished {
+                return;
+            }
+            self.finished = true;
+            let _ = self.src.end_of_stream();
+            self.pipe.send_event(gst::event::Eos::new());
+            if let Some(bus) = self.pipe.bus() {
+                let _ = bus.timed_pop_filtered(gst::ClockTime::from_seconds(5), &[gst::MessageType::Eos, gst::MessageType::Error]);
+            }
+            let _ = self.pipe.set_state(gst::State::Null);
+        }
+    }
+
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            if !self.finished {
+                let _ = self.pipe.set_state(gst::State::Null);
+            }
+        }
+    }
+
+    /// The running preview (and optional recording): a thread with the stream
+    pub struct Preview {
+        stop: Arc<AtomicBool>,
+        th: Option<std::thread::JoinHandle<()>>,
+        err: Arc<Mutex<Option<String>>>,
+        rec: Option<Arc<Mutex<Recorder>>>,
+    }
+
+    impl Preview {
+        pub fn start<F>(nodes: &Nodes, rot: u32, mirror: bool, rec: Option<Rec>, on_frame: F) -> Result<Self, String>
+        where
+            F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
+        {
+            let (w, h, bin) = PREVIEW;
+            let sw = w as usize / 2 / PREVIEW_STEP;
+            let sh = h as usize / 2 / PREVIEW_STEP;
+            let recorder = match &rec {
+                Some(r) => Some(Arc::new(Mutex::new(Recorder::start(r, sw, sh)?))),
+                None => None,
+            };
+            let nvm = load_nvm(nodes);
+            let lsc_lut = nvm.as_ref().map(|c| c.preview_lsc_q8(sw, sh, 0.80));
+            set_mode(nodes, w, h, bin)?;
+            let mut sensor = Sensor::open(nodes)?;
+            let mut ae = ae_get();
+            sensor.apply(&ae);
+            let mut af = sensor.focus_max.map(|mx| {
+                let (lo, hi) = nvm.as_ref().and_then(|c| c.af_range).unwrap_or((150, 640));
+                let a = Af::with_range(af_get(), lo.saturating_sub(20), hi.min(mx));
+                sensor.set_focus(a.pos);
+                a
+            });
+            let stream = Stream::open(&nodes.video, w, h)?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let err = Arc::new(Mutex::new(None));
+            let (stop2, err2) = (stop.clone(), err.clone());
+            let rec2 = recorder.clone();
+            let skip_left = bin > 1;
+            let th = std::thread::spawn(move || {
+                let mut n = 0u32;
+                let mut quiet = Instant::now();
+                while !stop2.load(Ordering::Acquire) {
+                    let i = match stream.next(200) {
+                        Ok(Some(i)) => i,
+                        Ok(None) => {
+                            if quiet.elapsed() > Duration::from_secs(3) {
+                                *err2.lock().unwrap() = Some("no frames from the camera".into());
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(e) => {
+                            *err2.lock().unwrap() = Some(e);
+                            break;
+                        }
+                    };
+                    quiet = Instant::now();
+                    let raw = stream.data(i);
+                    let bpl = stream.bpl;
+                    if raw.len() >= bpl * h as usize {
+                        let dev = Dev::new(&ae);
+                        let lsc_ref = lsc_lut.as_deref();
+                        let (ow, oh, rgba) = preview_rgba_lsc(raw, w as usize, h as usize, bpl, PREVIEW_STEP, &dev, rot, mirror, skip_left, lsc_ref);
+                        if let Some(ref r_arc) = rec2 {
+                            if let Ok(r) = r_arc.lock() {
+                                if !mirror && r.rot == rot {
+                                    r.push(rgba.clone());
+                                } else {
+                                    let (_, _, rec_rgba) = preview_rgba_lsc(raw, w as usize, h as usize, bpl, PREVIEW_STEP, &dev, r.rot, false, skip_left, lsc_ref);
+                                    r.push(rec_rgba);
+                                }
+                            }
+                        }
+                        n += 1;
+                        // the sensor takes a new exposure two frames later
+                        if n % 3 == 0 {
+                            let st = stats_cal(raw, w as usize, h as usize, bpl, lsc_ref);
+                            ae.update_max_cal(&st, MAX_FRAME_LINES_BIN, nvm.as_ref());
+                            sensor.apply(&ae);
+                            ae_put(&ae);
+                        }
+                        // Contrast autofocus (wait 3 frames for initial AE; only save AF_POS once locked!)
+                        if n >= 3 {
+                            if let Some(ref mut a) = af {
+                                let sc = focus_score(raw, w as usize, h as usize, bpl);
+                                if let Some(next_pos) = a.step(sc) {
+                                    sensor.set_focus(next_pos);
+                                }
+                                if a.is_locked() {
+                                    af_put(a.pos);
+                                }
+                            }
+                        }
+                        on_frame(ow, oh, rgba);
+                    }
+                    let _ = stream.queue(i);
+                }
+                ae_put(&ae);
+                if let Some(ref a) = af {
+                    if a.is_locked() {
+                        af_put(a.pos);
+                    }
+                }
+                drop(stream);
+            });
+            Ok(Preview { stop, th: Some(th), err, rec: recorder })
+        }
+
+        pub fn error(&self) -> Option<String> {
+            if let Some(e) = self.err.lock().ok()?.clone() {
+                return Some(e);
+            }
+            self.rec.as_ref()?.lock().ok()?.error()
+        }
+
+        pub fn finish(mut self) {
+            self.halt();
+            if let Some(r) = self.rec.take() {
+                if let Ok(mut g) = r.lock() {
+                    g.finish();
+                }
+            }
+        }
+
+        fn halt(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(t) = self.th.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    impl Drop for Preview {
+        fn drop(&mut self) {
+            self.halt();
+        }
+    }
+
+    /// Full-resolution still capture: settles exposure up to `MAX_FRAME_LINES_STILL`
+    /// (~150 ms), runs autofocus if preview has not locked it yet, captures 1 frame
+    /// in bright light or a 4-frame motion-rejected burst in indoor/low light, and
+    /// develops through the full NVM LSC + Malvar + CCM + guided-denoise ISP.
+    pub struct Still;
+
+    /// Wait for the sensor's ccs runtime PM to power-cycle (`suspended`) before
+    /// switching from 2x2 binning to 1x1 full-res. On the Toshiba 0x0c-563a module,
+    /// leaving 2x2 binning without a sensor power-cycle leaves R/B column ADCs
+    /// stuck with ~12x higher FPN stripes.
+    fn wait_sensor_suspend(nodes: &Nodes) {
+        let Some(ref p) = nodes.pm_status else { return };
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(1600) {
+            if let Ok(s) = std::fs::read_to_string(p) {
+                if s.trim() == "suspended" {
+                    return;
+                }
+            } else {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    impl Still {
+        pub fn grab(nodes: &Nodes, settle: u32) -> Result<(u32, u32, Vec<u8>), String> {
+            wait_sensor_suspend(nodes);
+            let nvm = load_nvm(nodes);
+            let (w, h, bin) = PHOTO;
+            set_mode(nodes, w, h, bin)?;
+            let mut sensor = Sensor::open(nodes)?;
+            let mut af = if let Some(pos) = af_get() {
+                sensor.set_focus(pos);
+                None
+            } else {
+                sensor.focus_max.map(|mx| {
+                    let (lo, hi) = nvm.as_ref().and_then(|c| c.af_range).unwrap_or((150, 640));
+                    let a = Af::with_range(None, lo.saturating_sub(20), hi.min(mx));
+                    sensor.set_focus(a.pos);
+                    a
+                })
+            };
+            // Convert binned preview exposure (2x pixel rate) to full-res lines,
+            // converting software gain into real hardware exposure up to 4800 lines (~150 ms)
+            let mut ae = ae_get().scaled(0.5, MAX_FRAME_LINES_STILL);
+            sensor.apply(&ae);
+            let stream = Stream::open(&nodes.video, w, h)?;
+            let bpl = stream.bpl;
+            let t0 = Instant::now();
+            let mut n = 0u32;
+            let mut burst: Option<BurstAcc> = None;
+            let mut want_burst = 1u32;
+            let min_settle = settle.clamp(3, 5);
+            let max_wait = if af.is_some() { Duration::from_secs(16) } else { Duration::from_secs(8) };
+
+            while t0.elapsed() < max_wait {
+                let Some(i) = stream.next(400)? else { continue };
+                let raw = stream.data(i);
+                n += 1;
+                let af_done = if let Some(ref mut a) = af {
+                    if n >= 2 && !a.is_locked() {
+                        let sc = focus_score(raw, w as usize, h as usize, bpl);
+                        if let Some(next_pos) = a.step(sc) {
+                            sensor.set_focus(next_pos);
+                        }
+                        if a.is_locked() {
+                            af_put(a.pos);
+                        }
+                    }
+                    a.is_locked()
+                } else {
+                    true
+                };
+
+                if burst.is_none() {
+                    if n % 3 == 0 && n <= min_settle {
+                        ae.update_max_cal(&stats(raw, w as usize, h as usize, bpl), MAX_FRAME_LINES_STILL, nvm.as_ref());
+                        sensor.apply(&ae);
+                    }
+                    if n > min_settle && af_done {
+                        // Bright scenes (short exposure): 1 frame for instant shutter.
+                        // Indoor / low-light scenes: 4-frame burst with motion rejection (+6 dB SNR).
+                        want_burst = if ae.exposure >= 1200 { 4 } else { 1 };
+                        burst = Some(BurstAcc::new(raw, w as usize, h as usize, bpl));
+                        if want_burst <= 1 {
+                            break;
+                        }
+                    }
+                } else if let Some(ref mut acc) = burst {
+                    acc.add_frame(raw, bpl);
+                    if acc.count >= want_burst {
+                        break;
+                    }
+                }
+                stream.queue(i)?;
+            }
+            let t_cap = t0.elapsed();
+            drop(stream);
+            // Convert exposure back to 2x2 binned line units for the next preview
+            ae_put(&ae.scaled(2.0, MAX_FRAME_LINES_BIN));
+            let acc = burst.ok_or("no frame from the camera")?;
+            let n_frames = acc.count;
+            let bayer = acc.into_bayer();
+            let t_dev0 = Instant::now();
+            let rgba = develop_still(bayer, w as usize, h as usize, nvm.as_ref(), n_frames, Some(&ae), true);
+            eprintln!(
+                "camera_raw: still exp={} burst={} af={:?} cap={:.2}s dev={:.2}s",
+                ae.exposure,
+                n_frames,
+                af_get(),
+                t_cap.as_secs_f32(),
+                t_dev0.elapsed().as_secs_f32()
+            );
+            Ok((w, h, rgba))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pack 10-bit samples as RAW10
+    fn pack(px: &[u16]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for q in px.chunks(4) {
+            let mut low = 0u8;
+            for (i, &v) in q.iter().enumerate() {
+                out.push((v >> 2) as u8);
+                low |= ((v & 3) as u8) << (2 * i);
+            }
+            out.push(low);
+        }
+        out
+    }
+
+    #[test]
+    fn raw10_unpacks() {
+        let px = [0u16, 1, 2, 3, 1023, 512, 64, 700];
+        let row = pack(&px);
+        for (i, &v) in px.iter().enumerate() {
+            assert_eq!(raw10(&row, i), v);
+        }
+    }
+
+    #[test]
+    fn grbg_quad_colours() {
+        // a red picture: R high, G and B at black
+        let (w, h) = (8, 4);
+        let mut rows = Vec::new();
+        for y in 0..h {
+            let row: Vec<u16> = (0..w).map(|x| if y % 2 == 0 && x % 2 == 1 { 900 } else { 64 }).collect();
+            rows.extend(pack(&row));
+        }
+        let ae = Ae { exposure: 100, gain: 1.0, wb: [1.0, 1.0] };
+        let dev = Dev::new(&ae);
+        let (ow, oh, rgba) = preview_rgba(&rows, w, h, w * 5 / 4, 1, &dev, 0, false);
+        assert_eq!((ow, oh), (4, 2));
+        assert!(rgba[0] > 200 && rgba[1] < 60 && rgba[2] < 60, "{:?}", &rgba[..4]);
+        let (ow, oh, rgba) = preview_rgba(&rows, w, h, w * 5 / 4, 2, &dev, 0, false);
+        assert_eq!((ow, oh), (2, 1));
+        assert!(rgba[0] > 200 && rgba[1] < 60 && rgba[2] < 60, "{:?}", &rgba[..4]);
+        let st = stats(&rows, w, h, w * 5 / 4);
+        assert!(st.r > 0.8 && st.g < 0.01 && st.b < 0.01);
+    }
+
+    #[test]
+    fn preview_skip_left_hides_stuck_quad() {
+        let (w, h) = (8, 4);
+        let mut rows = Vec::new();
+        for _y in 0..h {
+            let row: Vec<u16> = (0..w).map(|x| if x < 2 { 1000 } else { 64 }).collect();
+            rows.extend(pack(&row));
+        }
+        let ae = Ae { exposure: 100, gain: 1.0, wb: [1.0, 1.0] };
+        let dev = Dev::new(&ae);
+        let (_, _, rgba) = preview_rgba_ex(&rows, w, h, w * 5 / 4, 1, &dev, 0, false, true);
+        assert_eq!(&rgba[..3], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn preview_turns() {
+        assert_eq!(turned_size(4, 2, 90), (2, 4));
+        for rot in [0, 90, 180, 270] {
+            let (ow, oh) = turned_size(4, 2, rot);
+            for oy in 0..oh {
+                for ox in 0..ow {
+                    let (sx, sy) = src_of(ox, oy, 4, 2, rot);
+                    assert_eq!(dst_of(sx, sy, 4, 2, rot, false), (ox, oy), "rot {rot}");
+                }
+            }
+        }
+        assert_eq!(src_of(0, 0, 4, 2, 180), (3, 1));
+        assert_eq!(src_of(0, 0, 4, 2, 90), (0, 1));
+        assert_eq!(src_of(0, 0, 4, 2, 270), (3, 0));
+    }
+
+    #[test]
+    fn exposure_follows_brightness() {
+        let mut ae = Ae { exposure: 500, gain: 1.0, wb: [1.0, 1.0] };
+        ae.update(&Stats { r: 0.04, g: 0.04, b: 0.04, clipped: 0.0 });
+        assert!(ae.exposure > 500);
+        let before = ae.exposure;
+        ae.update(&Stats { r: 0.9, g: 0.9, b: 0.9, clipped: 0.3 });
+        assert!(ae.exposure < before);
+        for _ in 0..40 {
+            ae.update(&Stats { r: 0.001, g: 0.001, b: 0.001, clipped: 0.0 });
+        }
+        assert_eq!(ae.exposure, MAX_FRAME_LINES - 8);
+        assert!(ae.gain > 1.0 && ae.gain <= MAX_SOFT_GAIN);
+        assert_eq!(ae.vblank(1948, 28), MAX_FRAME_LINES - 1948);
+        assert_eq!(Ae { exposure: 100, ..Ae::default() }.vblank(1948, 28), 28);
+        let full = Ae { exposure: 1000, gain: 1.0, wb: [1.5, 1.6] }.scaled(0.5, MAX_FRAME_LINES);
+        assert_eq!(full.exposure, 500);
+        assert!((full.gain - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn median5_all_permutations() {
+        let vals = [-5, 0, 7, 42, 999];
+        for a in 0..5 {
+            for b in 0..5 {
+                if b == a { continue; }
+                for c in 0..5 {
+                    if c == a || c == b { continue; }
+                    for d in 0..5 {
+                        if d == a || d == b || d == c { continue; }
+                        let e = 10 - a - b - c - d;
+                        assert_eq!(median5(vals[a], vals[b], vals[c], vals[d], vals[e]), 7);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_rgba_hides_defect_column_and_hot_pixel() {
+        let (w, h) = (16, 12);
+        let bpl = w * 5 / 4;
+        let mut lit = Vec::new();
+        for y in 0..h {
+            let row: Vec<u16> = (0..w)
+                .map(|x| {
+                    let base = 200 + (x as u16) * 2;
+                    if y % 2 == 1 && x == 6 {
+                        base + 120
+                    } else if y == 4 && x == 10 {
+                        base + 300
+                    } else {
+                        base
+                    }
+                })
+                .collect();
+            lit.extend(pack(&row));
+        }
+        let ae = Ae { exposure: 100, gain: 1.0, wb: [1.0, 1.0] };
+        let dev = Dev::new(&ae);
+        let rgba = full_rgba(&lit, w, h, bpl, &dev);
+        // Defect blue column at (6, 3) should match clean grey neighbours (no blue spike)
+        let d = (3 * w + 6) * 4;
+        assert!((rgba[d + 2] as i32 - rgba[d + 1] as i32).abs() <= 8, "defect col leaked: {:?}", &rgba[d..d + 4]);
+        // Isolated hot green pixel at (10, 4) should be despiked back to grey
+        let hpx = (4 * w + 10) * 4;
+        assert!((rgba[hpx + 1] as i32 - rgba[hpx] as i32).abs() <= 8, "hot px leaked: {:?}", &rgba[hpx..hpx + 4]);
+    }
+
+    #[test]
+    fn burst_merge_reduces_noise_and_rejects_motion() {
+        let (w, h) = (8, 4);
+        let bpl = w * 5 / 4;
+        let f0 = pack(&vec![264u16; w * h]);
+        let mut f1_px = vec![274u16; w * h];
+        // Pixel 0 moves dramatically (+300 DN): must be rejected by motion check!
+        f1_px[0] = 564;
+        let f1 = pack(&f1_px);
+        let mut acc = BurstAcc::new(&f0, w, h, bpl);
+        acc.add_frame(&f1, bpl);
+        let bayer = acc.into_bayer();
+        // Steady pixels averaged between 264 and 274 -> ~269 - 63.3 = 205.7
+        assert!((bayer[1] - (269.0 - BLACK)).abs() < 1.0, "steady avg {}", bayer[1]);
+        // Moving pixel stayed at ref (264 - 63.3 = 200.7), not dragged toward 564
+        assert!((bayer[0] - (264.0 - BLACK)).abs() < 1.0, "motion leaked {}", bayer[0]);
+    }
+
+    #[test]
+    fn box_blur_preserves_constant_and_guided_preserves_step_edge() {
+        let (w, h) = (16, 16);
+        let src = vec![0.42f32; w * h];
+        let mut dst = vec![0.0f32; w * h];
+        let mut tmp = vec![0.0f32; w * h];
+        box_blur(&src, &mut dst, &mut tmp, w, h, 2);
+        for &v in &dst {
+            assert!((v - 0.42).abs() < 1e-5);
+        }
+        // Step edge image: left half 0.1, right half 0.9
+        let mut edge = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                edge[y * w + x] = if x < 8 { 0.1 } else { 0.9 };
+            }
+        }
+        let (a, b) = guided_coeffs(&edge, &edge, w, h, 2, 0.001, true);
+        let left = a[8 * w + 7] * edge[8 * w + 7] + b[8 * w + 7];
+        let right = a[8 * w + 8] * edge[8 * w + 8] + b[8 * w + 8];
+        assert!(left < 0.25 && right > 0.75, "edge smeared: {left} vs {right}");
+    }
+
+    #[test]
+    fn nvm_parse_and_locus_constrain() {
+        // Synthesize a valid 1088-byte NVM blob with smooth 9x7 grids
+        let mut buf = vec![0u8; 1088];
+        for &(base, c10) in &[(0x000eu32, [510u16, 673, 598, 676]), (0x010e, [699, 671, 368, 660])] {
+            let base = base as usize;
+            for idx in 0..63 {
+                let r = idx / 9;
+                let c = idx % 9;
+                let d2 = ((r as f32 - 3.0).powi(2) / 9.0 + (c as f32 - 4.0).powi(2) / 16.0).min(1.0);
+                let val = (192.0 - 130.0 * d2) as u8;
+                if idx < 31 {
+                    for ch in 0..4 { buf[base + idx * 4 + ch] = val; }
+                } else if idx == 31 {
+                    let co = base + 31 * 4;
+                    let mut lo = 0u8;
+                    for i in 0..4 {
+                        buf[co + i] = (c10[i] >> 2) as u8;
+                        lo |= ((c10[i] & 3) as u8) << (2 * i);
+                    }
+                    buf[co + 4] = lo;
+                } else {
+                    let o = base + 31 * 4 + 5 + (idx - 32) * 4;
+                    for ch in 0..4 { buf[o + ch] = val; }
+                }
+            }
+        }
+        buf[0x022e..0x0230].copy_from_slice(&672u16.to_le_bytes());
+        buf[0x0232..0x0234].copy_from_slice(&179u16.to_le_bytes());
+        let cal = NvmCal::parse(&buf).expect("valid synthetic NVM");
+        assert_eq!(cal.af_range, Some((179, 672)));
+        assert!(cal.wb_d[0] > 1.3 && cal.wb_d[1] < 1.2);
+        assert!(cal.wb_a[0] < 1.0 && cal.wb_a[1] > 1.9);
+        // Warm LED and cool LED estimates inside the ±0.12 Duv deadzone stay accurate
+        let warm = cal.constrain_wb([0.91, 1.85]);
+        assert!((warm[0] - 0.91).abs() < 0.01 && (warm[1] - 1.85).abs() < 0.01, "warm LED distorted: {:?}", warm);
+        let cool = cal.constrain_wb([1.41, 1.35]);
+        assert!((cool[0] - 1.41).abs() < 0.01 && (cool[1] - 1.35).abs() < 0.01, "cool LED distorted: {:?}", cool);
+        // Strong green-biased estimate outside the deadzone gets pulled back toward factory locus
+        let fixed = cal.constrain_wb([0.78, 1.15]);
+        assert!(fixed[0] > 0.86 && fixed[1] > 1.24, "expected pull toward locus, got {:?}", fixed);
+        // Reject zeroed NVM
+        assert!(NvmCal::parse(&vec![0u8; 1088]).is_none());
+    }
+
+    #[test]
+    fn clipped_highlights_stay_white_not_magenta() {
+        let (w, h) = (32, 32);
+        // All channels saturated at Toshiba sensor ceiling (~950 over black)
+        let bayer = vec![950.0f32; w * h];
+        // Both daylight-ish (R>1, B>1) and tungsten-ish (R<1, B>>1) WBs must yield neutral white
+        for wb in [[1.35, 1.35], [0.90, 1.85]] {
+            let ae = Ae { exposure: 200, gain: 0.7, wb };
+            let rgba = develop_still(bayer.clone(), w, h, None, 1, Some(&ae), false);
+            let idx = ((h / 2) * w + (w / 2)) * 4;
+            let (r, g, b) = (rgba[idx] as i32, rgba[idx + 1] as i32, rgba[idx + 2] as i32);
+            assert!(r > 200 && g > 200 && b > 200, "wb={wb:?} too dark: [{r},{g},{b}]");
+            assert!((r - g).abs() <= 4 && (b - g).abs() <= 4, "wb={wb:?} highlight colour cast: [{r},{g},{b}]");
+        }
+    }
+
+    #[test]
+    fn despike_removes_dark_hot_pair() {
+        let (w, h) = (16, 16);
+        let mut bayer = vec![1.0f32; w * h];
+        // Vertical 2-pixel same-phase hot pair on dark background
+        bayer[6 * w + 5] = 19.0;
+        bayer[8 * w + 5] = 84.0;
+        despike_bayer(&mut bayer, w, h);
+        assert!(bayer[6 * w + 5] < 3.0, "upper hot pair survived: {}", bayer[6 * w + 5]);
+        assert!(bayer[8 * w + 5] < 3.0, "lower hot pair survived: {}", bayer[8 * w + 5]);
+    }
+
+    #[test]
+    fn spotlight_hdr_preserves_midtone_scale() {
+        let (w, h) = (128, 128);
+        let mut bayer = vec![45.0f32; w * h];
+        // Top 6.25% of sampled quads (rows 0..8) saturated by a bright spotlight
+        for y in 0..8 {
+            for x in 0..w {
+                bayer[y * w + x] = 950.0;
+            }
+        }
+        let (_wb, scale, _glare) = estimate_still_params(&bayer, w, h, None, None, None);
+        // Without HDR midtone protection, 0.58/950 = 0.00061; with protection it stays >= 0.002
+        assert!(scale > 0.0020, "spotlight crushed midtone scale: {scale}");
+    }
+
+    #[test]
+    fn af_finds_sharpness_peak_parabolic() {
+        let mut af = Af::with_range(None, 160, 640);
+        // Synthetic lens whose true focus peak is at position 437 (between coarse & fine samples)
+        let synth = |p: i32| 1.0 / (1.0 + ((p - 437) as f32 / 55.0).powi(2));
+        let mut cur = af.pos;
+        for _ in 0..80 {
+            if let Some(next) = af.step(synth(cur)) {
+                cur = next;
+            }
+            if af.is_locked() {
+                break;
+            }
+        }
+        assert!(af.is_locked());
+        assert!((af.pos - 437).abs() <= 6, "af settled at {} (expected ~437)", af.pos);
+    }
+
+    #[test]
+    fn csiphy_from_media_ctl() {
+        let p = "- entity 80: smiapp scaler 2-0010 (2 pads, 2 links, 0 routes)\n\tpad1: SOURCE\n\t\t-> \"msm_csiphy0\":0 [ENABLED,IMMUTABLE]\n- entity 83: smiapp binner 2-0010 (2 pads)\n";
+        assert_eq!(csiphy_of(p, "smiapp scaler 2-0010").as_deref(), Some("msm_csiphy0"));
+        assert_eq!(csiphy_of(p, "smiapp binner 2-0010"), None);
+        assert!(is_raw("smia") && !is_raw("imx519"));
+    }
+}
