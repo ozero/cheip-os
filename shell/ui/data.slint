@@ -978,6 +978,12 @@ export global Settings {
     in-out property <bool> name-open: false;
     in property <string> name-title;
     in property <string> name-text;
+    // what is asked ("" the device name), the word in the empty field, a
+    // password behind dots, and whether it may be left empty
+    in property <string> name-key;
+    in property <string> name-hint;
+    in property <bool> name-secret: false;
+    in property <bool> name-empty: false;
     callback name-done(string);
     in-out property <string> page: "";
     // Lock screen setup: 1 choose a PIN, 2 a pattern; verify the current one first
