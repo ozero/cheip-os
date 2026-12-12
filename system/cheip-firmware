@@ -338,6 +338,11 @@ if ! off modem && [ -e /var/lib/cheip/modem-on ] && [ "$modem_fw_ready" = 1 ]; t
 		  if [ -x /usr/libexec/cheip/cheip-sim-activate ]; then
 		  	rc=0
 		  	python3 /usr/libexec/cheip/cheip-sim-activate --wait 25 || rc=$?
+		  	# what this phone's modem needs before its radio goes on for the
+		  	# first time; a device package ships it, most phones have none
+		  	if [ -x /usr/libexec/cheip/cheip-modem-setup ]; then
+		  		/usr/libexec/cheip/cheip-modem-setup || true
+		  	fi
 		  	if [ "$rc" = 10 ]; then
 		  		if rc-service modemmanager status >/dev/null 2>&1; then
 		  			rc-service modemmanager restart >/dev/null 2>&1 || true
