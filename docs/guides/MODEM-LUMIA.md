@@ -112,12 +112,20 @@ but stay empty.
 
 ## Open problems
 
-- **SIM busy on the 735.** `AT+CPIN?` answers `+CME ERROR: 14` for ever.
-  The modem sets up three of the SIM pins (GPIO 57 to 59, function 1); GPIO
-  60 stays a plain input and GPIO 87 is an output held low. Windows' SIM
-  configuration (`/nv/item_files/modem/uim/uimdrv/uim_hw_config`, written
-  from DPP at the factory) lists the pins. Next step: decode that file to
-  learn what GPIO 60 and 87 do, before touching them.
+- **SIM activation ("SIM busy" solved).** Windows Phone Lumias boot with UIM
+  auto-provisioning disabled and MMGSDI halted in `check-personalization-state`
+  until the AP sends two QMI UIM messages (as Windows' `WMRil.dll` and
+  `apperso.dll` do):
+  1. `QMI_UIM_CHANGE_PROVISIONING_SESSION` (`0x0038`) to bind `Primary GW`
+     to Slot 1's USIM/SIM AID.
+  2. `QMI_UIM_SUBSCRIPTION_OK` (`0x0040`, TLV `0x01 = Primary GW`,
+     TLV `0x02 = 1`) once personalization state reports `ready`.
+  Without both calls `AT+CPIN?` stays `+CME ERROR: 14` (`SIM busy`) and
+  ModemManager reports `sim-missing`. `system/cheip-sim-activate` performs
+  both automatically on boot (from `cheip-firmware`) and on `cheip-helper
+  modem reprobe`. Verified on Lumia 636 (RM-1027) with a Japanese USIM:
+  `AT+CPIN?: READY`, IMSI/ICCID/SPN read, ModemManager exposes the SIM and
+  enables the modem (`power state: on`).
 - **Enabling the modem by default.** Automatic decryption is wired into
   `cheip-firmware` once `/var/lib/cheip/modem-on` is present; removing the
   opt-in flag waits for SIM verification on real hardware.

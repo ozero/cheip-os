@@ -1,0 +1,307 @@
+#!/usr/bin/python3
+"""Activate the primary GW SIM provisioning session on Windows Phone Lumias.
+
+Lumia modems boot with UIM auto-provisioning disabled and MMGSDI subscription
+halted in check-personalization-state until the AP sends:
+  1. QMI_UIM_CHANGE_PROVISIONING_SESSION (0x0038) for Primary GW + USIM/SIM AID
+  2. QMI_UIM_SUBSCRIPTION_OK (0x0040) once personalization state is ready
+
+Without these two calls AT+CPIN? stays "+CME ERROR: SIM busy" forever and
+ModemManager marks the modem "failed: sim-missing".
+
+Exit codes:
+  0  - already ready, PIN-locked (ready for ModemManager PIN prompt), or no SIM
+  10 - SIM provisioning / subscription-OK was newly activated (refresh MM)
+  1  - device or QMI error
+"""
+import argparse
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+QMI_SVC_CTL = 0x00
+QMI_SVC_UIM = 0x0B
+
+QMI_CTL_ALLOC_CID = 0x0022
+QMI_CTL_RELEASE_CID = 0x0023
+QMI_CTL_INTERNAL_PROXY_OPEN = 0xFF00
+
+QMI_UIM_GET_CARD_STATUS = 0x002F
+QMI_UIM_CHANGE_PROV_SESSION = 0x0038
+QMI_UIM_SUBSCRIPTION_OK = 0x0040
+
+CARD_STATE_PRESENT = 1
+APP_TYPE_SIM = 1
+APP_TYPE_USIM = 2
+
+APP_STATE_DETECTED = 1
+APP_STATE_PIN1_REQ = 2
+APP_STATE_PUK1_REQ = 3
+APP_STATE_CHECK_PERSO = 4
+APP_STATE_READY = 7
+
+PERSO_STATE_READY = 2
+
+RC_OK = 0
+RC_ERR = 1
+RC_ACTIVATED = 10
+
+
+def tlv(t, v):
+    return struct.pack("<BH", t, len(v)) + v
+
+
+def parse_tlvs(pkt, svc):
+    off = 6 + (6 if svc == QMI_SVC_CTL else 7)
+    res = {}
+    while off + 3 <= len(pkt):
+        t, ln = struct.unpack_from("<BH", pkt, off)
+        if off + 3 + ln > len(pkt):
+            break
+        res[t] = pkt[off + 3:off + 3 + ln]
+        off += 3 + ln
+    return res
+
+
+def qmi_result(tlvs):
+    raw = tlvs.get(0x02)
+    if not raw or len(raw) < 4:
+        return (1, 0xFFFF)
+    return struct.unpack_from("<HH", raw, 0)
+
+
+class QmiUimClient:
+    def __init__(self, dev_path):
+        self.dev_path = dev_path
+        self.sock = None
+        self.cid = None
+        self.tx = 1
+
+    def __enter__(self):
+        self.sock = self._connect_proxy()
+        self.sock.settimeout(10.0)
+        tlvs = self._send_recv(QMI_SVC_CTL, 0, QMI_CTL_INTERNAL_PROXY_OPEN, tlv(0x01, self.dev_path.encode()))
+        if qmi_result(tlvs)[0] != 0:
+            raise RuntimeError(f"proxy open failed: {qmi_result(tlvs)}")
+        tlvs = self._send_recv(QMI_SVC_CTL, 0, QMI_CTL_ALLOC_CID, tlv(0x01, bytes([QMI_SVC_UIM])))
+        if qmi_result(tlvs)[0] != 0 or 0x01 not in tlvs:
+            raise RuntimeError(f"alloc UIM CID failed: {qmi_result(tlvs)}")
+        self.cid = tlvs[0x01][1]
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            if self.sock and self.cid is not None:
+                self._send_recv(QMI_SVC_CTL, 0, QMI_CTL_RELEASE_CID, tlv(0x01, bytes([QMI_SVC_UIM, self.cid])))
+        except Exception:
+            pass
+        if self.sock:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+
+    def _connect_proxy(self):
+        for attempt in range(2):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                s.connect(b"\x00qmi-proxy")
+                return s
+            except OSError:
+                s.close()
+                if attempt == 0:
+                    # Trigger libqmi's on-demand qmi-proxy launch
+                    subprocess.run(
+                        ["qmicli", "-p", "-d", self.dev_path, "--dms-noop"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                        check=False,
+                    )
+                    time.sleep(0.5)
+                else:
+                    raise
+
+    def _send_recv(self, svc, cid, msg_id, payload=b""):
+        tx = self.tx
+        self.tx = (self.tx + 1) & 0xFF or 1
+        if svc == QMI_SVC_CTL:
+            qmi = struct.pack("<BBHH", 0x00, tx, msg_id, len(payload)) + payload
+        else:
+            qmi = struct.pack("<BHHH", 0x00, tx, msg_id, len(payload)) + payload
+        hdr = struct.pack("<BHBBB", 0x01, len(qmi) + 5, 0x00, svc, cid)
+        self.sock.sendall(hdr + qmi)
+        buf = bytearray()
+        while True:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise EOFError("qmi-proxy closed connection")
+            buf.extend(chunk)
+            pos = 0
+            while pos + 6 <= len(buf):
+                _, plen, flags, rsvc, _ = struct.unpack_from("<BHBBB", buf, pos)
+                total = plen + 1
+                if pos + total > len(buf):
+                    break
+                pkt = bytes(buf[pos:pos + total])
+                pos += total
+                if rsvc == svc and (flags & 0x80):
+                    # Skip indications (flag bit 2 for non-CTL)
+                    if svc == QMI_SVC_CTL or (pkt[6] & 0x04) == 0:
+                        return parse_tlvs(pkt, svc)
+            if pos:
+                del buf[:pos]
+
+    def get_card_status(self):
+        tlvs = self._send_recv(QMI_SVC_UIM, self.cid, QMI_UIM_GET_CARD_STATUS)
+        res = qmi_result(tlvs)
+        if res[0] != 0 or 0x10 not in tlvs:
+            raise RuntimeError(f"get_card_status failed: {res}")
+        return parse_card_status(tlvs[0x10])
+
+    def change_provisioning_session(self, slot_num, aid):
+        # TLV 0x01: session_change (session_type=0 Primary GW, activate=1)
+        # TLV 0x10: application_information (slot 1-based, aid_len, aid[])
+        payload = tlv(0x01, bytes([0x00, 0x01])) + tlv(0x10, bytes([slot_num, len(aid)]) + aid)
+        tlvs = self._send_recv(QMI_SVC_UIM, self.cid, QMI_UIM_CHANGE_PROV_SESSION, payload)
+        return qmi_result(tlvs)
+
+    def subscription_ok(self, session_type=0x00, ok=1):
+        # QMI_UIM_SUBSCRIPTION_OK (0x0040):
+        # TLV 0x01: session_information (session_type, aid_len=0)
+        # TLV 0x02: ok_for_subscription (1 byte)
+        payload = tlv(0x01, bytes([session_type, 0x00])) + tlv(0x02, bytes([ok]))
+        tlvs = self._send_recv(QMI_SVC_UIM, self.cid, QMI_UIM_SUBSCRIPTION_OK, payload)
+        return qmi_result(tlvs)
+
+
+def parse_card_status(raw):
+    if len(raw) < 9:
+        raise ValueError("card status TLV too short")
+    gw_pri, _1x_pri, _gw_sec, _1x_sec, num_cards = struct.unpack_from("<HHHHB", raw, 0)
+    off = 9
+    cards = []
+    for slot_idx in range(num_cards):
+        if off + 6 > len(raw):
+            break
+        card_state, upin_state, upin_ret, upuk_ret, err_code, num_apps = struct.unpack_from("<BBBBBB", raw, off)
+        off += 6
+        apps = []
+        for app_idx in range(num_apps):
+            if off + 7 > len(raw):
+                break
+            app_type, app_state, perso_state, perso_feat, perso_ret, perso_unblk, aid_len = struct.unpack_from("<BBBBBBB", raw, off)
+            off += 7
+            aid = raw[off:off + aid_len]
+            off += aid_len
+            if off + 7 > len(raw):
+                break
+            upin_rep, pin1_st, pin1_ret, puk1_ret, pin2_st, pin2_ret, puk2_ret = struct.unpack_from("<BBBBBBB", raw, off)
+            off += 7
+            apps.append({
+                "index": app_idx,
+                "type": app_type,
+                "state": app_state,
+                "perso_state": perso_state,
+                "perso_feature": perso_feat,
+                "aid": aid,
+                "pin1_state": pin1_st,
+            })
+        cards.append({
+            "slot": slot_idx + 1,
+            "state": card_state,
+            "error": err_code,
+            "apps": apps,
+        })
+    return {"gw_primary": gw_pri, "cards": cards}
+
+
+def pick_gw_app(cards):
+    for want_type in (APP_TYPE_USIM, APP_TYPE_SIM):
+        for card in cards:
+            if card["state"] != CARD_STATE_PRESENT:
+                continue
+            for app in card["apps"]:
+                if app["type"] == want_type and (want_type == APP_TYPE_SIM or app["aid"]):
+                    return card["slot"], app
+    return None, None
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Activate Lumia QMI UIM Primary GW provisioning session")
+    ap.add_argument("-d", "--device", default="/dev/wwan0qmi0")
+    ap.add_argument("--wait", type=int, default=0, help="Seconds to wait for device and SIM detection")
+    args = ap.parse_args()
+
+    deadline = time.monotonic() + max(0, args.wait)
+    while not os.path.exists(args.device):
+        if time.monotonic() >= deadline:
+            print(f"sim: {args.device} not found")
+            return RC_OK
+        time.sleep(0.5)
+
+    activated = False
+    with QmiUimClient(args.device) as uim:
+        # Poll briefly while the modem finishes reading ATR / EF_DIR right after boot
+        sim_deadline = min(deadline, time.monotonic() + 5.0)
+        status = None
+        while True:
+            status = uim.get_card_status()
+            slot, app = pick_gw_app(status["cards"])
+            if app is not None:
+                break
+            if time.monotonic() >= sim_deadline:
+                print("sim: no USIM/SIM application present")
+                return RC_OK
+            time.sleep(1.0)
+
+        if app["state"] == APP_STATE_READY and status["gw_primary"] != 0xFFFF:
+            print(f"sim: slot {slot} already ready")
+            return RC_OK
+
+        if status["gw_primary"] == 0xFFFF:
+            res = uim.change_provisioning_session(slot, app["aid"])
+            if res[0] != 0:
+                print(f"sim: change_provisioning_session failed: {res}", file=sys.stderr)
+                return RC_ERR
+            activated = True
+            # Wait briefly for app state to advance from detected
+            for _ in range(10):
+                time.sleep(0.3)
+                status = uim.get_card_status()
+                _, app = pick_gw_app(status["cards"])
+                if app and app["state"] != APP_STATE_DETECTED:
+                    break
+
+        if app and app["state"] == APP_STATE_CHECK_PERSO and app["perso_state"] == PERSO_STATE_READY:
+            res = uim.subscription_ok(0x00, 1)
+            if res[0] != 0:
+                print(f"sim: subscription_ok failed: {res}", file=sys.stderr)
+                return RC_ERR
+            activated = True
+            for _ in range(10):
+                time.sleep(0.3)
+                status = uim.get_card_status()
+                _, app = pick_gw_app(status["cards"])
+                if app and app["state"] == APP_STATE_READY:
+                    break
+
+        state = app["state"] if app else -1
+        if state == APP_STATE_READY:
+            print(f"sim: slot {slot} active and ready")
+        elif state in (APP_STATE_PIN1_REQ, APP_STATE_PUK1_REQ):
+            print(f"sim: slot {slot} provisioned (PIN/PUK required)")
+        else:
+            print(f"sim: slot {slot} state={state} perso={app['perso_state'] if app else -1}")
+        return RC_ACTIVATED if activated else RC_OK
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:
+        print(f"sim: error: {e}", file=sys.stderr)
+        sys.exit(RC_ERR)

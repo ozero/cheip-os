@@ -315,7 +315,23 @@ if ! off modem && [ -e /var/lib/cheip/modem-on ] && [ "$modem_fw_ready" = 1 ]; t
 		udevadm trigger --subsystem-match=block --action=add 2>/dev/null; udevadm settle -t 5 2>/dev/null
 		ls -l /dev/disk/by-partlabel/ | grep -E "modemst|fsg|fsc" >> "$LOG"
 		rc-service rmtfs start >> "$LOG" 2>&1 || { rmtfs -r -P -s >> /var/log/rmtfs.txt 2>&1 & }
-		( sleep 30
+		( # Lumia modems boot with UIM auto-provisioning off and MMGSDI halted
+		  # in check-personalization-state: activate Primary GW + SUBSCRIPTION_OK
+		  # as soon as wwan0qmi0 comes up, then nudge ModemManager if needed
+		  if [ -x /usr/libexec/cheip/cheip-sim-activate ]; then
+		  	rc=0
+		  	python3 /usr/libexec/cheip/cheip-sim-activate --wait 25 || rc=$?
+		  	if [ "$rc" = 10 ]; then
+		  		if rc-service modemmanager status >/dev/null 2>&1; then
+		  			rc-service modemmanager restart >/dev/null 2>&1 || true
+		  		else
+		  			killall ModemManager 2>/dev/null || true
+		  			sleep 1
+		  			mmcli -S >/dev/null 2>&1 || true
+		  		fi
+		  	fi
+		  fi
+		  sleep 10
 		  echo "== modem"
 		  for r in /sys/class/remoteproc/remoteproc*; do echo "remoteproc $(cat "$r/name"): $(cat "$r/state")"; done
 		  dmesg | grep -iE "fc880000|mss|modem|q6v5|rmtfs|bam-dmux|bam_dmux|wwan|qrtr" | tail -n 30
