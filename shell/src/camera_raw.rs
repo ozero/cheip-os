@@ -227,22 +227,28 @@ impl NvmCal {
     }
 
     /// Constrain an estimated `(r_gain, b_gain)` gently toward the sensor's
-    /// factory-calibrated Planckian locus in log-chromaticity space, preventing
-    /// green/magenta casts on coloured walls or foliage.
+    /// factory-calibrated Planckian locus in log-chromaticity space.
+    /// Allows a ±0.12 log-unit deadzone so real-world LED/fluorescent Duv
+    /// variations keep accurate neutral whites without green/magenta bias,
+    /// while still pulling extreme single-colour scenes back toward the locus.
     pub fn constrain_wb(&self, est: [f32; 2]) -> [f32; 2] {
         let pd = [self.wb_d[0].ln(), self.wb_d[1].ln()];
         let pa = [self.wb_a[0].ln(), self.wb_a[1].ln()];
         let pe = [est[0].clamp(0.5, 4.0).ln(), est[1].clamp(0.5, 4.0).ln()];
         let d = [pa[0] - pd[0], pa[1] - pd[1]];
         let dd = (d[0] * d[0] + d[1] * d[1]).max(1e-6);
-        let t = (((pe[0] - pd[0]) * d[0] + (pe[1] - pd[1]) * d[1]) / dd).clamp(-0.15, 1.15);
-        // Subtle Planckian bow at mid-CCT (indoor LED/fluorescent) prevents green cast,
-        // and slight warm retention under indoor warm lighting avoids sterile cool-blue whites.
-        let bow = 0.012 * 4.0 * t.max(0.0) * (1.0 - t).max(0.0);
-        let warm_keep = -0.018 * t.clamp(0.0, 1.0);
-        let pl = [pd[0] + t * d[0] + bow, pd[1] + t * d[1] + warm_keep];
-        // Pull 75% of perpendicular tint error onto the factory locus
-        let pf = [pl[0] + 0.25 * (pe[0] - pl[0]), pl[1] + 0.25 * (pe[1] - pl[1])];
+        let t = (((pe[0] - pd[0]) * d[0] + (pe[1] - pd[1]) * d[1]) / dd).clamp(-0.25, 1.25);
+        let pl = [pd[0] + t * d[0], pd[1] + t * d[1]];
+        let off = [pe[0] - pl[0], pe[1] - pl[1]];
+        let dist = (off[0] * off[0] + off[1] * off[1]).sqrt();
+        let deadzone = 0.12;
+        let pf = if dist <= deadzone {
+            [pl[0] + off[0], pl[1] + off[1]]
+        } else {
+            let keep = (deadzone + 0.30 * (dist - deadzone)).min(0.24);
+            let s = keep / dist;
+            [pl[0] + off[0] * s, pl[1] + off[1] * s]
+        };
         [pf[0].exp().clamp(0.6, 4.0), pf[1].exp().clamp(0.6, 4.0)]
     }
 
@@ -410,9 +416,11 @@ impl Dev {
     /// One pixel from 10-bit integer R, G, B over black through WB + 3x3 CCM + filmic sRGB LUT
     #[inline(always)]
     fn px_i32(&self, r: i32, g: i32, b: i32) -> [u8; 3] {
-        let r = (r * self.mul_q8[0]) >> 8;
-        let g = (g * self.mul_q8[1]) >> 8;
-        let b = (b * self.mul_q8[2]) >> 8;
+        // Clamp WB-scaled linear channels to 1023 before CCM so sensor-saturated
+        // highlights stay clean white instead of turning magenta/cyan after CCM.
+        let r = ((r * self.mul_q8[0]) >> 8).min(1023);
+        let g = ((g * self.mul_q8[1]) >> 8).min(1023);
+        let b = ((b * self.mul_q8[2]) >> 8).min(1023);
         let rf = ((CCM_Q8[0][0] * r + CCM_Q8[0][1] * g + CCM_Q8[0][2] * b) >> 8).clamp(0, 1023) as usize;
         let gf = ((CCM_Q8[1][0] * r + CCM_Q8[1][1] * g + CCM_Q8[1][2] * b) >> 8).clamp(0, 1023) as usize;
         let bf = ((CCM_Q8[2][0] * r + CCM_Q8[2][1] * g + CCM_Q8[2][2] * b) >> 8).clamp(0, 1023) as usize;
@@ -947,7 +955,10 @@ fn despike_bayer(bayer: &mut [f32], w: usize, h: usize) {
     if w < 5 || h < 5 {
         return;
     }
-    // 1. Isolated hot/cold pixels on all 4 Bayer phases (same-phase 4-neighbours at ±2)
+    // 1. Isolated hot/cold pixels and 2-pixel hot pairs on all 4 Bayer phases
+    // (same-phase 4-neighbours at ±2). Checking the 2nd-largest neighbour catches
+    // vertical RTS hot-pixel pairs on leaky R/B columns in dark scenes without
+    // touching real edges or thin 1-px lines (where >= 2 neighbours are bright).
     for y in 2..h - 2 {
         let ro = y * w;
         let r_up = (y - 2) * w;
@@ -958,12 +969,21 @@ fn despike_bayer(bayer: &mut [f32], w: usize, h: usize) {
             let n1 = bayer[r_dn + x];
             let n2 = bayer[ro + x - 2];
             let n3 = bayer[ro + x + 2];
-            let mx = n0.max(n1).max(n2.max(n3));
-            let mn = n0.min(n1).min(n2.min(n3));
-            let hot = c > mx + 8.0 && c > mx * 1.4 + 6.0;
+            // Sort 4 neighbours (5-compare network): a <= b <= d <= e
+            let (a0, b0) = if n0 < n1 { (n0, n1) } else { (n1, n0) };
+            let (c0, d0) = if n2 < n3 { (n2, n3) } else { (n3, n2) };
+            let mn = a0.min(c0);
+            let mx = b0.max(d0);
+            let mid_lo = a0.max(c0);
+            let mid_hi = b0.min(d0);
+            let mx2 = mid_lo.max(mid_hi);
+            let hot1 = c > mx + 3.5 && c > mx * 1.45 + 3.0;
             let cold = c < mn - 10.0 && c < mn * 0.6 - 5.0;
-            if hot || cold {
+            if hot1 || cold {
                 bayer[ro + x] = 0.25 * (n0 + n1 + n2 + n3);
+            } else if c > mx2 + 6.0 && c > mx2 * 2.5 + 5.0 && mx > mx2 * 2.5 + 5.0 {
+                // 2-pixel hot pair: replace using the 3 clean neighbours (exclude the hot partner `mx`)
+                bayer[ro + x] = (n0 + n1 + n2 + n3 - mx) * (1.0 / 3.0);
             }
         }
     }
@@ -1011,7 +1031,9 @@ fn despike_bayer(bayer: &mut [f32], w: usize, h: usize) {
 
 /// Apply factory NVM lens-shading correction in place on a GRBG Bayer plane
 /// (100% colour-shading correction + 85% luminance-shading correction).
-fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) {
+/// Returns the half-res (`(w/2) x (h/2)`) effective luminance gain map so
+/// highlight-clipping recovery knows the local post-LSC saturation ceiling.
+fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) -> Vec<f32> {
     // Estimate centre R/B ratio to blend Daylight (Grid 1) and Tungsten (Grid 2)
     let (cy0, cy1) = ((h / 3) & !1, (2 * h / 3) & !1);
     let (cx0, cx1) = ((w / 3) & !1, (2 * w / 3) & !1);
@@ -1025,11 +1047,12 @@ fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) {
         }
     }
     let rb = (rc / bc.max(1.0)) as f32;
-    let t_tung = ((rb - 1.35) / (2.10 - 1.35)).clamp(0.0, 0.65);
+    let t_tung = ((rb - 1.35) / (2.10 - 1.35)).clamp(0.0, 0.85);
     let grid = nvm.blended_grid(t_tung);
 
     let hh = h / 2;
     let hw = w / 2;
+    let mut lsc_luma = vec![1.0f32; hw * hh];
     let sy_den = (hh.saturating_sub(1)).max(1) as f32;
     let sx_den = (hw.saturating_sub(1)).max(1) as f32;
     // Precompute horizontal grid indices & weights
@@ -1052,6 +1075,7 @@ fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) {
         let fy = fy_g - iy as f32;
         let r0 = (2 * qy) * w;
         let r1 = (2 * qy + 1) * w;
+        let lro = qy * hw;
         for qx in 0..hw {
             let ix = ix_tab[qx];
             let fx = fx_tab[qx];
@@ -1066,7 +1090,9 @@ fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) {
             let gr_g = c1 / v1.max(1.0);
             let gb_g = c3 / v3.max(1.0);
             let luma_g = 0.5 * (gr_g + gb_g);
-            let s = pow085_fast(luma_g) / luma_g;
+            let luma_eff = pow085_fast(luma_g);
+            let s = luma_eff / luma_g;
+            lsc_luma[lro + qx] = luma_eff;
             let x = 2 * qx;
             bayer[r0 + x] *= gr_g * s; // Gr
             bayer[r0 + x + 1] *= (c0 / v0.max(1.0)) * s; // R
@@ -1074,6 +1100,7 @@ fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) {
             bayer[r1 + x + 1] *= gb_g * s; // Gb
         }
     }
+    lsc_luma
 }
 
 /// Compute percentile `pct` (0..100) on a small scratch slice (sorts in place)
@@ -1086,10 +1113,21 @@ fn percentile_inplace(vals: &mut [f32], pct: f32) -> f32 {
     vals[idx.min(vals.len() - 1)]
 }
 
+/// Measured 10-bit sensor saturation over black (Toshiba 0x0c-563a clips at
+/// ~1014 DN = ~950.7 over black; using 942 catches clipped speculars cleanly).
+const SAT_RAW: f32 = 942.0;
+
 /// Estimate neutral-weighted + locus-constrained AWB gains `[R, G=1, B]`,
 /// highlight-safe linear exposure scale, and optical veiling glare directly
 /// from the LSC-corrected Bayer plane (every 4th quad -> < 2 ms!).
-fn estimate_still_params(bayer: &[f32], w: usize, h: usize, nvm: Option<&NvmCal>, fallback: Option<&Ae>) -> ([f32; 3], f32, f32) {
+fn estimate_still_params(
+    bayer: &[f32],
+    w: usize,
+    h: usize,
+    nvm: Option<&NvmCal>,
+    lsc_luma: Option<&[f32]>,
+    fallback: Option<&Ae>,
+) -> ([f32; 3], f32, f32) {
     let sw = w / 2;
     let sh = h / 2;
     let cap = (sh / 4 + 1) * (sw / 4 + 1);
@@ -1097,18 +1135,23 @@ fn estimate_still_params(bayer: &[f32], w: usize, h: usize, nvm: Option<&NvmCal>
     let mut gs = Vec::with_capacity(cap);
     let mut bs = Vec::with_capacity(cap);
     let mut lums = Vec::with_capacity(cap);
+    let mut unclipped = Vec::with_capacity(cap);
     for qy in (0..sh).step_by(4) {
         let r0 = (2 * qy) * w;
         let r1 = (2 * qy + 1) * w;
+        let lro = qy * sw;
         for qx in (0..sw).step_by(4) {
             let x = 2 * qx;
             let rv = bayer[r0 + x + 1];
             let gv = 0.5 * (bayer[r0 + x] + bayer[r1 + x + 1]);
             let bv = bayer[r1 + x];
+            let lg = lsc_luma.map(|t| t[lro + qx]).unwrap_or(1.0);
+            let sat_lim = 0.90 * SAT_RAW * lg;
             rs.push(rv);
             gs.push(gv);
             bs.push(bv);
             lums.push(0.299 * rv + 0.587 * gv + 0.114 * bv);
+            unclipped.push(rv < sat_lim && gv < sat_lim && bv < sat_lim);
         }
     }
     if lums.len() < 16 {
@@ -1122,10 +1165,10 @@ fn estimate_still_params(bayer: &[f32], w: usize, h: usize, nvm: Option<&NvmCal>
     let p97 = percentile_inplace(&mut lum_s, 97.0);
     let lo = p15.max(6.0);
 
-    // 1. Initial grey-world on mid-to-bright valid pixels
+    // 1. Initial grey-world on mid-to-bright unclipped pixels
     let (mut sr, mut sg, mut sb, mut n) = (0.0f64, 0.0f64, 0.0f64, 0u32);
     for i in 0..lums.len() {
-        if lums[i] > lo && lums[i] < p97 && gs[i] > 3.0 {
+        if unclipped[i] && lums[i] > lo && lums[i] < p97 && gs[i] > 3.0 {
             sr += rs[i] as f64;
             sg += gs[i] as f64;
             sb += bs[i] as f64;
@@ -1140,11 +1183,11 @@ fn estimate_still_params(bayer: &[f32], w: usize, h: usize, nvm: Option<&NvmCal>
         (1.15, 1.48)
     };
 
-    // 2. Refine using bright-weighted neutral pixels (rejecting strongly coloured objects)
+    // 2. Refine using bright-weighted neutral unclipped pixels (rejecting strongly coloured objects)
     let (mut wr, mut wgr, mut wb_sum, mut wgb, mut n_neu) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0u32);
     let p97_inv = 1.0 / p97.max(1.0);
     for i in 0..lums.len() {
-        if lums[i] > lo && lums[i] < p97 && gs[i] > 3.0 {
+        if unclipped[i] && lums[i] > lo && lums[i] < p97 && gs[i] > 3.0 {
             let rn = rs[i] * gw_r;
             let bn = bs[i] * gw_b;
             let chroma = ((rn - gs[i]).abs() + (bn - gs[i]).abs()) / (gs[i] + 4.0);
@@ -1169,13 +1212,25 @@ fn estimate_still_params(bayer: &[f32], w: usize, h: usize, nvm: Option<&NvmCal>
     };
     let wb = [wb2[0], 1.0, wb2[1]];
 
-    // 3. Auto exposure scaling (highlight-safe, works for both bright white walls & dark scenes)
+    // 3. Auto exposure scaling (highlight-safe for normal scenes, plus midtone
+    // protection when a small bright spotlight saturates the top 4% of pixels)
     let mut g_s = gs.clone();
+    let g_p50 = percentile_inplace(&mut g_s, 50.0);
+    let g_p90 = percentile_inplace(&mut g_s, 90.0);
     let g_p96 = percentile_inplace(&mut g_s, 96.0);
     let g_p995 = percentile_inplace(&mut g_s, 99.5);
     let g_mean = (gs.iter().map(|&v| v as f64).sum::<f64>() / gs.len() as f64) as f32;
-    let mut scale = (0.58 / g_p96.max(1.0)).min(0.94 / g_p995.max(1.0)).min(0.35 / g_mean.max(1.0));
-    scale = scale.max((0.55 / g_p96.max(1.0)).min(0.92 / g_p995.max(1.0)));
+    let base_scale = (0.58 / g_p96.max(1.0))
+        .min(0.94 / g_p995.max(1.0))
+        .min(0.35 / g_mean.max(1.0))
+        .max((0.55 / g_p96.max(1.0)).min(0.92 / g_p995.max(1.0)));
+    // High-contrast / spotlight floor: keep well-lit midtones readable while
+    // letting highlight white-recovery + filmic shoulder compress the speculars.
+    let hdr_w = ((g_p50 - 12.0) / 18.0).clamp(0.0, 1.0);
+    let hdr_scale = (0.14 / g_p50.max(1.0))
+        .min(0.88 / g_p90.max(1.0))
+        .min(0.32 / g_mean.max(1.0));
+    let mut scale = base_scale.max(base_scale + hdr_w * (hdr_scale - base_scale));
     // Cap digital amplification so pitch-black scenes stay dark instead of amplifying pure noise
     let max_scale = MAX_SOFT_GAIN / (WHITE - BLACK);
     scale = scale.clamp(0.5 / (WHITE - BLACK), max_scale);
@@ -1305,13 +1360,11 @@ pub fn develop_still(
     despike_bayer(&mut bayer, w, h);
 
     // 2. Factory OTP NVM Lens Shading Correction
-    if let Some(cal) = nvm {
-        apply_nvm_lsc(&mut bayer, w, h, cal);
-    }
+    let lsc_luma = nvm.map(|cal| apply_nvm_lsc(&mut bayer, w, h, cal));
 
     // 3. White balance, exposure scaling, and veiling glare
     let (wb, scale, glare) = if use_auto_params {
-        estimate_still_params(&bayer, w, h, nvm, fallback_ae)
+        estimate_still_params(&bayer, w, h, nvm, lsc_luma.as_deref(), fallback_ae)
     } else {
         let ae = fallback_ae.cloned().unwrap_or_default();
         ([ae.wb[0], 1.0, ae.wb[1]], ae.gain / (WHITE - BLACK), 0.008)
@@ -1320,6 +1373,7 @@ pub fn develop_still(
     let k_r = wb[0] * scale;
     let k_g = wb[1] * scale;
     let k_b = wb[2] * scale;
+    let min_wb = wb[0].min(wb[1]).min(wb[2]);
 
     // 4. Fused Malvar-He-Cutler 5x5 demosaicing -> WB + glare + CCM + filmic sRGB
     // -> full-res Y plane + 2x2 half-res (Y_sub, Cb_sub, Cr_sub) planes (4-way parallel by row pairs!)
@@ -1334,6 +1388,7 @@ pub fn develop_still(
     let _ = filmic_srgb(0.5);
 
     let bayer_ref: &[f32] = &bayer;
+    let lsc_luma_ref: Option<&[f32]> = lsc_luma.as_deref();
     let wm1 = (w - 1) as isize;
     let hm1 = (h - 1) as isize;
     let n_threads = if h >= 64 { 4 } else { 1 };
@@ -1371,6 +1426,7 @@ pub fn develop_still(
                     let local_ro = (y - y0) * w;
                     let sy = (y / 2).min(sy1 - 1) - sy0;
                     let sub_ro = sy * hw;
+                    let g_sub_ro = (y / 2).min(hh - 1) * hw;
                     let odd_y = (y & 1) != 0;
                     let interior_y = y >= 2 && y + 2 < h;
                     let rm2 = if interior_y { (y - 2) * w } else { 0 };
@@ -1442,9 +1498,32 @@ pub fn develop_still(
                             }
                         };
 
-                        let r_l = ((rv.max(0.0) * k_r) - glare).max(0.0) * inv_glare;
-                        let g_l = ((gv.max(0.0) * k_g) - glare).max(0.0) * inv_glare;
-                        let b_l = ((bv.max(0.0) * k_b) - glare).max(0.0) * inv_glare;
+                        let mut r_l = ((rv.max(0.0) * k_r) - glare).max(0.0) * inv_glare;
+                        let mut g_l = ((gv.max(0.0) * k_g) - glare).max(0.0) * inv_glare;
+                        let mut b_l = ((bv.max(0.0) * k_b) - glare).max(0.0) * inv_glare;
+
+                        // Pre-CCM highlight clipping recovery: when any raw channel nears
+                        // the sensor's saturation ceiling, clamp WB-scaled RGB to the unclipped
+                        // white ceiling and smoothly desaturate blown speculars to neutral white.
+                        let sx_sub = (x / 2).min(hw - 1);
+                        let sat_lsc = SAT_RAW * lsc_luma_ref.map(|t| t[g_sub_ro + sx_sub]).unwrap_or(1.0);
+                        let raw_max = rv.max(gv).max(bv);
+                        if raw_max > 0.90 * sat_lsc {
+                            let clip_lin = ((sat_lsc * min_wb * scale) - glare).max(0.05) * inv_glare;
+                            r_l = r_l.min(clip_lin);
+                            g_l = g_l.min(clip_lin);
+                            b_l = b_l.min(clip_lin);
+                            let sat_t = ((raw_max - 0.92 * sat_lsc) / (0.08 * sat_lsc)).clamp(0.0, 1.0);
+                            if sat_t > 0.0 {
+                                let hi = r_l.max(g_l).max(b_l);
+                                let mn = r_l.min(g_l).min(b_l);
+                                let ratio = (mn / hi.max(1e-4)).clamp(0.0, 1.0);
+                                let desat = sat_t * sat_t * (0.40 + 0.60 * ratio);
+                                r_l += (hi - r_l) * desat;
+                                g_l += (hi - g_l) * desat;
+                                b_l += (hi - b_l) * desat;
+                            }
+                        }
 
                         let rs = filmic_srgb(CCM[0][0] * r_l + CCM[0][1] * g_l + CCM[0][2] * b_l);
                         let gs = filmic_srgb(CCM[1][0] * r_l + CCM[1][1] * g_l + CCM[1][2] * b_l);
@@ -1455,7 +1534,7 @@ pub fn develop_still(
                         let cr = 0.5 * rs - 0.418688 * gs - 0.081312 * bs;
 
                         y_chunk[local_ro + x] = yv;
-                        let sidx = sub_ro + (x / 2).min(hw - 1);
+                        let sidx = sub_ro + sx_sub;
                         ys_chunk[sidx] += 0.25 * yv;
                         cb_chunk[sidx] += 0.25 * cb;
                         cr_chunk[sidx] += 0.25 * cr;
@@ -1465,6 +1544,7 @@ pub fn develop_still(
         }
     });
     drop(bayer);
+    drop(lsc_luma);
 
     // 5. Fast half-res edge-preserving guided filter on Cb, Cr (r_half=5 -> 21x21 effective)
     // and Luma Y (r_half=1 -> 6x6 effective; full-res guide preserves 100% of sharp edges!)
@@ -2657,11 +2737,59 @@ mod tests {
         assert_eq!(cal.af_range, Some((179, 672)));
         assert!(cal.wb_d[0] > 1.3 && cal.wb_d[1] < 1.2);
         assert!(cal.wb_a[0] < 1.0 && cal.wb_a[1] > 1.9);
-        // Green-biased estimate gets pulled back toward factory locus (both R and B rise)
-        let fixed = cal.constrain_wb([1.00, 1.48]);
-        assert!(fixed[0] > 1.07 && fixed[1] > 1.52, "expected pull toward locus, got {:?}", fixed);
+        // Warm LED and cool LED estimates inside the ±0.12 Duv deadzone stay accurate
+        let warm = cal.constrain_wb([0.91, 1.85]);
+        assert!((warm[0] - 0.91).abs() < 0.01 && (warm[1] - 1.85).abs() < 0.01, "warm LED distorted: {:?}", warm);
+        let cool = cal.constrain_wb([1.41, 1.35]);
+        assert!((cool[0] - 1.41).abs() < 0.01 && (cool[1] - 1.35).abs() < 0.01, "cool LED distorted: {:?}", cool);
+        // Strong green-biased estimate outside the deadzone gets pulled back toward factory locus
+        let fixed = cal.constrain_wb([0.78, 1.15]);
+        assert!(fixed[0] > 0.86 && fixed[1] > 1.24, "expected pull toward locus, got {:?}", fixed);
         // Reject zeroed NVM
         assert!(NvmCal::parse(&vec![0u8; 1088]).is_none());
+    }
+
+    #[test]
+    fn clipped_highlights_stay_white_not_magenta() {
+        let (w, h) = (32, 32);
+        // All channels saturated at Toshiba sensor ceiling (~950 over black)
+        let bayer = vec![950.0f32; w * h];
+        // Both daylight-ish (R>1, B>1) and tungsten-ish (R<1, B>>1) WBs must yield neutral white
+        for wb in [[1.35, 1.35], [0.90, 1.85]] {
+            let ae = Ae { exposure: 200, gain: 0.7, wb };
+            let rgba = develop_still(bayer.clone(), w, h, None, 1, Some(&ae), false);
+            let idx = ((h / 2) * w + (w / 2)) * 4;
+            let (r, g, b) = (rgba[idx] as i32, rgba[idx + 1] as i32, rgba[idx + 2] as i32);
+            assert!(r > 200 && g > 200 && b > 200, "wb={wb:?} too dark: [{r},{g},{b}]");
+            assert!((r - g).abs() <= 4 && (b - g).abs() <= 4, "wb={wb:?} highlight colour cast: [{r},{g},{b}]");
+        }
+    }
+
+    #[test]
+    fn despike_removes_dark_hot_pair() {
+        let (w, h) = (16, 16);
+        let mut bayer = vec![1.0f32; w * h];
+        // Vertical 2-pixel same-phase hot pair on dark background
+        bayer[6 * w + 5] = 19.0;
+        bayer[8 * w + 5] = 84.0;
+        despike_bayer(&mut bayer, w, h);
+        assert!(bayer[6 * w + 5] < 3.0, "upper hot pair survived: {}", bayer[6 * w + 5]);
+        assert!(bayer[8 * w + 5] < 3.0, "lower hot pair survived: {}", bayer[8 * w + 5]);
+    }
+
+    #[test]
+    fn spotlight_hdr_preserves_midtone_scale() {
+        let (w, h) = (128, 128);
+        let mut bayer = vec![45.0f32; w * h];
+        // Top 6.25% of sampled quads (rows 0..8) saturated by a bright spotlight
+        for y in 0..8 {
+            for x in 0..w {
+                bayer[y * w + x] = 950.0;
+            }
+        }
+        let (_wb, scale, _glare) = estimate_still_params(&bayer, w, h, None, None, None);
+        // Without HDR midtone protection, 0.58/950 = 0.00061; with protection it stays >= 0.002
+        assert!(scale > 0.0020, "spotlight crushed midtone scale: {scale}");
     }
 
     #[test]
