@@ -123,11 +123,12 @@ export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-noop}"
 
 # 360 logical points across, as designed: 720x1280 at 2x (Lumia 735),
 # 480x854 at 1.33x (Lumia 630/635/636), 1080 wide at 3x (LG G8X). Taken from
-# the preferred mode of the connected connector, DSI or simpledrm; 2x when
-# there is none
+# the preferred mode of the connected connector: the phone's own DSI panel
+# first (card0-DP-1, an external screen, sorts before card0-DSI-1), then any
+# other (simpledrm); 2x when there is none
 if [ -z "$SLINT_SCALE_FACTOR" ]; then
 	w=
-	for c in /sys/class/drm/card*-*; do
+	for c in /sys/class/drm/card*-DSI-* /sys/class/drm/card*-*; do
 		[ "$(cat "$c/status" 2>/dev/null)" = connected ] || continue
 		w=$(head -n 1 "$c/modes" 2>/dev/null | cut -dx -f1)
 		[ -n "$w" ] && break
