@@ -82,6 +82,7 @@ package() {
 	install -Dm755 system/cheip-shell.initd "$pkgdir"/etc/init.d/cheip-shell
 	install -Dm755 system/cheip-bootcheck "$pkgdir"/etc/init.d/cheip-bootcheck
 	install -Dm755 system/cheip-firmware "$pkgdir"/usr/libexec/cheip/cheip-firmware
+	install -Dm755 kernel/ssd/ssdtool.py "$pkgdir"/usr/libexec/cheip/cheip-ssdtool
 	# WCN3620 WLAN NV (linux-firmware qcom/apq8016/WCNSS_qcom_wlan_nv_sbc.bin)
 	install -Dm644 firmware/WCNSS_qcom_wlan_nv_wcn3620.bin "$pkgdir"/usr/share/cheip/wlan/WCNSS_qcom_wlan_nv.bin
 	install -Dm755 system/cheip-firmware.initd "$pkgdir"/etc/init.d/cheip-firmware
@@ -120,9 +121,9 @@ package() {
 	# long name "Lumia 735"): speaker, headphones, earpiece, mics
 	install -Dm644 "system/ucm/Lumia 735.conf" "$pkgdir/usr/share/alsa/ucm2/conf.d/apq8096/Lumia 735.conf"
 	install -Dm644 system/ucm/Lumia735/HiFi.conf "$pkgdir"/usr/share/alsa/ucm2/Lumia735/HiFi.conf
-	# Voice calls: q6voice for the Lumia kernel (kernel/q6voice, built out of
-	# tree against 6.16.12), loaded by alias from the DT. cheip-voice holds
-	# the CS-Voice PCM open while a call runs
+	# Out-of-tree modules for the Lumia kernel (6.16.12): q6voice for CS voice
+	# calls and cheip_ssd for TrustZone SSD modem firmware decryption.
+	# cheip-voice holds the CS-Voice PCM open while a call runs
 	if [ "$CARCH" = armv7 ]; then
 		for f in kernel/prebuilt/6.16.12/*.ko; do
 			install -Dm644 "$f" "$pkgdir"/lib/modules/6.16.12/extra/cheip/"$(basename "$f")"

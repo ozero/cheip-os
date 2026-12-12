@@ -17,13 +17,25 @@ In MainOS, `Windows/System32`:
 
 | File | What it is |
 |---|---|
-| `qcdsp1v2<chip>.mbn` | The MBA (modem boot authenticator): one ELF segment, already plain |
-| `qcdsp2<chip>.mbn` | The modem (MPSS), about 50 MB, encrypted |
+| `qcdsp1v2<chip>.mbn` | The MBA (modem boot authenticator): one ELF segment, plain or SSD-encrypted (encrypted on e.g. Lumia 636 RM-1027) |
+| `qcdsp2<chip>.mbn` | The modem (MPSS), about 41–50 MB, SSD-encrypted |
 | `DRIVERS/qcpil<chip>.sys` | Windows' loader. It shows how the decryption is asked |
 
-`system/cheip-firmware` copies them (read only) when
-`/var/lib/cheip/modem-on` exists. The kernel wants the MBA as the bare code
-(`mba.b00`, extracted from the ELF) and the modem as `modem.mbn`.
+`system/cheip-firmware` extracts and decrypts them automatically (read only
+from MainOS) when `/var/lib/cheip/modem-on` exists, using `cheip_ssd.ko` and
+`/usr/libexec/cheip/cheip-ssdtool`. Because TrustZone only allows **one**
+SSD metadata parse per boot, models where both MBA and MPSS are encrypted
+complete automatically across two boots:
+
+- **Boot 1 (stage 1/2):** decrypts `qcdsp1v28926.mbn` → `mba.b00`, writes
+  `/run/cheip-ssd-used` so TrustZone is never parsed a second time in the
+  same boot, and defers MPSS to the next boot. (If the MBA is already plain,
+  no TrustZone call is consumed and MPSS decrypts in the same boot.)
+- **Boot 2 (stage 2/2):** sees `mba.b00` is ready, decrypts `qcdsp28926.mbn`
+  → `modem.mbn` with per-segment SHA-256 verification, records
+  `/var/lib/cheip/modem-fw.ok`, backs up EFS, and starts `rmtfs` to boot the
+  modem.
+- **Later boots:** skip decryption and start `rmtfs` directly.
 
 **Back up the modem's own partitions first** (MODEM_FS1, MODEM_FS2,
 MODEM_FSG, MODEM_FSC). They hold the IMEI and the radio calibration, and
@@ -106,6 +118,6 @@ but stay empty.
   configuration (`/nv/item_files/modem/uim/uimdrv/uim_hw_config`, written
   from DPP at the factory) lists the pins. Next step: decode that file to
   learn what GPIO 60 and 87 do, before touching them.
-- **Decrypting by itself at the first start.** Today it is done by hand.
-  The plan: `cheip-firmware` runs `ssdtool.py modem` once, at a start where
-  nothing else used the SSD service, and keeps the result.
+- **Enabling the modem by default.** Automatic decryption is wired into
+  `cheip-firmware` once `/var/lib/cheip/modem-on` is present; removing the
+  opt-in flag waits for SIM verification on real hardware.
