@@ -1,0 +1,1431 @@
+Lumia 636 (RM-1027), cheip-shell 0.6.35-r0 installed, 2026-12-12. MAC addresses and UUIDs removed.
+
+== shell log, three starts: official 0.6.35; panel size fixed, mount matrix not read; both fixed
+Using FemtoVG OpenGL renderer straight to the MDP pipe
+Rendering at 720x1280
+cheip-shell: backend linuxkms-femtovg-mdp, renderer GPU
+rotate: accelerometer at /sys/bus/iio/devices/iio:device1, mount [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+MDP display: GPU frames to RGB_0 (screen was at 0x400000, stride 1920)
+Using FemtoVG OpenGL renderer straight to the MDP pipe
+Rendering at 480x854
+cheip-shell: backend linuxkms-femtovg-mdp, renderer GPU
+rotate: accelerometer at /sys/bus/iio/devices/iio:device1, mount [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+rotate: x 262 y 67 z -423 -> Some(270)
+rotate: screen at 270°
+rotate: x 413 y 167 z -144 -> Some(270)
+rotate: x -103 y -219 z -325 -> Some(0)
+rotate: x -379 y 22 z -536 -> Some(90)
+rotate: screen at 90°
+MDP display: GPU frames to RGB_0 (screen was at 0x400000, stride 1920)
+Using FemtoVG OpenGL renderer straight to the MDP pipe
+Rendering at 480x854
+cheip-shell: backend linuxkms-femtovg-mdp, renderer GPU
+rotate: accelerometer at /sys/bus/iio/devices/iio:device1, mount [[-1.0, 0.0, 0.0], [-0.0, -1.0, -0.0], [0.0, 0.0, 1.0]]
+rotate: x -358 y -113 z -415 -> Some(90)
+rotate: screen at 90°
+rotate: x 27 y 238 z -425 -> Some(0)
+rotate: screen at 0°
+rotate: x 359 y 33 z -601 -> Some(270)
+
+==  6.16.12 Sat Dec 12 11:50:16 JST 2026
+== parts
+modem: works (wwan0qmi0 ready)
+wifi: works (connected)
+sound: works (speaker and mic on)
+
+== /var/log/cheip-charge.txt
+01:34:58 start
+01:35:03 cable in: Charging vbat=4040mV kicks=0
+11:48:57 start
+11:48:57 cable in: Charging vbat=4046mV kicks=0
+12:05:36 cable in: Discharging vbat=4002mV kicks=1
+12:34:32 cable in: Charging vbat=4025mV kicks=173
+14:52:16 start
+14:52:17 cable in: Charging vbat=4094mV kicks=0
+15:14:13 start
+15:14:14 cable in: Charging vbat=4106mV kicks=0
+15:47:49 start
+15:47:49 cable in: Charging vbat=4128mV kicks=0
+15:52:14 cable out: vbat=4084mV
+15:52:52 start
+15:52:53 cable in: Charging vbat=4144mV kicks=0
+16:02:50 start
+16:02:51 cable in: Charging vbat=4141mV kicks=0
+16:33:28 start
+16:33:30 cable in: Charging vbat=4170mV kicks=0
+16:58:16 cable in: Discharging vbat=4153mV kicks=1
+17:12:36 cable out: vbat=4104mV
+17:14:50 cable in: Discharging vbat=4151mV kicks=1
+17:18:47 cable in: Charging vbat=4188mV kicks=24
+19:38:00 start
+19:38:01 cable in: Charging vbat=4203mV kicks=0
+21:30:22 cable out: vbat=4163mV
+21:30:43 cable in: Charging vbat=4227mV kicks=0
+21:33:44 cable out: vbat=4161mV
+22:45:52 cable in: Charging vbat=3961mV kicks=0
+23:14:34 cable out: vbat=3946mV
+23:14:54 cable in: Charging vbat=3997mV kicks=0
+23:35:19 cable out: vbat=3980mV
+23:35:39 cable in: Charging vbat=4047mV kicks=0
+23:36:58 cable out: vbat=3977mV
+23:37:08 cable in: Charging vbat=4028mV kicks=0
+23:45:35 cable out: vbat=3995mV
+23:45:45 cable in: Charging vbat=4069mV kicks=0
+23:46:03 cable out: vbat=3977mV
+23:46:33 cable in: Charging vbat=4030mV kicks=0
+23:54:53 cable out: vbat=3947mV
+23:55:07 cable in: Discharging vbat=3986mV kicks=1
+23:55:23 cable out: vbat=3977mV
+23:55:38 cable in: Discharging vbat=4045mV kicks=1
+00:07:48 cable in: Charging vbat=4094mV kicks=73
+00:09:43 cable out: vbat=3992mV
+00:09:53 cable in: Charging vbat=4082mV kicks=0
+00:10:05 cable out: vbat=3996mV
+00:10:15 cable in: Charging vbat=4071mV kicks=0
+00:10:39 cable out: vbat=3957mV
+00:10:49 cable in: Charging vbat=4048mV kicks=0
+00:11:31 cable out: vbat=3993mV
+00:11:41 cable in: Charging vbat=4090mV kicks=0
+01:28:06 cable out: vbat=4153mV
+01:23:51 start
+01:23:53 cable out: vbat=4098mV
+01:25:04 cable in: Charging vbat=4189mV kicks=0
+01:23:50 start
+01:23:50 cable in: Charging vbat=4185mV kicks=0
+01:35:34 start
+01:35:38 cable in: Discharging vbat=4205mV kicks=1
+01:37:14 cable out: vbat=4126mV
+01:37:24 cable in: Charging vbat=4214mV kicks=0
+01:39:37 cable out: vbat=4151mV
+01:35:34 start
+01:35:36 cable out: vbat=4117mV
+01:38:26 cable in: Charging vbat=4190mV kicks=0
+01:40:16 cable out: vbat=4132mV
+01:43:53 cable in: Charging vbat=4168mV kicks=0
+01:44:42 cable out: vbat=4134mV
+01:46:32 cable in: Charging vbat=4187mV kicks=0
+01:52:56 start
+01:52:56 cable in: Charging vbat=4188mV kicks=0
+01:57:15 cable out: vbat=4143mV
+01:59:17 cable in: Charging vbat=4206mV kicks=0
+02:01:29 cable out: vbat=4141mV
+02:02:42 cable in: Charging vbat=4197mV kicks=0
+02:12:20 cable out: vbat=4130mV
+02:20:35 cable in: Charging vbat=4170mV kicks=0
+02:27:19 cable out: vbat=4134mV
+02:29:22 cable in: Charging vbat=4169mV kicks=0
+02:38:13 start
+02:38:13 cable in: Charging vbat=4210mV kicks=0
+02:40:14 cable out: vbat=4156mV
+02:40:34 cable in: Charging vbat=4207mV kicks=0
+02:44:04 start
+02:44:04 cable in: Charging vbat=4210mV kicks=0
+02:54:19 cable out: vbat=4166mV
+10:04:54 cable in: Discharging vbat=3552mV kicks=1
+12:57:28 cable out: vbat=3774mV
+19:23:25 start
+19:23:25 cable in: Charging vbat=3580mV kicks=0
+20:42:48 cable out: vbat=3850mV
+20:44:29 cable in: Charging vbat=3906mV kicks=0
+22:53:09 cable in: Discharging vbat=3911mV kicks=1
+23:15:59 cable in: Charging vbat=3915mV kicks=137
+00:03:05 cable in: Discharging vbat=3940mV kicks=138
+00:06:01 cable in: Charging vbat=3978mV kicks=155
+00:33:24 start
+00:33:25 cable in: Charging vbat=4003mV kicks=0
+00:49:58 start
+00:49:58 cable in: Charging vbat=4037mV kicks=0
+00:55:40 start
+00:55:40 cable in: Charging vbat=4060mV kicks=0
+00:59:19 start
+00:59:19 cable in: Charging vbat=4050mV kicks=0
+01:03:18 start
+01:03:20 cable in: Charging vbat=4067mV kicks=0
+01:18:39 start
+01:18:40 cable in: Charging vbat=4096mV kicks=0
+01:50:45 start
+01:50:48 cable in: Charging vbat=4148mV kicks=0
+02:14:51 start
+02:14:52 cable in: Charging vbat=4181mV kicks=0
+02:21:34 start
+02:21:35 cable in: Charging vbat=4178mV kicks=0
+02:31:35 start
+02:31:35 cable in: Charging vbat=4210mV kicks=0
+03:02:28 start
+03:02:33 cable in: Discharging vbat=4213mV kicks=1
+03:19:00 start
+03:19:04 cable in: Discharging vbat=4208mV kicks=1
+05:37:28 cable in: Charging vbat=4225mV kicks=826
+05:46:22 start
+05:46:27 cable in: Discharging vbat=4208mV kicks=1
+09:30:53 cable in: Charging vbat=4226mV kicks=1339
+09:55:48 start
+09:55:52 cable in: Discharging vbat=4215mV kicks=1
+10:00:12 start
+10:00:16 cable in: Discharging vbat=4210mV kicks=1
+10:09:10 start
+10:09:18 cable in: Discharging vbat=4209mV kicks=1
+10:14:08 start
+10:14:15 cable in: Discharging vbat=4208mV kicks=1
+10:31:13 start
+10:31:18 cable in: Discharging vbat=4189mV kicks=1
+11:10:41 cable in: Charging vbat=4223mV kicks=236
+11:28:15 cable in: Discharging vbat=4220mV kicks=237
+11:43:34 cable out: vbat=4130mV
+11:43:48 cable in: Discharging vbat=4205mV kicks=1
+
+== /var/log/cheip-charger.txt
+smbb-bif: limit  max 1000000 status Discharging health Overheat type N/A online 
+smbb-dcin: limit 1000000 max  status  health  type  online 0
+smbb-usbin: limit 1000000 max  status  health  type  online 1
+stop voltage 4230000 uV, present 1
+[    0.362024] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: Initializing SMBB rev 1
+[    0.362184] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: qcom,fast-charge-high-threshold-voltage above sa
+
+== /var/log/cheip-cpu.txt
+2026-12-11 01:46:14 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 01:46:17 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 01:46:18 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 01:46:32 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 01:49:29 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 01:52:33 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 01:57:03 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 01:58:58 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:01:22 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:02:32 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:07:35 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:09:17 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:12:20 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:18:48 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:18:54 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:20:25 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:25:28 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:26:23 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:27:13 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:29:00 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:29:53 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:37:50 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:39:59 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:40:23 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:43:40 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:50:26 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:54:46 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:54:51 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:54:52 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 02:55:11 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 02:55:15 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 03:08:24 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 08:47:40 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 08:52:46 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 09:28:48 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 09:29:49 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 10:04:31 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 10:20:40 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 10:21:04 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 10:35:19 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 11:57:10 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 12:03:27 boost=1(1) max=600000(set 600000, top 1593600, perf 1401600) governor=schedutil cores=off
+2026-12-11 12:46:39 boost=1(1) max=1401600(set 1401600, top 1593600, perf 1401600) governor=schedutil cores=on
+2026-12-11 12:47:28 boost=1(1) max=1593600(set 1593600, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-11 12:55:16 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-11 19:23:01 boost=1(1) max=1593600(set 1593600, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-11 19:33:08 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-11 19:34:56 boost=1(1) max=1593600(set 1593600, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-11 19:40:10 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-11 20:42:47 boost=1(1) max=1593600(set 1593600, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-11 22:36:24 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-11 22:37:15 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-11 22:38:42 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-11 22:38:51 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-11 23:20:10 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-11 23:20:55 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-11 23:26:51 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-11 23:33:35 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 00:24:12 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 00:24:50 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 00:25:39 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 00:27:52 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 00:34:06 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 00:43:51 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 00:32:54 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 00:39:53 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 00:39:59 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 00:44:58 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 00:49:28 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 00:55:13 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 00:58:57 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 01:02:55 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 01:08:17 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 01:18:16 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 01:24:03 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 01:42:17 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 01:47:18 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 01:50:22 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:14:29 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:17:21 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 02:17:45 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:17:46 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 02:17:48 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:17:54 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 02:19:21 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:19:22 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 02:19:22 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:19:23 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 02:19:25 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:21:09 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:31:14 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 02:37:01 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 03:12:57 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 03:15:25 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 03:15:26 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 03:15:36 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 03:02:04 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 03:10:12 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 03:18:37 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 03:24:55 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 05:45:53 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 05:51:13 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 09:55:26 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 09:59:43 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 10:05:56 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 10:08:40 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 10:14:00 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 10:13:40 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 10:15:12 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 10:15:26 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 10:21:14 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 10:30:44 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 10:40:19 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 11:09:32 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 11:16:23 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 11:22:18 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+2026-12-12 11:48:46 boost=1(1) max=600000(set 600000, top 1593600, perf 1593600) governor=schedutil cores=off
+2026-12-12 11:50:05 boost=1(1) max=1190400(set 1190400, top 1593600, perf 1593600) governor=schedutil cores=on
+
+== /var/log/cheip-dsi.txt
+DSI registers (0xfd922800):
+000000
+
+== /var/log/cheip-firmware.txt
+remoteproc fb204000.remoteproc: running
+remoteproc adsp: offline
+remoteproc fc880000.remoteproc: offline
+after start: fb204000.remoteproc: running
+after start: adsp: offline
+after start: fc880000.remoteproc: running
+[   14.817963] qcom_wcnss_ctrl remoteproc0:smd-edge.WCNSS_CTRL.-1.-1: WCNSS Version 1.5 1.2
+[   16.013443] wcn36xx: mac address: XX:XX:XX:XX:XX:XX
+[   34.601310] remoteproc remoteproc2: powering up fc880000.remoteproc
+[   34.627587] remoteproc remoteproc2: Booting fw image qcom/msm8926/microsoft/superman/mba.b00, size 236400
+[   39.089629] qcom-q6v5-mss fc880000.remoteproc: MBA booted without debug policy, loading mpss
+[   39.242500] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   39.242537] wcn36xx: ERROR hal_start response failed err=-5
+[   39.242548] wcn36xx: ERROR Failed to start chip
+[   39.489003] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   39.489040] wcn36xx: ERROR hal_start response failed err=-5
+[   39.489051] wcn36xx: ERROR Failed to start chip
+[   40.943317] remoteproc remoteproc2: remote processor fc880000.remoteproc is now up
+[   41.450696] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   41.450741] wcn36xx: ERROR hal_start response failed err=-5
+[   41.450756] wcn36xx: ERROR Failed to start chip
+ lo  usb0  wlan0  wwan0  wwan1  wwan2  wwan3  wwan4  wwan5  wwan6  wwan7  usb1 
+wcnss.mbn 4942024 bytes, 10 segments: d800000+214c/2200000 d200000+3878/88000007 d204000+8000/8000006 d20c000+b000/8000006 d217000+e000/8000006 d225000+4fe1a0/8000007 d730000+170/8000006 d731000+c0000/8000006 d7f1000+e6a0/8000007
+== modem
+remoteproc fb204000.remoteproc: offline
+remoteproc adsp: offline
+remoteproc fc880000.remoteproc: running
+[    0.000000] OF: reserved mem: 0x0fd80000..0x0fefffff (1536 KiB) nomap non-reusable rmtfs@fd80000
+[    0.000000] rmtfs@fd80000 (0x0fd80000--0x0ff00000) overlaps with mba@fe00000 (0x0fe00000--0x0ff00000)
+[    0.066166] /soc/camss@fda00000: Fixed dependency cycle(s) with /soc/cci@fda0c000/i2c-bus@0/camera@10
+[    0.067107] /soc/cci@fda0c000/i2c-bus@0/camera@10: Fixed dependency cycle(s) with /soc/camss@fda00000
+[    0.067959] /soc/camss@fda00000: Fixed dependency cycle(s) with /soc/cci@fda0c000/i2c-bus@0/camera@10
+[    0.089597] /soc/cci@fda0c000/i2c-bus@0/camera@10: Fixed dependency cycle(s) with /soc/camss@fda00000
+[    0.350320] cdc_acm: USB Abstract Control Model driver for USB modems and ISDN adapters
+[   13.343005] /soc/camss@fda00000: Fixed dependency cycle(s) with /soc/cci@fda0c000/i2c-bus@0/camera@10
+[   13.356712] /soc/cci@fda0c000/i2c-bus@0/camera@10: Fixed dependency cycle(s) with /soc/camss@fda00000
+[   13.367319] remoteproc remoteproc2: fc880000.remoteproc is available
+[   34.601310] remoteproc remoteproc2: powering up fc880000.remoteproc
+[   39.089629] qcom-q6v5-mss fc880000.remoteproc: MBA booted without debug policy, loading mpss
+[   40.943317] remoteproc remoteproc2: remote processor fc880000.remoteproc is now up
+[   41.835469] wwan wwan0: port wwan0at0 attached
+[   41.838877] wwan wwan0: port wwan0at1 attached
+[   41.883789] wwan wwan0: port wwan0qmi0 attached
+/dev/wwan0at0
+/dev/wwan0at1
+/dev/wwan0qmi0
+ lo  usb0  wwan0  wwan1  wwan2  wwan3  wwan4  wwan5  wwan6  wwan7  usb1 
+    /org/freedesktop/ModemManager1/Modem/0 [Nokia] 636
+== part modem: works (wwan0qmi0 ready)
+Wi-Fi core restarted (start failure 5, try 1)
+== audio
+remoteproc fb204000.remoteproc: running
+remoteproc adsp: offline
+remoteproc fc880000.remoteproc: running
+remoteproc2:smd-edge.apr_voice_svc.-1.-1 
+
+
+[    0.000000] OF: reserved mem: 0x0dc00000..0x0f4fffff (25600 KiB) nomap non-reusable adsp@dc00000
+[    5.274451] udevd[144]: ctx=0xb6e9ed20 path=/lib/modules/6.16.12/kernel/drivers/slimbus/slimbus.ko.zst error=No such file or directory
+[    5.279084] udevd[132]: ctx=0xb6e9ed20 path=/lib/modules/6.16.12/kernel/sound/soc/qcom/snd-soc-qcom-common.ko.zst error=No such file or directory
+[   13.336833] remoteproc remoteproc1: adsp is available
+[   13.338226] remoteproc remoteproc1: Direct firmware load for qcom/msm8926/microsoft/superman/adsp.mbn failed with error -2
+[   13.338258] remoteproc remoteproc1: powering up adsp
+[   13.338400] remoteproc remoteproc1: Direct firmware load for qcom/msm8926/microsoft/superman/adsp.mbn failed with error -2
+[   32.480282] platform sound: deferred probe pending: msm-snd-apq8096: MultiMedia1: error getting cpu dai name
+--- no soundcards ---
+== part wifi: works (connected)
+audio DSP: firmware dc00000-f00220c reloc=1, reserved dc00000+1900000
+audio DSP: running
+SLIMbus: 217:e0:0:0 217:e0:1:0 
+audio: speaker and mic on (UCM HiFi)
+== part sound: works (speaker and mic on)
+
+== /var/log/cheip-gpu.txt
+loading msm (Adreno 305B, VRAM carveout, no display)
+device /dev/dri/by-path
+device /dev/dri/card0
+device /dev/dri/card1
+device /dev/dri/renderD128
+module: msm                   606208  1
+dt status: okay
+device: present, driver: adreno
+waiting for supplier: 
+supplier:platform:fd8c0000.clock-controller supplier:regulator:regulator.0 
+mmcc driver: mmcc-msm8974
+deferred:
+sound	msm-snd-apq8096: MultiMedia1: error getting cpu dai name
+[    0.000000] Kernel command line: quiet loglevel=3 splash plymouth.ignore-serial-consoles vt.global_cursor_d
+[    1.295664] ocmem fdd00000.sram: 2 ports, 1 regions, 2 macros, not interleaved
+[    5.057325] simple-framebuffer 400000.framebuffer: [drm] preferring "memory-region" over "reg" property
+[    5.071008] [drm] Initialized simpledrm 1.0.0 for 400000.framebuffer on minor 0
+[    5.087710] simple-framebuffer 400000.framebuffer: [drm] fb0: simpledrmdrmfb frame buffer device
+[   42.404897] adreno fdb00000.gpu: no display controller enabled: headless GPU
+[   42.408190] [drm] using 128m VRAM carveout
+[   42.416523] msm msm: [drm:msm_drm_bind [msm]] VRAM: 27900000->2f900000
+[   42.418605] adreno fdb00000.gpu: supply vdd not found, using dummy regulator
+[   42.418966] adreno fdb00000.gpu: supply vddcx not found, using dummy regulator
+[   42.419255] adreno fdb00000.gpu: [drm:msm_devfreq_init [msm]] *ERROR* Couldn't initialize GPU devfreq
+[   42.421199] msm msm: [drm:msm_gpu_init [msm]] 3.0.5.18: no IOMMU, fallback to VRAM carveout!
+[   42.422511] msm msm: [drm:a3xx_gpu_init [msm]] *ERROR* No memory protection without IOMMU
+[   42.423085] msm msm: bound fdb00000.gpu (ops a3xx_ops [msm])
+[   42.424624] [drm] Initialized msm 1.12.0 for msm on minor 1
+[   44.349616] msm msm: [drm:adreno_request_fw [msm]] loaded qcom/a330_pm4.fw from new location
+[   44.351363] msm msm: [drm:adreno_request_fw [msm]] loaded qcom/a330_pfp.fw from new location
+EGL test (surfaceless):
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+EGL API version: 1.5
+EGL vendor string: Mesa Project
+EGL version string: 1.5
+OpenGL core profile vendor: freedreno
+OpenGL core profile renderer: FD305
+OpenGL core profile version: 3.1 Mesa 26.3.1
+OpenGL core profile shading language version: 1.40
+OpenGL compatibility profile vendor: freedreno
+OpenGL compatibility profile renderer: FD305
+interface: GPU
+
+== /var/log/cheip-grow.txt
+CHANGED: partition=2 start=999424 old: size=2072576 end=3071999 new: size=29677568 end=30676991
+resize2fs 1.47.4 (6-Mar-2025)
+Filesystem at /dev/mmcblk1p2 is mounted on /; on-line resizing required
+old_desc_blocks = 1, new_desc_blocks = 2
+The filesystem on /dev/mmcblk1p2 is now 3709696 (4k) blocks long.
+
+
+== /var/log/cheip-i2c.txt
+/dev/i2c-0 ['0x1e']
+/dev/i2c-1 ['0x4b']
+/dev/i2c-2 skipped, Qualcomm-CCI
+
+== /var/log/cheip-mtp.txt
+[uMTPrd - 10:30:52 - Info] uMTP Responder
+[uMTPrd - 10:30:52 - Info] Version: v1.8.1 compiled Oct  6 2026@23:19:12
+[uMTPrd - 10:30:52 - Info] (c) 2018 - 2025 Viveris Technologies
+[uMTPrd - 10:30:52 - Info] Add storage microSD - Root Path: /home/cheip - UID: 10000 - GID: 10000 - Flags: 0x00000000
+[uMTPrd - 10:30:52 - Info] Add storage Documents - Root Path: /home/cheip/Documents - UID: 10000 - GID: 10000 - Flags: 0x00000000
+[uMTPrd - 10:30:52 - Info] Add storage Downloads - Root Path: /home/cheip/Downloads - UID: 10000 - GID: 10000 - Flags: 0x00000000
+[uMTPrd - 10:30:52 - Info] Add storage Pictures - Root Path: /home/cheip/Pictures - UID: 10000 - GID: 10000 - Flags: 0x00000000
+[uMTPrd - 10:30:52 - Info] Add storage Music - Root Path: /home/cheip/Music - UID: 10000 - GID: 10000 - Flags: 0x00000000
+[uMTPrd - 10:30:52 - Info] Add storage Movies - Root Path: /home/cheip/Movies - UID: 10000 - GID: 10000 - Flags: 0x00000000
+[uMTPrd - 10:30:52 - Info] USB Device path : /dev/ffs-mtp/ep0
+[uMTPrd - 10:30:52 - Info] USB In End point path : /dev/ffs-mtp/ep1
+[uMTPrd - 10:30:52 - Info] USB Out End point path : /dev/ffs-mtp/ep2
+[uMTPrd - 10:30:52 - Info] USB Event End point path : /dev/ffs-mtp/ep3
+[uMTPrd - 10:30:52 - Info] USB Max packet size : 0x200 bytes
+[uMTPrd - 10:30:52 - Info] USB Max write buffer size : 0x4000 bytes
+[uMTPrd - 10:30:52 - Info] USB Max read buffer size : 0x4000 bytes
+[uMTPrd - 10:30:52 - Info] Read file buffer size : 0x8000 bytes
+[uMTPrd - 10:30:52 - Info] Manufacturer string : Cheip Studio
+[uMTPrd - 10:30:52 - Info] Product string : Cheip OS
+[uMTPrd - 10:30:52 - Info] Serial string : cheip-735
+[uMTPrd - 10:30:52 - Info] Firmware Version string : Cheip OS
+[uMTPrd - 10:30:52 - Info] MTP Exstensions string : 
+[uMTPrd - 10:30:52 - Info] Interface string : MTP
+[uMTPrd - 10:30:52 - Info] USB Vendor ID : 0x1D6B
+[uMTPrd - 10:30:52 - Info] USB Product ID : 0x0104
+[uMTPrd - 10:30:52 - Info] USB class ID : 0x06
+[uMTPrd - 10:30:52 - Info] USB subclass ID : 0x01
+[uMTPrd - 10:30:52 - Info] USB Protocol ID : 0x01
+[uMTPrd - 10:30:52 - Info] USB Device version : 0x3008
+[uMTPrd - 10:30:52 - Info] USB FunctionFS Mode
+[uMTPrd - 10:30:52 - Info] Wait for connection : 0
+[uMTPrd - 10:30:52 - Info] Loop on disconnect : 1
+[uMTPrd - 10:30:52 - Info] Show hidden files : 1
+[uMTPrd - 10:30:52 - Info] File creation umask : 022
+[uMTPrd - 10:30:52 - Info] Default UID : 10000
+[uMTPrd - 10:30:52 - Info] Default GID : 10000
+[uMTPrd - 10:30:52 - Info] inotify : no
+[uMTPrd - 10:30:52 - Info] Sync when close : yes
+[uMTPrd - 11:43:26 - Error] incoming_packet : Read Error (-1)!
+[uMTPrd - 11:44:30 - Error] incoming_packet : Read Error (-1)!
+
+== /var/log/cheip-parts.txt
+modem: works (wwan0qmi0 ready)
+wifi: works (connected)
+sound: works (speaker and mic on)
+
+== /var/log/cheip-sleep.txt
+12-11 02:11:54 start (pid 24691)
+12-11 02:18:47 slept 358 s of 411
+12-11 02:19:42 slept 47 s of 45
+12-11 02:20:25 slept 25 s of 900
+12-11 02:28:42 slept 58 s of 56
+12-11 02:38:49 start (pid 3504)
+12-11 02:51:16 start (pid 6974)
+12-11 02:55:11 slept 28 s of 900
+12-11 03:23:52 slept 902 s of 900
+12-11 03:39:02 slept 902 s of 900
+12-11 03:54:12 slept 902 s of 900
+12-11 04:09:22 slept 902 s of 900
+12-11 04:24:32 slept 902 s of 900
+12-11 04:39:42 slept 902 s of 900
+12-11 04:54:52 slept 902 s of 900
+12-11 05:10:02 slept 902 s of 900
+12-11 05:25:12 slept 902 s of 900
+12-11 05:40:22 slept 902 s of 900
+12-11 05:55:32 slept 902 s of 900
+12-11 06:10:42 slept 902 s of 900
+12-11 06:25:52 slept 902 s of 900
+12-11 06:41:02 slept 902 s of 900
+12-11 06:56:12 slept 902 s of 900
+12-11 07:11:22 slept 902 s of 900
+12-11 07:26:32 slept 902 s of 900
+12-11 07:41:42 slept 902 s of 900
+12-11 07:56:52 slept 902 s of 900
+12-11 08:12:02 slept 902 s of 900
+12-11 08:27:12 slept 902 s of 900
+12-11 08:42:22 slept 902 s of 900
+12-11 08:47:40 slept 310 s of 900
+12-11 09:08:22 slept 906 s of 900
+12-11 09:23:32 slept 902 s of 900
+12-11 09:28:48 slept 308 s of 900
+12-11 09:45:18 slept 902 s of 900
+12-11 10:00:28 slept 902 s of 900
+12-11 10:04:30 slept 234 s of 900
+12-11 13:12:55 slept 902 s of 900
+12-11 13:28:07 slept 902 s of 900
+12-11 13:43:17 slept 902 s of 900
+12-11 13:58:27 slept 902 s of 900
+12-11 14:13:37 slept 902 s of 900
+12-11 14:28:47 slept 902 s of 900
+12-11 14:43:57 slept 902 s of 900
+12-11 14:59:07 slept 902 s of 900
+12-11 15:14:17 slept 902 s of 900
+12-11 15:29:27 slept 902 s of 900
+12-11 15:44:37 slept 902 s of 900
+12-11 15:59:47 slept 902 s of 900
+12-11 19:23:03 start (pid 1968)
+12-12 00:33:02 start (pid 1982)
+12-12 00:49:35 start (pid 2147)
+12-12 00:55:17 start (pid 1972)
+12-12 00:59:00 start (pid 1949)
+12-12 01:02:58 start (pid 1972)
+12-12 01:18:20 start (pid 2154)
+12-12 01:50:29 start (pid 2166)
+12-12 02:14:34 start (pid 2003)
+12-12 02:21:12 start (pid 2001)
+12-12 02:31:17 start (pid 1975)
+12-12 03:02:07 start (pid 1977)
+12-12 03:18:42 start (pid 2160)
+12-12 05:46:00 start (pid 2057)
+12-12 09:55:32 start (pid 2065)
+12-12 09:59:48 start (pid 2049)
+12-12 10:08:49 start (pid 2067)
+12-12 10:13:45 start (pid 2009)
+12-12 10:30:52 start (pid 2061)
+
+== /var/log/cheip-smp.txt
+[    0.011856] smp: Brought up 1 node, 4 CPUs [    0.011872] SMP: Total of 4 processors activated (153.60 BogoMIPS). [    0.106529] qcom_scm: convention: smc legacy 
+== /var/log/cheip-update.txt
+== Thu Dec 10 15:19:35 JST 2026 update
+ [https://cheipstudio-cmyk.github.io/cheip-os/ota/stable]
+OK: 556 distinct packages available
+-- plan: linux-postmarketos-qcom-msm8226
+postmarketos-ui-cheip
+Downloading 2 packages...
+(1/2) Downloading linux-postmarketos-qcom-msm8226-6.16.12-r6039
+(2/2) Downloading postmarketos-ui-cheip-0.6.35-r0
+Proceeding with upgrade...
+(1/2) Upgrading linux-postmarketos-qcom-msm8226 (6.16.12-r6038 -> 6.16.12-r6039)
+(2/2) Upgrading postmarketos-ui-cheip (0.6.34-r0 -> 0.6.35-r0)
+Executing busybox-1.38.0-r9.trigger
+Executing cheip-shell-0.6.34-r0.trigger
+Executing kmod-34.4-r0.trigger
+Executing postmarketos-mkinitfs-2.12.2-r1.trigger
+* 15:21:38.785523 Generating for kernel version: 6.16.12
+* 15:21:38.785718 Output directory: /boot
+* 15:21:38.785759 Unknown or no compression format set, using zstd
+* 15:21:38.785807 == Generating initramfs ==
+* 15:21:38.785822 - Using compression format zstd with level "default"
+* 15:21:38.786033 - Searching for directories specified in /usr/share/mkinitfs/dirs
+* 15:21:38.787593 -- Creating directories from: /usr/share/mkinitfs/dirs/00-initramfs-base.dirs
+* 15:21:38.789232 - Searching for directories specified in /etc/mkinitfs/dirs
+* 15:21:38.791983 - Searching for file lists from /usr/share/mkinitfs/files
+* 15:21:38.793409 -- Including files from: /usr/share/mkinitfs/files/00-device-qcom-msm8226-modules.files
+* 15:21:38.796167 -- Including files from: /usr/share/mkinitfs/files/00-initramfs-base.files
+* 15:21:38.799305 --- Unable to find optional path, skipping...
+* 15:21:38.799434 --- Unable to find optional path, skipping...
+* 15:21:38.826214 -- Including files from: /usr/share/mkinitfs/files/postmarketos-base.files
+* 15:21:38.829430 - Searching for file lists from /etc/mkinitfs/files
+* 15:21:38.830882 - Searching for hook scripts from /usr/share/mkinitfs/hooks
+* 15:21:38.832254 - Searching for hook scripts from /etc/mkinitfs/hooks
+* 15:21:38.833774 - Searching for hook scripts from /usr/share/mkinitfs/hooks-cleanup
+* 15:21:38.833830 -- Unable to find dir, skipping...
+* 15:21:38.833878 - Searching for hook scripts from /etc/mkinitfs/hooks-cleanup
+* 15:21:38.833923 -- Unable to find dir, skipping...
+* 15:21:38.834588 - Searching for kernel modules from /usr/share/mkinitfs/modules
+* 15:21:38.834772 -- Including modules from: /usr/share/mkinitfs/modules/00-default.modules
+* 15:21:38.929777 -- Including modules from: /usr/share/mkinitfs/modules/00-device-qcom-msm8226.modules
+* 15:21:38.940837 -- Including modules from: /usr/share/mkinitfs/modules/10-cheip-display.modules
+* 15:21:38.943380 - Searching for kernel modules from /etc/mkinitfs/modules
+* 15:21:38.952839 - Searching for file lists from /usr/share/mkinitfs/files-extra
+* 15:21:38.954847 -- Including files from: /usr/share/mkinitfs/files-extra/00-initramfs-extra-base.files
+* 15:21:40.060729 -- Including files from: /usr/share/mkinitfs/files-extra/30-postmarketos-bootsplash.files
+* 15:21:41.134425 - Searching for file lists from /etc/mkinitfs/files-extra
+* 15:21:41.136306 - Searching for hook scripts from /usr/share/mkinitfs/hooks-extra
+* 15:21:41.137829 - Searching for hook scripts from /etc/mkinitfs/hooks-extra
+* 15:21:41.140137 - Searching for kernel modules from /usr/share/mkinitfs/modules-extra
+* 15:21:41.141753 -- Including modules from: /usr/share/mkinitfs/modules-extra/00-default-extra.modules
+* 15:21:41.146360 - Searching for kernel modules from /etc/mkinitfs/modules-extra
+* 15:21:58.912381 initramfs completed in: 20.13s
+* 15:21:58.912542 == Using boot-deploy to finalize/install files ==
+* ==> Running hooks
+* ==> kernel: device-tree blob operations
+* ==> Generating extlinux.conf
+* Parsing /usr/lib/kernel-cmdline.d/00-base.conf
+* Parsing /usr/lib/kernel-cmdline.d/20-plymouth.conf
+* Parsing /usr/lib/kernel-cmdline.d/50-device-qcom-msm8226.conf
+* Parsing /usr/lib/kernel-cmdline.d/00-base.conf
+* Parsing /usr/lib/kernel-cmdline.d/20-plymouth.conf
+* Parsing /usr/lib/kernel-cmdline.d/50-device-qcom-msm8226.conf
+* systemd-boot: systemd-boot EFI app or powervm-boot not found, skipping
+* ==> Checking free space at /boot
+* ... OK!
+* ==> Installing: /boot/initramfs
+* ==> Installing: /boot/msm8226-motorola-titan.dtb
+* ==> Installing: /boot/msm8226-motorola-falcon.dtb
+* ==> Installing: /boot/qcom-apq8026-lg-lenok.dtb
+* ==> Installing: /boot/qcom-apq8026-huawei-sturgeon.dtb
+* ==> Installing: /boot/qcom-apq8026-samsung-milletwifi.dtb
+* ==> Installing: /boot/qcom-apq8026-asus-sparrow.dtb
+* ==> Installing: /boot/qcom-apq8026-samsung-matisse-wifi.dtb
+* ==> Installing: /boot/qcom-msm8226-samsung-s3ve3g.dtb
+* ==> Installing: /boot/qcom-msm8226-microsoft-dempsey.dtb
+* ==> Installing: /boot/qcom-msm8226-samsung-ms013g.dtb
+* ==> Installing: /boot/qcom-msm8226-microsoft-makepeace.dtb
+* ==> Installing: /boot/qcom-msm8226-microsoft-moneypenny.dtb
+* ==> Installing: /boot/qcom-msm8926-microsoft-tesla.dtb
+* ==> Installing: /boot/qcom-msm8926-microsoft-superman-lte.dtb
+* ==> Installing: /boot/qcom-msm8926-htc-memul.dtb
+* ==> Installing: /boot/qcom-msm8926-motorola-peregrine.dtb
+* ==> Installing: /boot/qcom-msm8926-samsung-matisselte.dtb
+* ==> Installing: /boot//extlinux/extlinux.conf
+* 15:22:42.783391 boot-deploy completed in: 43.87s
+* 15:22:42.797762 mkinitfs completed in: 64.01s
+OK: 822.7 MiB in 552 packages
+-- behind with the Cheip OS repository alone: full index
+2026-12-09 17:26:45.471760+00:00 [http://mirror.nura.eco/postmarketos/main]
+v3.25.0-599-ge1b3252bb6c [http://cdn.alpinelinux.org/edge/main]
+v3.25.0-603-gcf5a192cc60 [http://cdn.alpinelinux.org/edge/community]
+v3.25.0-599-ge1b3252bb6c [http://cdn.alpinelinux.org/edge/testing]
+ [https://cheipstudio-cmyk.github.io/cheip-os/ota/stable]
+OK: 34188 distinct packages available
+Downloading 30 packages...
+( 1/30) Downloading libffi-3.8.3-r0
+( 2/30) Downloading python3-3.14.11-r0
+( 3/30) Downloading python3-pycache-pyc0-3.14.11-r0
+( 4/30) Downloading hwdata-pci-0.414-r0
+( 5/30) Downloading dbus-libs-1.16.6-r0
+( 6/30) Downloading dbus-1.16.6-r0
+( 7/30) Downloading dbus-daemon-launch-helper-1.16.6-r0
+( 8/30) Downloading wpa_supplicant-2.12.2-r0
+( 9/30) Downloading libseccomp-2.6.2-r0
+(10/30) Downloading libglycin-2.2.6-r1
+(11/30) Downloading duktape-libs-2.7.0-r4
+(12/30) Downloading bluez-alsa-5.0.0-r2
+(13/30) Downloading bluez-alsa-openrc-5.0.0-r2
+(14/30) Downloading bluez-alsa-utils-5.0.0-r2
+(15/30) Downloading libasyncns-0.8-r6
+(16/30) Downloading libpulse-17.0-r11
+(17/30) Downloading yt-dlp-ejs-rt-quickjs-0.9.0-r0
+(18/30) Downloading yt-dlp-ejs-0.9.0-r0
+(19/30) Downloading yt-dlp-ejs-pyc-0.9.0-r0
+(20/30) Downloading yt-dlp-core-2026.12.06-r1
+(21/30) Downloading yt-dlp-core-pyc-2026.12.06-r1
+(22/30) Downloading pcaudiolib-1.3-r0
+(23/30) Downloading espeak-ng-1.52.0-r1
+(24/30) Downloading qmi-utils-1.38.0_git20261115-r0
+(25/30) Downloading cheip-shell-0.6.35-r0
+(26/30) Downloading wpa_supplicant-openrc-2.12.2-r0
+(27/30) Downloading dbus-openrc-1.16.6-r0
+(28/30) Downloading sudo-rs-0.2.16-r0
+(29/30) Downloading libgbinder-1.1.56-r0
+(30/30) Downloading webkit2gtk-6.0-2.54.4-r0
+Proceeding with upgrade...
+( 1/33) Upgrading libffi (3.8.2-r1 -> 3.8.3-r0)
+( 2/33) Upgrading python3 (3.14.10-r1 -> 3.14.11-r0)
+( 3/33) Upgrading python3-pycache-pyc0 (3.14.10-r1 -> 3.14.11-r0)
+( 4/33) Upgrading pyc (3.14.10-r1 -> 3.14.11-r0)
+( 5/33) Upgrading python3-pyc (3.14.10-r1 -> 3.14.11-r0)
+( 6/33) Upgrading hwdata-pci (0.413-r0 -> 0.414-r0)
+( 7/33) Upgrading dbus-libs (1.16.4-r1 -> 1.16.6-r0)
+( 8/33) Upgrading dbus (1.16.4-r1 -> 1.16.6-r0)
+( 9/33) Upgrading dbus-daemon-launch-helper (1.16.4-r1 -> 1.16.6-r0)
+(10/33) Upgrading wpa_supplicant (2.12.1-r0 -> 2.12.2-r0)
+  Executing wpa_supplicant-2.12.2-r0.pre-upgrade
+(11/33) Upgrading libseccomp (2.6.1-r0 -> 2.6.2-r0)
+(12/33) Upgrading libglycin (2.2.6-r0 -> 2.2.6-r1)
+(13/33) Upgrading duktape-libs (2.7.0-r3 -> 2.7.0-r4)
+(14/33) Upgrading bluez-alsa (5.0.0-r1 -> 5.0.0-r2)
+  Executing bluez-alsa-5.0.0-r2.pre-upgrade
+  Executing bluez-alsa-5.0.0-r2.post-upgrade
+(15/33) Upgrading bluez-alsa-openrc (5.0.0-r1 -> 5.0.0-r2)
+(16/33) Upgrading bluez-alsa-utils (5.0.0-r1 -> 5.0.0-r2)
+(17/33) Upgrading libasyncns (0.8-r5 -> 0.8-r6)
+(18/33) Upgrading libpulse (17.0-r10 -> 17.0-r11)
+(19/33) Upgrading yt-dlp-ejs-rt-quickjs (0.8.0-r1 -> 0.9.0-r0)
+(20/33) Upgrading yt-dlp-ejs (0.8.0-r1 -> 0.9.0-r0)
+(21/33) Upgrading yt-dlp-ejs-pyc (0.8.0-r1 -> 0.9.0-r0)
+(22/33) Upgrading yt-dlp-core (2026.11.23-r0 -> 2026.12.06-r1)
+(23/33) Upgrading yt-dlp-core-pyc (2026.11.23-r0 -> 2026.12.06-r1)
+(24/33) Upgrading yt-dlp (2026.11.23-r0 -> 2026.12.06-r1)
+(25/33) Installing pcaudiolib (1.3-r0)
+(26/33) Installing espeak-ng (1.52.0-r1)
+(27/33) Installing qmi-utils (1.38.0_git20261115-r0)
+(28/33) Upgrading cheip-shell (0.6.34-r0 -> 0.6.35-r0)
+  Executing cheip-shell-0.6.35-r0.post-upgrade
+(29/33) Upgrading wpa_supplicant-openrc (2.12.1-r0 -> 2.12.2-r0)
+(30/33) Upgrading dbus-openrc (1.16.4-r1 -> 1.16.6-r0)
+(31/33) Upgrading sudo-rs (0.2.15-r0 -> 0.2.16-r0)
+(32/33) Upgrading libgbinder (1.1.54-r0 -> 1.1.56-r0)
+(33/33) Upgrading webkit2gtk-6.0 (2.54.2-r2 -> 2.54.4-r0)
+Executing busybox-1.38.0-r9.trigger
+Executing dbus-1.16.6-r0.trigger
+Executing cheip-shell-0.6.35-r0.trigger
+Executing kmod-34.4-r0.trigger
+Executing postmarketos-mkinitfs-2.12.2-r1.trigger
+* 15:35:22.608115 Generating for kernel version: 6.16.12
+* 15:35:22.608939 Output directory: /boot
+* 15:35:22.608999 Unknown or no compression format set, using zstd
+* 15:35:22.609326 == Generating initramfs ==
+* 15:35:22.609392 - Using compression format zstd with level "default"
+* 15:35:22.609768 - Searching for directories specified in /usr/share/mkinitfs/dirs
+* 15:35:22.610645 -- Creating directories from: /usr/share/mkinitfs/dirs/00-initramfs-base.dirs
+* 15:35:22.613385 - Searching for directories specified in /etc/mkinitfs/dirs
+* 15:35:22.614091 - Searching for file lists from /usr/share/mkinitfs/files
+* 15:35:22.614872 -- Including files from: /usr/share/mkinitfs/files/00-device-qcom-msm8226-modules.files
+* 15:35:22.619019 -- Including files from: /usr/share/mkinitfs/files/00-initramfs-base.files
+* 15:35:22.628013 --- Unable to find optional path, skipping...
+* 15:35:22.628433 --- Unable to find optional path, skipping...
+* 15:35:22.684292 -- Including files from: /usr/share/mkinitfs/files/postmarketos-base.files
+* 15:35:22.689606 - Searching for file lists from /etc/mkinitfs/files
+* 15:35:22.690366 - Searching for hook scripts from /usr/share/mkinitfs/hooks
+* 15:35:22.690932 - Searching for hook scripts from /etc/mkinitfs/hooks
+* 15:35:22.691490 - Searching for hook scripts from /usr/share/mkinitfs/hooks-cleanup
+* 15:35:22.691675 -- Unable to find dir, skipping...
+* 15:35:22.691859 - Searching for hook scripts from /etc/mkinitfs/hooks-cleanup
+* 15:35:22.692110 -- Unable to find dir, skipping...
+* 15:35:22.694637 - Searching for kernel modules from /usr/share/mkinitfs/modules
+* 15:35:22.695279 -- Including modules from: /usr/share/mkinitfs/modules/00-default.modules
+* 15:35:23.059840 -- Including modules from: /usr/share/mkinitfs/modules/00-device-qcom-msm8226.modules
+* 15:35:23.102914 -- Including modules from: /usr/share/mkinitfs/modules/10-cheip-display.modules
+* 15:35:23.113725 - Searching for kernel modules from /etc/mkinitfs/modules
+* 15:35:23.140933 - Searching for file lists from /usr/share/mkinitfs/files-extra
+* 15:35:23.141755 -- Including files from: /usr/share/mkinitfs/files-extra/00-initramfs-extra-base.files
+* 15:35:23.593227 -- Including files from: /usr/share/mkinitfs/files-extra/30-postmarketos-bootsplash.files
+* 15:35:23.938906 - Searching for file lists from /etc/mkinitfs/files-extra
+* 15:35:23.939461 - Searching for hook scripts from /usr/share/mkinitfs/hooks-extra
+* 15:35:23.939781 - Searching for hook scripts from /etc/mkinitfs/hooks-extra
+* 15:35:23.941308 - Searching for kernel modules from /usr/share/mkinitfs/modules-extra
+* 15:35:23.942260 -- Including modules from: /usr/share/mkinitfs/modules-extra/00-default-extra.modules
+* 15:35:23.949344 - Searching for kernel modules from /etc/mkinitfs/modules-extra
+* 15:35:40.051634 initramfs completed in: 17.44s
+* 15:35:40.052893 == Using boot-deploy to finalize/install files ==
+* ==> Running hooks
+* ==> kernel: device-tree blob operations
+* ==> Generating extlinux.conf
+* Parsing /usr/lib/kernel-cmdline.d/00-base.conf
+* Parsing /usr/lib/kernel-cmdline.d/20-plymouth.conf
+* Parsing /usr/lib/kernel-cmdline.d/50-device-qcom-msm8226.conf
+* Parsing /usr/lib/kernel-cmdline.d/00-base.conf
+* Parsing /usr/lib/kernel-cmdline.d/20-plymouth.conf
+* Parsing /usr/lib/kernel-cmdline.d/50-device-qcom-msm8226.conf
+* systemd-boot: systemd-boot EFI app or powervm-boot not found, skipping
+* ==> Checking free space at /boot
+* ... OK!
+* ==> Installing: /boot/initramfs
+* ==> Installing: /boot/msm8226-motorola-titan.dtb
+* ==> Installing: /boot/msm8226-motorola-falcon.dtb
+* ==> Installing: /boot/qcom-apq8026-lg-lenok.dtb
+* ==> Installing: /boot/qcom-apq8026-huawei-sturgeon.dtb
+* ==> Installing: /boot/qcom-apq8026-samsung-milletwifi.dtb
+* ==> Installing: /boot/qcom-apq8026-asus-sparrow.dtb
+* ==> Installing: /boot/qcom-apq8026-samsung-matisse-wifi.dtb
+* ==> Installing: /boot/qcom-msm8226-samsung-s3ve3g.dtb
+* ==> Installing: /boot/qcom-msm8226-microsoft-dempsey.dtb
+* ==> Installing: /boot/qcom-msm8226-samsung-ms013g.dtb
+* ==> Installing: /boot/qcom-msm8226-microsoft-makepeace.dtb
+* ==> Installing: /boot/qcom-msm8226-microsoft-moneypenny.dtb
+* ==> Installing: /boot/qcom-msm8926-microsoft-tesla.dtb
+* ==> Installing: /boot/qcom-msm8926-microsoft-superman-lte.dtb
+* ==> Installing: /boot/qcom-msm8926-htc-memul.dtb
+* ==> Installing: /boot/qcom-msm8926-motorola-peregrine.dtb
+* ==> Installing: /boot/qcom-msm8926-samsung-matisselte.dtb
+* ==> Installing: /boot//extlinux/extlinux.conf
+* 15:36:28.857968 boot-deploy completed in: 48.80s
+* 15:36:28.904996 mkinitfs completed in: 66.30s
+Executing eudev-9999.3.2.14-r7.trigger
+OK: 910.8 MiB in 555 packages
+
+== /var/log/cheip-usb-files.txt
+== Thu Dec 10 16:12:00 JST 2026 helper usb files on
+== Thu Dec 10 16:12:00 JST 2026 files on
+mtp: on (/root)
+files: on
+== Thu Dec 10 17:18:04 JST 2026 files on
+mtp: on (/home/cheip)
+files: on
+
+== /var/log/cheip-usb.txt
+udc: ci_hdrc.0 after 0s
+mtp: on (/home/cheip)
+state after bind: powered
+state: configured
+[    0.066496] /soc/usb@f9a55000: Fixed dependency cycle(s) with /soc/usb@f9a55000/ulpi/phy
+[    0.066582] /soc/usb@f9a55000/ulpi/phy: Fixed dependency cycle(s) with /soc/usb@f9a55000
+[    0.075631] /soc/usb@f9a55000: Fixed dependency cycle(s) with /soc/usb@f9a55000/ulpi/phy
+[    0.075724] /soc/usb@f9a55000/ulpi/phy: Fixed dependency cycle(s) with /soc/usb@f9a55000
+[    0.362024] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: Initializing SMBB rev 1
+[    0.362184] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: qcom,fast-charge-high-threshold-voltage above safe value, clamping at 4230000
+[    1.248754] msm_hsusb f9a55000.usb: Failed to create device link (0x180) with supplier remoteproc:smd-edge:rpm-requests:clock-controller for /soc/usb@f9a55000/ulpi/phy
+[    1.250280] msm_hsusb f9a55000.usb: Failed to create device link (0x180) with supplier remoteproc for /soc/usb@f9a55000/ulpi/phy
+[    1.277695] msm_hsusb f9a55000.usb: Failed to create device link (0x180) with supplier remoteproc:smd-edge:rpm-requests:clock-controller for /soc/usb@f9a55000/ulpi/phy
+[    5.626252] [pmOS-rd]:   Setting up USB gadget through configfs
+[    5.701359] configfs-gadget.g1 gadget.0: HOST MAC XX:XX:XX:XX:XX:XX
+[    5.701398] configfs-gadget.g1 gadget.0: MAC XX:XX:XX:XX:XX:XX
+[   43.837162] configfs-gadget.cheip gadget.0: HOST MAC XX:XX:XX:XX:XX:XX
+[   43.837195] configfs-gadget.cheip gadget.0: MAC XX:XX:XX:XX:XX:XX
+udhcpd: started, v1.38.0
+udhcpd: max_leases=235 is too big, setting to 19
+udhcpd: can't open '/run/cheip-udhcpd.leases': No such file or directory
+udhcpd: sending OFFER to 172.16.42.19
+udhcpd: sending ACK to 172.16.42.19
+udhcpd: sending ACK to 172.16.42.19
+
+== /var/log/cheip-zram.txt
+Setting up swapspace version 1, size = 1024 MiB (1073737728 bytes)
+no label, UUID=UUID-REDACTED
+zram: lzo-rle lzo [lz4] lz4hc zstd deflate 842 
+Filename				Type		Size		Used		Priority
+/dev/zram0                              partition	1048572		0		100
+
+== android
+
+== memory
+              total        used        free      shared  buff/cache   available
+Mem:            738         234         154           4         350         402
+Swap:          1024          16        1008
+some avg10=0.00 avg60=0.00 avg300=0.00 total=372430
+full avg10=0.00 avg60=0.00 avg300=0.00 total=357025
+
+== top
+Mem: 597908K used, 157644K free, 4092K shrd, 15424K buff, 329384K cached
+CPU:  27% usr   2% sys   0% nic  70% idle   0% io   0% irq   0% sirq
+Load average: 0.71 1.18 1.27 3/274 29433
+  PID  PPID USER     STAT   RSS %RSS CPU %CPU COMMAND
+29322 29312 root     R      748   0%   3  26% sha256sum /usr/bin/cheip-shell /usr/bin/cheip-web /usr/libexec/cheip/cheip-session /var/lib/cheip-prtest/cheip-shell /var/lib/cheip-prtest/cheip-web /var/lib/cheip-prtest/cheip-session /var/lib/cheip-prtest/cheip-shell-ab2bc67 /var/lib/cheip-prtest/cheip-session-ab2bc67
+23778 23777 cheip    S<   82348  11%   0   2% /usr/bin/cheip-shell
+29430  1843 root     R      752   0%   0   2% top -b -n 1
+20068     1 cheip    S    19108   3%   3   0% {cheip-portal} /usr/bin/python3 /usr/libexec/cheip/cheip-portal
+ 1556  1555 root     S    10908   1%   1   0% /usr/sbin/NetworkManager -n
+ 1828     1 root     S    10056   1%   0   0% /usr/sbin/ModemManager
+20043     1 cheip    S     6484   1%   0   0% /usr/libexec/xdg-desktop-portal
+ 1818     1 root     S     5116   1%   0   0% /sbin/wpa_supplicant -u
+ 2220     1 root     S     4328   1%   0   0% /usr/libexec/qmi-proxy
+ 1481     1 root     S     3988   1%   3   0% /usr/bin/bluealsad -S -p a2dp-source -p a2dp-sink --all-codecs
+ 1951     1 polkitd  S     3904   1%   2   0% /usr/lib/polkit-1/polkitd --no-debug
+23795     1 cheip    S     3896   1%   1   0% gnome-keyring-daemon --unlock --components=secrets
+20198     1 cheip    S     3844   1%   0   0% /usr/libexec/at-spi2-registryd --use-gnome-session
+12294     1 cheip    S     3836   1%   2   0% gnome-keyring-daemon --unlock --components=secrets
+ 7432     1 cheip    S     3720   0%   2   0% gnome-keyring-daemon --unlock --components=secrets
+15363     1 cheip    S     3696   0%   2   0% gnome-keyring-daemon --unlock --components=secrets
+ 2069     1 cheip    S     3672   0%   2   0% gnome-keyring-daemon --unlock --components=secrets
+ 1665  1664 root     S     3656   0%   2   0% /usr/bin/rmtfs -s -P -r
+20113     1 cheip    S     3580   0%   0   0% /usr/libexec/at-spi-bus-launcher
+20049     1 cheip    S     3044   0%   0   0% /usr/libexec/xdg-permission-store
+ 1456     1 root     S     2464   0%   3   0% /usr/lib/bluetooth/bluetoothd
+
+== power_supply
+smbb-bif: DEVTYPE=power_supply OF_NAME=charger OF_FULLNAME=/soc/spmi@fc4cf000/pm8226@0/charger@1000 OF_COMPATIBLE_0=qcom,pm8226-charger OF_COMPATIBLE_N=1 POWER_SUPPLY_NAME=smbb-bif POWER_SUPPLY_TYPE=Battery POWER_SUPPLY_STATUS=Discharging POWER_SUPPLY_CHARGE_TYPE=N/A POWER_SUPPLY_HEALTH=Overheat POWER_SUPPLY_PRESENT=1 POWER_SUPPLY_TECHNOLOGY=Li-ion POWER_SUPPLY_VOLTAGE_MAX=4230000 POWER_SUPPLY_VOLTAGE_MIN_DESIGN=3000000 POWER_SUPPLY_CURRENT_MAX=1000000 POWER_SUPPLY_TYPE=Battery 
+smbb-dcin: DEVTYPE=power_supply POWER_SUPPLY_NAME=smbb-dcin POWER_SUPPLY_TYPE=Mains POWER_SUPPLY_ONLINE=0 POWER_SUPPLY_CHARGE_CONTROL_LIMIT=1000000 POWER_SUPPLY_CHARGE_CONTROL_LIMIT_MAX=2500000 POWER_SUPPLY_TYPE=Mains 
+smbb-usbin: DEVTYPE=power_supply POWER_SUPPLY_NAME=smbb-usbin POWER_SUPPLY_TYPE=USB POWER_SUPPLY_ONLINE=1 POWER_SUPPLY_CHARGE_CONTROL_LIMIT=1000000 POWER_SUPPLY_CHARGE_CONTROL_LIMIT_MAX=2500000 POWER_SUPPLY_TYPE=USB 
+
+== deferred probes
+
+== lsmod
+Module                  Size  Used by
+q6asm_dai              36864  1
+q6routing             258048  2 q6asm_dai
+q6afe_dai              57344  1
+snd_soc_wcd9306        65536  1
+q6adm                  16384  1 q6routing
+q6asm                  28672  1 q6asm_dai
+qcom_smgr              12288  0
+q6afe                  24576  2 q6adm,q6afe_dai
+snd_q6dsp_common       40960  3 q6adm,q6asm,q6afe_dai
+sns_smgr               12288  1 qcom_smgr
+regmap_slimbus         12288  1 snd_soc_wcd9306
+q6core                 12288  3 q6adm,q6asm,q6afe
+apr                    20480  4 q6adm,q6core,q6asm,q6afe
+qcom_sns_reg           16384  0
+usb_f_fs               49152  3
+usb_f_acm              16384  2
+u_serial               20480  1 usb_f_acm
+msm                   606208  0
+drm_exec               12288  1 msm
+gpu_sched              53248  1 msm
+drm_display_helper    196608  1 msm
+rpmsg_wwan_ctrl        12288  0
+cmac                   12288  3
+algif_hash             12288  1
+algif_skcipher         12288  1
+af_alg                 24576  6 algif_hash,algif_skcipher
+bnep                   24576  2
+ipv6                  520192  22
+uhid                   16384  0
+wcn36xx                94208  0
+mac80211             1007616  1 wcn36xx
+btqcomsmd              12288  0
+libarc4                12288  1 mac80211
+btqca                  20480  1 btqcomsmd
+bluetooth             761856  26 btqcomsmd,btqca,bnep
+cfg80211              987136  2 mac80211,wcn36xx
+ecdh_generic           12288  2 bluetooth
+ecc                    40960  1 ecdh_generic
+rfkill                 24576  4 bluetooth,cfg80211
+qrtr_smd               12288  1 qcom_smgr
+ext2                   98304  1
+qcom_camss            364544  0
+videobuf2_v4l2         28672  1 qcom_camss
+videobuf2_dma_contig    20480  1 qcom_camss
+ccs                    69632  2
+videobuf2_memops       12288  1 videobuf2_dma_contig
+ccs_pll                28672  1 ccs
+videobuf2_common       65536  4 qcom_camss,videobuf2_dma_contig,videobuf2_memops,videobuf2_v4l2
+v4l2_cci               12288  1 ccs
+v4l2_fwnode            24576  3 ccs,qcom_camss
+qrtr                   40960  19 qrtr_smd
+v4l2_async             20480  3 v4l2_fwnode,ccs,qcom_camss
+qcom_bam_dmux          20480  0
+videodev              315392  5 v4l2_fwnode,ccs,qcom_camss,videobuf2_v4l2,v4l2_async
+slim_qcom_ngd_ctrl     24576  0
+snd_soc_apq8096        12288  0
+snd_soc_qcom_common    12288  1 snd_soc_apq8096
+slimbus                28672  3 slim_qcom_ngd_ctrl,snd_soc_wcd9306,regmap_slimbus
+syscon_reboot_mode     12288  0
+qcom_q6v5_mss          36864  0
+pdr_interface          16384  2 slim_qcom_ngd_ctrl,apr
+mc                     65536  6 videobuf2_common,ccs,qcom_camss,videodev,videobuf2_v4l2,v4l2_async
+i2c_qcom_cci           16384  0
+regulator_haptic       12288  0
+qcom_q6v5_pas          36864  0
+qcom_pdr_msg           12288  1 pdr_interface
+qcom_q6v5              12288  2 qcom_q6v5_pas,qcom_q6v5_mss
+qmi_helpers            24576  5 qcom_pdr_msg,qcom_sns_reg,pdr_interface,qcom_smgr,slim_qcom_ngd_ctrl
+qcom_spmi_vadc         20480  0
+qcom_vadc_common       16384  1 qcom_spmi_vadc
+qcom_wcnss_pil         20480  0
+kxcjk_1013             24576  1
+pm8941_pwrkey          12288  0
+qcom_spmi_iadc         12288  0
+qcom_pil_info          12288  3 qcom_q6v5_pas,qcom_wcnss_pil,qcom_q6v5_mss
+qcom_wled              28672  0
+mdt_loader             12288  4 msm,qcom_q6v5_pas,qcom_wcnss_pil,qcom_q6v5_mss
+qcom_rng               12288  0
+qcom_stats             12288  0
+qcom_common            16384  5 qcom_sns_reg,slim_qcom_ngd_ctrl,qcom_q6v5_pas,qcom_wcnss_pil,qcom_q6v5_mss
+icc_smd_rpm            20480  0
+cpufreq_dt             12288  0
+usb_f_ncm              28672  4
+u_ether                28672  1 usb_f_ncm
+rmi_i2c                12288  0
+rmi_core               65536  1 rmi_i2c
+simpledrm              16384  1
+drm_shmem_helper       28672  2 simpledrm
+drm_sysfb_helper       16384  1 simpledrm
+drm_client_lib         12288  2 msm,simpledrm
+drm_kms_helper        196608  6 msm,drm_shmem_helper,drm_display_helper,drm_sysfb_helper,drm_client_lib,simpledrm
+evdev                  20480  9
+libcomposite           73728  25 usb_f_fs,usb_f_acm,usb_f_ncm,u_serial,u_ether
+
+== dmesg
+[    0.000000] Booting Linux on physical CPU 0x0
+[    0.000000] Linux version 6.16.12 (pmos@runnervm5g69j) (Alpine clang version 23.1.7, LLD 23.1.7) #6040-postmarketos-qcom-msm8226 SMP PREEMPT Thu Dec 10 02:57:47 
+[    0.000000] CPU: ARMv7 Processor [410fc073] revision 3 (ARMv7), cr=10c5387d
+[    0.000000] CPU: div instructions available: patching division code
+[    0.000000] CPU: PIPT / VIPT nonaliasing data cache, VIPT aliasing instruction cache
+[    0.000000] OF: fdt: Machine model: Microsoft Lumia 636
+[    0.000000] OF: fdt: Ignoring memory range 0x0 - 0x10000000
+[    0.000000] Malformed early option 'earlycon'
+[    0.000000] Memory policy: Data cache writealloc
+[    0.000000] efi: UEFI not found.
+[    0.000000] cma: Reserved 256 MiB at 0x27800000
+[    0.000000] Zone ranges:
+[    0.000000]   Normal   [mem 0x0000000010000000-0x000000003fffffff]
+[    0.000000]   HighMem  empty
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x0000000010000000-0x000000003fffffff]
+[    0.000000] Initmem setup node 0 [mem 0x0000000010000000-0x000000003fffffff]
+[    0.000000] OF: reserved mem: 0x37f80000..0x37ffffff (512 KiB) map non-reusable ramoops@37f80000
+[    0.000000] OF: reserved mem: 0x00400000..0x005904ff (1601 KiB) nomap non-reusable cont-splash@00400000
+[    0.000000] OF: reserved mem: 0x08000000..0x0d0fffff (82944 KiB) nomap non-reusable mpss@8000000
+[    0.000000] OF: reserved mem: 0x0fe00000..0x0fefffff (1024 KiB) nomap non-reusable mba@fe00000
+[    0.000000] OF: reserved mem: 0x0d200000..0x0dbfffff (10240 KiB) nomap non-reusable wcnss@d200000
+[    0.000000] OF: reserved mem: 0x0dc00000..0x0f4fffff (25600 KiB) nomap non-reusable adsp@dc00000
+[    0.000000] OF: reserved mem: 0x03200000..0x039fffff (8192 KiB) nomap non-reusable framebuffer@3200000
+[    0.000000] OF: reserved mem: 0x0fa00000..0x0fafffff (1024 KiB) nomap non-reusable smem@fa00000
+[    0.000000] OF: reserved mem: 0x00300000..0x0033ffff (256 KiB) nomap non-reusable mppark@300000
+[    0.000000] OF: reserved mem: 0x0fd80000..0x0fefffff (1536 KiB) nomap non-reusable rmtfs@fd80000
+[    0.000000] OF: reserved mem: OVERLAP DETECTED!
+[    0.000000] rmtfs@fd80000 (0x0fd80000--0x0ff00000) overlaps with mba@fe00000 (0x0fe00000--0x0ff00000)
+[    0.000000] percpu: Embedded 19 pages/cpu s46284 r8192 d23348 u77824
+[    0.000000] pcpu-alloc: s46284 r8192 d23348 u77824 alloc=19*4096
+[    0.000000] pcpu-alloc: [0] 0 [0] 1 [0] 2 [0] 3 
+[    0.000000] Kernel command line: quiet loglevel=3 splash plymouth.ignore-serial-consoles vt.global_cursor_default=0 clk_ignore_unused pd_ignore_unused earlycon console=ttyMSM0,115200 msm.allow_vram_carveout=1 cma=256m pmos_boot_uuid=UUID-REDACTED pmos_root_uuid=UUID-REDACTED pmos_rootfsopts=defaults
+[    0.000000] Unknown kernel command line parameters "splash pmos_boot_uuid=UUID-REDACTED pmos_root_uuid=UUID-REDACTED pmos_rootfsopts=defaults", will be passed to user space.
+[    0.000000] printk: log buffer data + meta data: 131072 + 409600 = 540672 bytes
+[    0.000000] Dentry cache hash table entries: 65536 (order: 6, 262144 bytes, linear)
+[    0.000000] Inode-cache hash table entries: 32768 (order: 5, 131072 bytes, linear)
+[    0.000000] Built 1 zonelists, mobility grouping on.  Total pages: 196608
+[    0.000000] mem auto-init: stack:all(zero), heap alloc:off, heap free:off
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=4, Nodes=1
+[    0.000000] ftrace: allocating 38285 entries in 113 pages
+[    0.000000] ftrace: allocated 113 pages with 4 groups
+[    0.000000] rcu: Preemptible hierarchical RCU implementation.
+[    0.000000] 	Trampoline variant of Tasks RCU enabled.
+[    0.000000] 	Rude variant of Tasks RCU enabled.
+[    0.000000] 	Tracing variant of Tasks RCU enabled.
+[    0.000000] rcu: RCU calculated value of scheduler-enlistment delay is 10 jiffies.
+[    0.000000] RCU Tasks: Setting shift to 2 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=4.
+[    0.000000] RCU Tasks Rude: Setting shift to 2 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=4.
+[    0.000000] RCU Tasks Trace: Setting shift to 2 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=4.
+[    0.000000] NR_IRQS: 16, nr_irqs: 16, preallocated irqs: 16
+[    0.000000] rcu: srcu_init: Setting srcu_struct sizes based on contention.
+[    0.000000] arch_timer: cp15 and mmio timer(s) running at 19.20MHz (virt/virt).
+[    0.000000] clocksource: arch_sys_counter: mask: 0xffffffffffffff max_cycles: 0x46d987e47, max_idle_ns: 440795202767 ns
+[    0.000002] sched_clock: 56 bits at 19MHz, resolution 52ns, wraps every 4398046511078ns
+[    0.000021] Switching to timer-based delay loop, resolution 52ns
+[    0.000336] Console: colour dummy device 80x30
+[    0.000383] Calibrating delay loop (skipped), value calculated using timer frequency.. 38.40 BogoMIPS (lpj=192000)
+[    0.000404] CPU: Testing write buffer coherency: ok
+[    0.000458] pid_max: default: 32768 minimum: 301
+[    0.000591] LSM: initializing lsm=lockdown,capability,yama,bpf
+[    0.000641] Yama: becoming mindful.
+[    0.000708] LSM support for eBPF active
+[    0.000834] Mount-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.000856] Mountpoint-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.002494] /cpus/cpu@0 missing clock-frequency property
+[    0.002536] /cpus/cpu@1 missing clock-frequency property
+[    0.002570] /cpus/cpu@2 missing clock-frequency property
+[    0.002605] /cpus/cpu@3 missing clock-frequency property
+[    0.002624] CPU0: thread -1, cpu 0, socket 0, mpidr 80000000
+[    0.004979] Setting up static identity map for 0x10100000 - 0x10100064
+[    0.005291] rcu: Hierarchical SRCU implementation.
+[    0.005300] rcu: 	Max phase no-delay instances is 1000.
+[    0.005838] Timer migration: 1 hierarchy levels; 8 children per group; 1 crossnode level
+[    0.006707] EFI services will not be available.
+[    0.007162] smp: Bringing up secondary CPUs ...
+[    0.008350] CPU1: released from parking mailbox 0x302000
+[    0.008437] CPU1: thread -1, cpu 1, socket 0, mpidr 80000001
+[    0.010097] CPU2: released from parking mailbox 0x303000
+[    0.010150] CPU2: thread -1, cpu 2, socket 0, mpidr 80000002
+[    0.011511] CPU3: released from parking mailbox 0x304000
+[    0.011558] CPU3: thread -1, cpu 3, socket 0, mpidr 80000003
+[    0.011856] smp: Brought up 1 node, 4 CPUs
+[    0.011872] SMP: Total of 4 processors activated (153.60 BogoMIPS).
+[    0.011885] CPU: All CPU(s) started in SVC mode.
+[    0.013016] Memory: 478068K/786432K available (11264K kernel code, 1260K rwdata, 8128K rodata, 1024K init, 288K bss, 43004K reserved, 262144K cma-reserved, 0K highmem)
+[    0.013740] devtmpfs: initialized
+[    0.033907] VFP support v0.3: implementor 41 architecture 2 part 30 variant 7 rev 3
+[    0.034939] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.034975] posixtimers hash table entries: 2048 (order: 2, 16384 bytes, linear)
+[    0.035075] futex hash table entries: 1024 (65536 bytes on 1 NUMA nodes, total 64 KiB, linear).
+[    0.041559] pinctrl core: initialized pinctrl subsystem
+[    0.043006] DMI not present or invalid.
+[    0.044061] NET: Registered PF_NETLINK/PF_ROUTE protocol family
+[    0.047570] DMA: preallocated 256 KiB pool for atomic coherent allocations
+[    0.049719] thermal_sys: Registered thermal governor 'step_wise'
+[    0.049806] cpuidle: using governor menu
+[    0.050630] hw-breakpoint: Failed to enable monitor mode on CPU 0.
+[    0.052702] pstore: Using crash dump compression: deflate
+[    0.052723] printk: legacy console [ramoops-1] enabled
+[    0.052929] pstore: Registered ramoops as persistent store backend
+[    0.052943] ramoops: using 0x80000@0x37f80000, ecc: 0
+[    0.066166] /soc/camss@fda00000: Fixed dependency cycle(s) with /soc/cci@fda0c000/i2c-bus@0/camera@10
+[    0.066496] /soc/usb@f9a55000: Fixed dependency cycle(s) with /soc/usb@f9a55000/ulpi/phy
+[    0.066582] /soc/usb@f9a55000/ulpi/phy: Fixed dependency cycle(s) with /soc/usb@f9a55000
+[    0.067107] /soc/cci@fda0c000/i2c-bus@0/camera@10: Fixed dependency cycle(s) with /soc/camss@fda00000
+[    0.067959] /soc/camss@fda00000: Fixed dependency cycle(s) with /soc/cci@fda0c000/i2c-bus@0/camera@10
+[    0.075631] /soc/usb@f9a55000: Fixed dependency cycle(s) with /soc/usb@f9a55000/ulpi/phy
+[    0.075724] /soc/usb@f9a55000/ulpi/phy: Fixed dependency cycle(s) with /soc/usb@f9a55000
+[    0.089597] /soc/cci@fda0c000/i2c-bus@0/camera@10: Fixed dependency cycle(s) with /soc/camss@fda00000
+[    0.094797] kprobes: kprobe jump-optimization is enabled. All kprobes are optimized if possible.
+[    0.104945] SCSI subsystem initialized
+[    0.105287] libata version 3.00 loaded.
+[    0.105751] usbcore: registered new interface driver usbfs
+[    0.105854] usbcore: registered new interface driver hub
+[    0.105934] usbcore: registered new device driver usb
+[    0.106529] qcom_scm: convention: smc legacy
+[    0.107436] Advanced Linux Sound Architecture Driver Initialized.
+[    0.109505] clocksource: Switched to clocksource arch_sys_counter
+[    0.241183] VFS: Disk quotas dquot_6.6.0
+[    0.241242] VFS: Dquot-cache hash table entries: 1024 (order 0, 4096 bytes)
+[    0.258512] NET: Registered PF_INET protocol family
+[    0.258853] IP idents hash table entries: 8192 (order: 4, 65536 bytes, linear)
+[    0.260701] tcp_listen_portaddr_hash hash table entries: 512 (order: 0, 4096 bytes, linear)
+[    0.260743] Table-perturb hash table entries: 65536 (order: 6, 262144 bytes, linear)
+[    0.260861] TCP established hash table entries: 4096 (order: 2, 16384 bytes, linear)
+[    0.260935] TCP bind hash table entries: 4096 (order: 4, 65536 bytes, linear)
+[    0.261081] TCP: Hash tables configured (established 4096 bind 4096)
+[    0.261229] UDP hash table entries: 256 (order: 1, 14336 bytes, linear)
+[    0.261284] UDP-Lite hash table entries: 256 (order: 1, 14336 bytes, linear)
+[    0.261504] NET: Registered PF_UNIX/PF_LOCAL protocol family
+[    0.263823] Initialise system trusted keyrings
+[    0.264654] Trying to unpack rootfs image as initramfs...
+[    0.269777] workingset: timestamp_bits=14 max_order=18 bucket_order=4
+[    0.270777] Key type asymmetric registered
+[    0.270803] Asymmetric key parser 'x509' registered
+[    0.270919] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 248)
+[    0.271294] io scheduler mq-deadline registered
+[    0.271316] io scheduler kyber registered
+[    0.297283] msm_serial f991f000.serial: msm_serial: detected port #0
+[    0.297424] msm_serial f991f000.serial: uartclk = 7372800
+[    0.298302] f991f000.serial: ttyMSM0 at MMIO 0xf991f000 (irq = 33, base_baud = 460800) is a MSM
+[    0.298412] msm_serial: console setup on port #0
+[    0.298507] printk: legacy console [ttyMSM0] enabled
+[    0.299828] msm_serial: driver initialized
+[    0.318862] brd: module loaded
+[    0.331702] loop: module loaded
+[    0.332759] zram: Added device: zram0
+[    0.333702] SCSI Media Changer driver v0.25 
+[    0.334517] spmi_pmic_arb fc4cf000.spmi: PMIC arbiter version v1 (0x20000002)
+[    0.348542] SLIP: version 0.8.4-NET3.019-NEWTTY (dynamic channels, max=256) (6 bit encapsulation enabled).
+[    0.348582] CSLIP: code copyright 1989 Regents of the University of California.
+[    0.350285] usbcore: registered new interface driver cdc_acm
+[    0.350320] cdc_acm: USB Abstract Control Model driver for USB modems and ISDN adapters
+[    0.355230] rtc-pm8xxx fc4cf000.spmi:pm8226@0:rtc@6000: registered as rtc0
+[    0.355331] rtc-pm8xxx fc4cf000.spmi:pm8226@0:rtc@6000: setting system clock to 1970-01-01T00:17:45 UTC (1065)
+[    0.355506] i2c_dev: i2c /dev entries driver
+[    0.355929] i2c_qup f9924000.i2c: using default clock-frequency 100000
+[    0.355964] i2c_qup f9924000.i2c: 
+[    0.355964]  tx channel not available
+[    0.357410] i2c_qup f9927000.i2c: using default clock-frequency 100000
+[    0.357450] i2c_qup f9927000.i2c: 
+[    0.357450]  tx channel not available
+[    0.362024] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: Initializing SMBB rev 1
+[    0.362184] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: qcom,fast-charge-high-threshold-voltage above safe value, clamping at 4230000
+[    0.375868] device-mapper: ioctl: 4.50.0-ioctl (2025-04-28) initialised: dm-devel@lists.linux.dev
+[    0.376991] sdhci: Secure Digital Host Controller Interface driver
+[    0.377011] sdhci: Copyright(c) Pierre Ossman
+[    0.377025] sdhci-pltfm: SDHCI platform and OF driver helper
+[    0.377559] hid: raw HID events driver (C) Jiri Kosina
+[    0.377718] usbcore: registered new interface driver usbhid
+[    0.377736] usbhid: USB HID core driver
+[    0.379384] hw perfevents: enabled with armv7_cortex_a7 PMU driver, 5 (8000000f) counters available
+[    0.462417] NET: Registered PF_PACKET protocol family
+[    0.462548] Key type dns_resolver registered
+[    0.463098] Registering SWP/SWPB emulation handler
+[    0.482213] Loading compiled-in X.509 certificates
+[    1.140082] Freeing initrd memory: 11100K
+[    1.171636] Loaded X.509 cert 'Build time autogenerated kernel key: c7bcbfb5d6dc0a8f019f1528c1aec2ef368ba690'
+[    1.210357] qcom-smsm smsm: mbox_request_channel: can't parse "mboxes" property for index 0: -2
+[    1.210421] qcom-smsm smsm: mbox_request_channel: can't parse "mboxes" property for index 4: -2
+[    1.248754] msm_hsusb f9a55000.usb: Failed to create device link (0x180) with supplier remoteproc:smd-edge:rpm-requests:clock-controller for /soc/usb@f9a55000/ulpi/phy
+[    1.250280] msm_hsusb f9a55000.usb: Failed to create device link (0x180) with supplier remoteproc for /soc/usb@f9a55000/ulpi/phy
+[    1.277695] msm_hsusb f9a55000.usb: Failed to create device link (0x180) with supplier remoteproc:smd-edge:rpm-requests:clock-controller for /soc/usb@f9a55000/ulpi/phy
+[    1.282224] s1: Bringing 0uV into 1050000-1050000uV
+[    1.282807] s3: Bringing 0uV into 1300000-1300000uV
+[    1.283346] s4: Bringing 0uV into 1800000-1800000uV
+[    1.283911] s5: Bringing 0uV into 1150000-1150000uV
+[    1.284454] l3: Bringing 0uV into 750000-750000uV
+[    1.284997] l4: Bringing 0uV into 1200000-1200000uV
+[    1.285548] l5: Bringing 0uV into 1200000-1200000uV
+[    1.286084] l6: Bringing 0uV into 1800000-1800000uV
+[    1.286649] l7: Bringing 0uV into 1850000-1850000uV
+[    1.287383] l13: Bringing 0uV into 1800000-1800000uV
+[    1.288135] l8: Bringing 0uV into 1800000-1800000uV
+[    1.288767] l9: Bringing 0uV into 2050000-2050000uV
+[    1.289351] l10: Bringing 0uV into 1800000-1800000uV
+[    1.290013] l12: Bringing 0uV into 1800000-1800000uV
+[    1.290625] l14: Bringing 0uV into 2750000-2750000uV
+[    1.291204] l15: Bringing 0uV into 2850000-2850000uV
+[    1.291810] l16: Bringing 0uV into 3000000-3000000uV
+[    1.292408] l17: Bringing 0uV into 2950000-2950000uV
+[    1.293015] l18: Bringing 0uV into 2950000-2950000uV
+[    1.293615] l19: Bringing 0uV into 2850000-2850000uV
+[    1.294225] l20: Bringing 0uV into 3075000-3075000uV
+[    1.294882] l21: Bringing 0uV into 1850000-1850000uV
+[    1.295506] l22: Bringing 0uV into 1800000-1800000uV
+[    1.295664] ocmem fdd00000.sram: 2 ports, 1 regions, 2 macros, not interleaved
+[    1.296142] l23: Bringing 0uV into 1800000-1800000uV
+[    1.296791] l24: Bringing 0uV into 1300000-1300000uV
+[    1.297583] l25: Bringing 0uV into 1775000-1775000uV
+[    1.298328] l27: Bringing 0uV into 2050000-2050000uV
+[    1.299087] l28: Bringing 0uV into 2000000-2000000uV
+[    1.323240] input: GPIO Buttons as /devices/platform/gpio-keys/input/input0
+[    1.362357] mmc1: SDHCI controller on f98a4900.mmc [f98a4900.mmc] using ADMA
+[    1.369648] mmc0: SDHCI controller on f9824900.mmc [f9824900.mmc] using ADMA
+[    1.381047] clk: Not disabling unused clocks
+[    1.381079] PM: genpd: Not disabling unused power domains
+[    1.382163] ALSA device list:
+[    1.382188]   No soundcards found.
+[    1.391593] Freeing unused kernel image (initmem) memory: 1024K
+[    1.392087] Run /init as init process
+[    1.392106]   with arguments:
+[    1.392123]     /init
+[    1.392137]     splash
+[    1.392152]   with environment:
+[    1.392166]     HOME=/
+[    1.392180]     TERM=linux
+[    1.392194]     pmos_boot_uuid=UUID-REDACTED
+[    1.392210]     pmos_root_uuid=UUID-REDACTED
+[    1.392226]     pmos_rootfsopts=defaults
+[    1.400178] mmc1: new high speed SDHC card at address 1234
+[    1.401253] mmcblk1: mmc1:1234 SA16G 14.6 GiB
+[    1.405288]  mmcblk1: p1 p2
+[    1.435351] mmc0: new HS200 MMC card at address 0001
+[    1.436497] mmcblk0: mmc0:0001 8WMB3R 7.28 GiB
+[    1.445549]  mmcblk0: p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27 p28 p29
+[    1.463245] mmcblk0boot0: mmc0:0001 8WMB3R 4.00 MiB
+[    1.466643] mmcblk0boot1: mmc0:0001 8WMB3R 4.00 MiB
+[    1.469952] mmcblk0rpmb: mmc0:0001 8WMB3R 512 KiB, chardev (243:0)
+[    1.530864] syslogd started: BusyBox v1.38.0
+[    1.541748] [pmOS-rd]:   ❬❬ PMOS STAGE 1 ❭❭
+[    1.541801] [pmOS-rd]: initramfs version: 3.12.9-r0
+[    1.541834] [pmOS-rd]:   ❬❬ PMOS STAGE 2 ❭❭
+[    1.573811] udevd[129]: starting version 3.2.14
+[    4.709549] random: crng init done
+[    4.718678] udevd[130]: starting eudev-3.2.14
+[    4.969427] udevd[137]: ctx=0xb6e9ed20 path=/lib/modules/6.16.12/kernel/drivers/remoteproc/qcom_pil_info.ko.zst error=No such file or directory
+[    5.025929] udevd[140]: ctx=0xb6e9ed20 path=/lib/modules/6.16.12/kernel/drivers/iio/adc/qcom-vadc-common.ko.zst error=No such file or directory
+[    5.057325] simple-framebuffer 400000.framebuffer: [drm] preferring "memory-region" over "reg" property
+[    5.071008] [drm] Initialized simpledrm 1.0.0 for 400000.framebuffer on minor 0
+[    5.082400] Console: switching to colour frame buffer device 60x53
+[    5.087710] simple-framebuffer 400000.framebuffer: [drm] fb0: simpledrmdrmfb frame buffer device
+[    5.259192] udevd[133]: ctx=0xb6e9ed20 path=/lib/modules/6.16.12/kernel/drivers/remoteproc/qcom_pil_info.ko.zst error=No such file or directory
+[    5.274451] udevd[144]: ctx=0xb6e9ed20 path=/lib/modules/6.16.12/kernel/drivers/slimbus/slimbus.ko.zst error=No such file or directory
+[    5.279084] udevd[132]: ctx=0xb6e9ed20 path=/lib/modules/6.16.12/kernel/sound/soc/qcom/snd-soc-qcom-common.ko.zst error=No such file or directory
+[    5.279909] udevd[133]: ctx=0xb6e9ed20 path=/lib/modules/6.16.12/kernel/drivers/remoteproc/qcom_pil_info.ko.zst error=No such file or directory
+[    5.304357] rmi4_i2c 1-004b: registering I2C-connected sensor
+[    5.450335] rmi4_f01 rmi4-00.fn01: found RMI device, manufacturer: Synaptics, product: PLG0248-01, fw id: 1633974
+[    5.473380] input: Synaptics PLG0248-01 as /devices/platform/soc/f9927000.i2c/i2c-1/1-004b/rmi4-00/input/input1
+[    5.626252] [pmOS-rd]:   Setting up USB gadget through configfs
+[    5.701359] configfs-gadget.g1 gadget.0: HOST MAC XX:XX:XX:XX:XX:XX
+[    5.701398] configfs-gadget.g1 gadget.0: MAC XX:XX:XX:XX:XX:XX
+[    5.702339] l20: voltage operation not allowed
+[    5.759746] [pmOS-rd]: Trying to start server with parameters: Server IP addr: 172.16.42.1:67, client IP addr: 172.16.42.2, interface: usb0
+[    5.769731] [pmOS-rd]: Setting framebuffer mode to: U:480x854p-0
+[    7.624362] [pmOS-rd]: Trying to mount subpartitions for 10 seconds...
+[    8.469561] [pmOS-rd]: Unable to resize root partition: failed to find qualifying partition
+[    8.481280] [pmOS-rd]: Auto-repair and check 'ext' filesystem (/dev/mmcblk1p2)
+[    8.497636] [pmOS-rd]: pmOS_root: clean, 22700/1845888 files, 736784/3709696 blocks
+[    8.912923] [pmOS-rd]: Resize 'ext4' root filesystem (/dev/mmcblk1p2)
+[    8.926320] [pmOS-rd]: resize2fs 1.47.4 (6-Mar-2025)
+[    8.929957] [pmOS-rd]: The filesystem is already 3709696 (4k) blocks long.  Nothing to do!
+[    8.941581] [pmOS-rd]: Mount root partition (/dev/mmcblk1p2) to /sysroot (read-write) with options defaults
+[    9.147259] EXT4-fs (mmcblk1p2): mounted filesystem UUID-REDACTED r/w with ordered data mode. Quota mode: none.
+[    9.205660] [pmOS-rd]: Switching root
+[    9.602929] syslogd exiting
+[   12.292457] udevd[689]: starting version 3.2.14
+[   12.485220] udevd[689]: starting eudev-3.2.14
+[   12.888976] qcom_wled: module verification failed: signature and/or required key missing - tainting kernel
+[   12.899187] qcom,wled fc4cf000.spmi:pm8226@1:wled@d800: error -ENXIO: IRQ ovp not found
+[   12.926507] l3: unsupportable voltage range: 1287500-1150000uV
+[   12.930165] l16: voltage operation not allowed
+[   12.930357] remoteproc remoteproc0: fb204000.remoteproc is available
+[   12.932392] input: pm8941_pwrkey as /devices/platform/soc/fc4cf000.spmi/spmi-0/0-00/fc4cf000.spmi:pm8226@0:pon@800/fc4cf000.spmi:pm8226@0:pon@800:pwrkey/input/input2
+[   12.942998] input: pm8941_resin as /devices/platform/soc/fc4cf000.spmi/spmi-0/0-00/fc4cf000.spmi:pm8226@0:pon@800/fc4cf000.spmi:pm8226@0:pon@800:resin/input/input3
+[   13.283545] input: regulator-haptic as /devices/platform/vibrator/input/input4
+[   13.323094] mc: Linux media interface: v0.10
+[   13.336833] remoteproc remoteproc1: adsp is available
+[   13.338226] remoteproc remoteproc1: Direct firmware load for qcom/msm8926/microsoft/superman/adsp.mbn failed with error -2
+[   13.338258] remoteproc remoteproc1: powering up adsp
+[   13.338400] remoteproc remoteproc1: Direct firmware load for qcom/msm8926/microsoft/superman/adsp.mbn failed with error -2
+[   13.338420] remoteproc remoteproc1: request_firmware failed: -2
+[   13.343005] /soc/camss@fda00000: Fixed dependency cycle(s) with /soc/cci@fda0c000/i2c-bus@0/camera@10
+[   13.356712] /soc/cci@fda0c000/i2c-bus@0/camera@10: Fixed dependency cycle(s) with /soc/camss@fda00000
+[   13.367319] remoteproc remoteproc2: fc880000.remoteproc is available
+[   13.500844] remoteproc remoteproc0: powering up fb204000.remoteproc
+[   13.522764] videodev: Linux video capture interface: v2.00
+[   13.572100] NET: Registered PF_QIPCRTR protocol family
+[   13.620294] EXT4-fs (mmcblk1p2): re-mounted UUID-REDACTED.
+[   13.648656] remoteproc remoteproc0: Booting fw image qcom/msm8926/microsoft/superman/wcnss.mbn, size 4942024
+[   13.723202] ccs: loading out-of-tree module taints kernel.
+[   13.738346] ccs 2-0010: Direct firmware load for ccs/smiapp-sensor-00-8658-02.fw failed with error -2
+[   13.738500] ccs 2-0010: Direct firmware load for ccs/smiapp-module-0c-563a-0302.fw failed with error -2
+[   13.796491] ccs 2-0010: SMIA built-in AF actuator at reg 0x0d80
+[   13.997344] EXT2-fs (mmcblk1p1): warning: mounting unchecked fs, running e2fsck is recommended
+[   14.436671] remoteproc remoteproc0: remote processor fb204000.remoteproc is now up
+[   14.817963] qcom_wcnss_ctrl remoteproc0:smd-edge.WCNSS_CTRL.-1.-1: WCNSS Version 1.5 1.2
+[   15.609623] cfg80211: Loading compiled-in X.509 certificates for regulatory database
+[   15.628531] Bluetooth: Core ver 2.22
+[   15.628795] NET: Registered PF_BLUETOOTH protocol family
+[   15.628818] Bluetooth: HCI device and connection manager initialized
+[   15.628863] Bluetooth: HCI socket layer initialized
+[   15.628884] Bluetooth: L2CAP socket layer initialized
+[   15.628939] Bluetooth: SCO socket layer initialized
+[   15.632782] Loaded X.509 cert 'sforshee: 00b28ddf47aef9cea7'
+[   15.634552] Loaded X.509 cert 'wens: 61c038651aabdcf94bd0ac7ff06c7248db18c600'
+[   16.013443] wcn36xx: mac address: XX:XX:XX:XX:XX:XX
+[   16.679738] NET: Registered PF_INET6 protocol family
+[   16.681507] Segment Routing with IPv6
+[   16.681569] In-situ OAM (IOAM) with IPv6
+[   19.905889] zram0: detected capacity change from 0 to 2267136
+[   19.928099] Adding 1133564k swap on /dev/zram0.  Priority:300 extents:1 across:1133564k SS
+[   20.527213] Bluetooth: BNEP (Ethernet Emulation) ver 1.3
+[   20.527251] Bluetooth: BNEP filters: protocol multicast
+[   20.527279] Bluetooth: BNEP socket layer initialized
+[   20.537483] Bluetooth: MGMT ver 1.23
+[   20.560320] NET: Registered PF_ALG protocol family
+[   32.480282] platform sound: deferred probe pending: msm-snd-apq8096: MultiMedia1: error getting cpu dai name
+[   34.601310] remoteproc remoteproc2: powering up fc880000.remoteproc
+[   34.627587] remoteproc remoteproc2: Booting fw image qcom/msm8926/microsoft/superman/mba.b00, size 236400
+[   39.089629] qcom-q6v5-mss fc880000.remoteproc: MBA booted without debug policy, loading mpss
+[   39.242500] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   39.242537] wcn36xx: ERROR hal_start response failed err=-5
+[   39.242548] wcn36xx: ERROR Failed to start chip
+[   39.489003] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   39.489040] wcn36xx: ERROR hal_start response failed err=-5
+[   39.489051] wcn36xx: ERROR Failed to start chip
+[   40.180653] zram0: detected capacity change from 2267136 to 0
+[   40.297965] zram0: detected capacity change from 0 to 2097152
+[   40.318318] Adding 1048572k swap on /dev/zram0.  Priority:100 extents:1 across:1048572k SS
+[   40.943317] remoteproc remoteproc2: remote processor fc880000.remoteproc is now up
+[   41.450696] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   41.450741] wcn36xx: ERROR hal_start response failed err=-5
+[   41.450756] wcn36xx: ERROR Failed to start chip
+[   41.835469] wwan wwan0: port wwan0at0 attached
+[   41.838877] wwan wwan0: port wwan0at1 attached
+[   41.883789] wwan wwan0: port wwan0qmi0 attached
+[   42.404897] adreno fdb00000.gpu: no display controller enabled: headless GPU
+[   42.408190] [drm] using 128m VRAM carveout
+[   42.416523] msm msm: [drm:msm_drm_bind [msm]] VRAM: 27900000->2f900000
+[   42.418605] adreno fdb00000.gpu: supply vdd not found, using dummy regulator
+[   42.418966] adreno fdb00000.gpu: supply vddcx not found, using dummy regulator
+[   42.419255] adreno fdb00000.gpu: [drm:msm_devfreq_init [msm]] *ERROR* Couldn't initialize GPU devfreq
+[   42.421199] msm msm: [drm:msm_gpu_init [msm]] 3.0.5.18: no IOMMU, fallback to VRAM carveout!
+[   42.422511] msm msm: [drm:a3xx_gpu_init [msm]] *ERROR* No memory protection without IOMMU
+[   42.423085] msm msm: bound fdb00000.gpu (ops a3xx_ops [msm])
+[   42.424624] [drm] Initialized msm 1.12.0 for msm on minor 1
+[   43.239694] file system registered
+[   43.357773] read descriptors
+[   43.357812] read strings
+[   43.837162] configfs-gadget.cheip gadget.0: HOST MAC XX:XX:XX:XX:XX:XX
+[   43.837195] configfs-gadget.cheip gadget.0: MAC XX:XX:XX:XX:XX:XX
+[   43.837550] l20: voltage operation not allowed
+[   44.349616] msm msm: [drm:adreno_request_fw [msm]] loaded qcom/a330_pm4.fw from new location
+[   44.351363] msm msm: [drm:adreno_request_fw [msm]] loaded qcom/a330_pfp.fw from new location
+[   44.351659] cheip: gpu clock source set to 450000000 (ret 0), reads 2147483647
+[   47.958290] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   47.958331] wcn36xx: ERROR hal_start response failed err=-5
+[   47.958342] wcn36xx: ERROR Failed to start chip
+[   52.269603] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   52.269641] wcn36xx: ERROR hal_start response failed err=-5
+[   52.269652] wcn36xx: ERROR Failed to start chip
+[   54.165186] remoteproc remoteproc0: stopped remote processor fb204000.remoteproc
+[   57.170415] remoteproc remoteproc0: powering up fb204000.remoteproc
+[   57.374069] remoteproc remoteproc0: Booting fw image qcom/msm8926/microsoft/superman/wcnss.mbn, size 4942024
+[   58.223484] remoteproc remoteproc0: remote processor fb204000.remoteproc is now up
+[   58.335107] qcom_wcnss_ctrl remoteproc0:smd-edge.WCNSS_CTRL.-1.-1: WCNSS Version 1.5 1.2
+[   58.407479] wcn36xx: mac address: XX:XX:XX:XX:XX:XX
+[   58.568267] Bluetooth: MGMT ver 1.23
+[   60.651248] wcn36xx: firmware WLAN version 'WCN v2.0 RadioPhy vUnknown with 19.2MHz XO' and CRM version 'MSM8626-PR_1_6-00336'
+[   60.651283] wcn36xx: firmware API 1.5.1.2, 41 stations, 2 bssids
+[   68.640651] wlan0: authenticate with XX:XX:XX:XX:XX:XX (local address=XX:XX:XX:XX:XX:XX)
+[   68.640694] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 1/3)
+[   68.643103] wlan0: authenticated
+[   68.643604] wcn36xx fb204000.remoteproc:smd-edge:wcnss:wifi wlan0: WEP/TKIP use, limiting to legacy
+[   68.649674] wlan0: associate with XX:XX:XX:XX:XX:XX (try 1/3)
+[   68.652545] wlan0: RX AssocResp from XX:XX:XX:XX:XX:XX (capab=0x431 status=0 aid=3)
+[   68.697099] wlan0: associated
+[  105.067097] remoteproc remoteproc1: powering up adsp
+[  105.298590] remoteproc remoteproc1: Booting fw image qcom/msm8926/microsoft/superman/adsp.mbn, size 8447961
+[  105.793193] remoteproc remoteproc1: remote processor adsp is now up
+[  105.850709] qcom,slim-ngd-ctrl fe12f000.slim-ngd: SLIM SAT: Rcvd master capability
+[  105.852020] qcom,slim-ngd-ctrl fe12f000.slim-ngd: SLIM controller Registered
+[  112.300906] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.1: Direct firmware load for qcom/sensors/sns.reg-microsoft,moneypenny failed with error -2
+[  112.301117] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.1: Direct firmware load for qcom/sensors/sns.reg failed with error -2
+[  112.301147] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.1: Failed to load fw from: qcom/sensors/sns.reg*
+[  112.301168] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.1: error -ENOENT: qcom_sns_reg probe failed!
+[  112.301190] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.1: probe with driver qcom_sns_reg.qcom-sns-reg failed with error -2
+[  112.314584] qcom,apr remoteproc1:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:3
+[  112.314855] qcom,apr remoteproc1:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:4
+[  112.315039] qcom,apr remoteproc1:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:7
+[  112.315224] qcom,apr remoteproc1:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:8
+[  117.780398] wcd9306-slim 217:e0:1:0: Tapan codec, chip id 01 00 03 01, version 1
+[  122.479535] qcom_smgr 5-6: Failed to get available sensors: -ETIMEDOUT
+[  122.479567] qcom_smgr 5-6: probe with driver qcom_smgr failed with error -110
+[  137.484586] wcd9306-slim 217:e0:1:0: WCD9302 detected (version 1, fuses 0x0f 0x3c)
+[  137.504530] wcd9306-slim 217:e0:1:0: ASoC: mux SLIM TX3 MUX has no paths
+[  137.504570] wcd9306-slim 217:e0:1:0: ASoC: mux SLIM TX4 MUX has no paths
+[ 3362.913012] ccs 2-0010: subdev smiapp binner 2-0010, pad 0, index 0
+[ 3362.913053] ccs 2-0010: subdev smiapp binner 2-0010, pad 1, index 0
+[ 3362.914621] ccs 2-0010: subdev smiapp pixel_array 2-0010, pad 0, index 0
+[ 3362.916427] ccs 2-0010: subdev smiapp scaler 2-0010, pad 0, index 0
+[ 3362.916451] ccs 2-0010: subdev smiapp scaler 2-0010, pad 1, index 0
+[ 3362.916465] ccs 2-0010: found index 0, i 12, code 300a
+[ 4400.748316] wlan0: authenticate with XX:XX:XX:XX:XX:XX (local address=XX:XX:XX:XX:XX:XX)
+[ 4400.748359] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 1/3)
+[ 4400.763947] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 2/3)
+[ 4400.819211] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 3/3)
+[ 4400.867724] wlan0: authentication with XX:XX:XX:XX:XX:XX timed out
+[ 4411.442517] l20: voltage operation not allowed
+[ 4415.487121] IPv6: ipv6_create_tempaddr: regeneration time exceeded - disabled temporary address support
+[ 4445.871543] wlan0: authenticate with XX:XX:XX:XX:XX:XX (local address=XX:XX:XX:XX:XX:XX)
+[ 4445.871576] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 1/3)
+[ 4445.882691] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 2/3)
+[ 4445.894081] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 3/3)
+[ 4445.905205] wlan0: authentication with XX:XX:XX:XX:XX:XX timed out
+[ 4448.344970] wlan0: authenticate with XX:XX:XX:XX:XX:XX (local address=XX:XX:XX:XX:XX:XX)
+[ 4448.345011] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 1/3)
+[ 4448.349702] wlan0: authenticated
+[ 4448.351003] wcn36xx fb204000.remoteproc:smd-edge:wcnss:wifi wlan0: WEP/TKIP use, limiting to legacy
+[ 4448.359731] wlan0: associate with XX:XX:XX:XX:XX:XX (try 1/3)
+[ 4448.363719] wlan0: RX AssocResp from XX:XX:XX:XX:XX:XX (capab=0x431 status=0 aid=2)
+[ 4448.408588] wlan0: associated
+[ 4476.310548] wlan0: deauthenticated from XX:XX:XX:XX:XX:XX (Reason: 3=DEAUTH_LEAVING)
+[ 4478.071039] wlan0: authenticate with XX:XX:XX:XX:XX:XX (local address=XX:XX:XX:XX:XX:XX)
+[ 4478.071074] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 1/3)
+[ 4478.179553] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 2/3)
+[ 4478.190760] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 3/3)
+[ 4478.201972] wlan0: authentication with XX:XX:XX:XX:XX:XX timed out
+[ 4492.585375] wlan0: authenticate with XX:XX:XX:XX:XX:XX (local address=XX:XX:XX:XX:XX:XX)
+[ 4492.585416] wlan0: send auth to XX:XX:XX:XX:XX:XX (try 1/3)
+[ 4492.587318] wlan0: authenticated
+[ 4492.601794] wcn36xx fb204000.remoteproc:smd-edge:wcnss:wifi wlan0: WEP/TKIP use, limiting to legacy
+[ 4492.609770] wlan0: associate with XX:XX:XX:XX:XX:XX (try 1/3)
+[ 4492.613738] wlan0: RX AssocResp from XX:XX:XX:XX:XX:XX (capab=0x431 status=0 aid=1)
+[ 4492.658735] wlan0: associated
