@@ -260,7 +260,9 @@ function espState(ok, label) {
   $("#esp-state").textContent = label;
 }
 
-$("#esp-install").addEventListener("click", () => installMenu(false));
+// both buttons copy the 735/830/640 bootloader onto the phone: never on a
+// Lumia we do not support (a Lumia 820, another chip, got it this way)
+$("#esp-install").addEventListener("click", () => { if (modelGate()) installMenu(false); });
 $("#esp-default").addEventListener("click", () => { if (modelGate()) installMenu(true); });
 async function installMenu(makeDefault) {
   try {

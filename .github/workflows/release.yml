@@ -270,10 +270,25 @@ jobs:
           mkdir -p device-packages "$APORTS/cheip"
           python3 tools/device_packages.py list > device-packages/list.txt
           cat device-packages/list.txt
+          # Device packages depend on cheip-shell (and the UI), which the
+          # release job builds, not this one. pmbootstrap builds dependencies
+          # first even with -i, so empty stand-ins with those names are built
+          # here and thrown away: the device package keeps its real depends=.
+          # (0.6.41: "dependency not found"; 0.6.42 with the real aports: the
+          # shell's own build failed in this job)
+          for p in cheip-shell postmarketos-ui-cheip; do
+            rm -rf "$APORTS/cheip/$p" && mkdir -p "$APORTS/cheip/$p"
+            printf '%s\n' "pkgname=$p" "pkgver=0.0.0" "pkgrel=0" "pkgdesc=\"stand-in for building device packages\"" \
+              "url=https://github.com/cheipstudio-cmyk/cheip-os" "arch=\"noarch\"" "license=\"GPL-3.0-or-later\"" "options=\"!check\"" \
+              'package() { install -Dm644 /dev/null "$pkgdir/usr/share/doc/$pkgname/stand-in"; }' > "$APORTS/cheip/$p/APKBUILD"
+          done
           while read -r code arch dir; do
             pkg="cheip-device-$code"
             rm -rf "$APORTS/cheip/$pkg" && cp -r "$dir" "$APORTS/cheip/$pkg"
-            if pmbootstrap checksum "$pkg" && { pmbootstrap build -i "$pkg" || pmbootstrap build "$pkg"; }; then
+            # sources kept in a files/ folder next to the APKBUILD (S4, Nexus 5):
+            # abuild looks for them beside it, so "abuild checksum" failed
+            if [ -d "$dir/files" ]; then cp -r "$dir"/files/. "$APORTS/cheip/$pkg/"; fi
+            if pmbootstrap checksum "$pkg" && pmbootstrap build -i "$pkg"; then
               f=$(find "$WORK"/packages -name "$pkg-[0-9]*.apk" | head -n 1)
               if [ -n "$f" ]; then mkdir -p "device-packages/$arch" && cp "$f" "device-packages/$arch/" && echo "::notice::$pkg built"; fi
             else

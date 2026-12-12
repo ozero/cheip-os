@@ -371,7 +371,8 @@ export component AppWindow inherits Window {
     AppOptsPage {
         x: AppOpts.open ? 0px : root.width;
         animate x { duration: Theme.spatial; easing: Theme.ease; }
-        width: root.width; height: root.height;
+        // clear of the 3-button bar: at the side when sideways, at the bottom upright
+        width: root.width - root.side-w; height: root.height - root.bottom-h;
         visible: self.x < root.width - 1px;
     }
 
@@ -433,6 +434,7 @@ export component AppWindow inherits Window {
                 if (Files.view != "home") { Files.open-home(); return; }
             }
             if (Shell.app-id == "browser" && WebG.can-back && !(WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.back(); return; }
+            if (Shell.app-id == "messages" && (Msg.sel-threads > 0 || Msg.sel-msgs > 0)) { Msg.clear-selection(); return; }
             if (Shell.app-id == "messages" && Msg.open-number != "") { Msg.close-thread(); return; }
             if (Shell.app-id == "store" && StoreG.detail-open) { StoreG.detail-open = false; return; }
             if (Shell.app-id == "browser" && (WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.editing = false; WebG.tabs-open = false; WebG.menu-open = false; return; }
@@ -565,7 +567,7 @@ export component AppWindow inherits Window {
     // landscape phone: recents on top, home, back at the bottom
     if root.unlocked && !root.kb-open && Sys.nav-buttons && root.side-w > 0px && !(DetoxG.active && !Shell.app-open): Rectangle {
         x: root.width - root.side-w; width: root.side-w; y: 0; height: root.height;
-        background: Shell.app-open ? Theme.surface : transparent;
+        background: Shell.app-open || AppOpts.open ? Theme.surface : transparent;
         VerticalLayout {
             padding-top: 40px; padding-bottom: 24px; alignment: space-around;
             NavKey {
@@ -599,7 +601,7 @@ export component AppWindow inherits Window {
     }
     if root.unlocked && !root.kb-open && Sys.nav-buttons && root.side-w == 0px && !(DetoxG.active && !Shell.app-open): Rectangle {
         y: root.height - root.nav-h; height: root.nav-h;
-        background: Shell.app-open ? Theme.surface : transparent;
+        background: Shell.app-open || AppOpts.open ? Theme.surface : transparent;
         // a wide screen keeps the keys together in the middle, not spread out
         HorizontalLayout {
             padding-left: 36px; padding-right: 36px;

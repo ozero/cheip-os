@@ -149,7 +149,7 @@
   ],
   [
    "devices",
-   "\\b(samsung|galaxy|xiaomi|redmi|poco|realme|oppo|huawei|motorola|moto|lg|nokia|oneplus|pixel|htc|sony|lenovo|asus|zte|tablet|ipad|iphone|lumia|device|port|supported|support my|rom|dispositiv|quando)\\b"
+   "\\b(samsung|galaxy|xiaomi|redmi|poco|realme|oppo|huawei|motorola|moto|lg|nokia|oneplus|pixel|htc|sony|lenovo|asus|zte|tablet|ipad|iphone|lumia|supported|support my|dispositiv|quando)\\b"
   ],
   [
    "install",

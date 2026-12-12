@@ -41,14 +41,16 @@ jobs:
         working-directory: shell
         run: |
           B=target/release/cheip-screens
-          for app in maps novagram code; do
+          for app in maps novagram code remote; do
             CHEIP_ONLY=$app $B ../screens-$app || true
             CHEIP_ONLY=$app CHEIP_W=1280 CHEIP_H=720 $B ../screens-$app-wide || true
           done
           mkdir -p ../screens-apps
-          for d in ../screens-maps ../screens-maps-wide ../screens-novagram ../screens-novagram-wide ../screens-code ../screens-code-wide; do
+          for d in ../screens-maps ../screens-maps-wide ../screens-novagram ../screens-novagram-wide ../screens-code ../screens-code-wide ../screens-remote ../screens-remote-wide; do
             for f in $d/*.png; do [ -f "$f" ] && cp "$f" "../screens-apps/$(basename $d | sed 's/screens-//')-$(basename $f)"; done
           done
+          # the shade, the keyboard and the app pages of the shell too, to check them anywhere
+          for f in ../screens/*contro*.png ../screens/*keyboard*.png; do [ -f "$f" ] && cp "$f" "../screens-apps/shell-$(basename $f)"; done
           ls ../screens-apps
       - name: App pictures on shell-dev (to look at them on the phone or anywhere)
         if: github.event_name == 'push'

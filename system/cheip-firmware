@@ -118,6 +118,23 @@ for r in /sys/class/remoteproc/remoteproc*; do
 	[ "$(cat "$r/state")" = running ] && echo stop > "$r/state" && echo "audio DSP stopped until Wi-Fi is up"
 done
 
+# Wi-Fi switched off on purpose: the device tree loads the Wi-Fi core and
+# wcn36xx by itself (ro2342, #144), so skipping our own modprobe was not
+# enough. Keep them out from the next boot on, and stop them now
+BL=/etc/modprobe.d/cheip-off-wifi.conf
+if off wifi; then
+	printf 'blacklist wcn36xx\nblacklist qcom_wcnss_pil\n' > "$BL"
+	modprobe -r wcn36xx 2>/dev/null
+	mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+	for r in /sys/class/remoteproc/remoteproc*; do
+		grep -qiE "pronto|wcnss" "$r/name" "$r/firmware" 2>/dev/null || continue
+		d=/sys/kernel/debug/remoteproc/$(basename "$r")/recovery
+		[ -e "$d" ] && echo disabled > "$d"
+		[ "$(cat "$r/state")" = running ] && echo stop > "$r/state" && echo "Wi-Fi core stopped (switched off on purpose)"
+	done
+else
+	rm -f "$BL"
+fi
 off wifi || modprobe qcom_wcnss_pil 2>/dev/null
 off wifi || modprobe wcn36xx 2>/dev/null
 for r in /sys/class/remoteproc/remoteproc*; do

@@ -4,32 +4,6 @@ import { Theme } from "theme.slint";
 import { Remote, Shell } from "data.slint";
 import { Icon, Icons, StatusBar, AppGear, Segmented, Field, ListRow } from "components.slint";
 
-component RKey inherits Rectangle {
-    in property <string> label;
-    in property <string> icon;
-    in property <string> key;
-    in property <bool> primary: false;
-    border-radius: ta.pressed ? self.height * 0.25 : self.height / 2;
-    background: root.primary ? Theme.primary : (ta.pressed ? Theme.container-highest : Theme.container-high);
-    animate border-radius { duration: 300ms; easing: spring(0.35); }
-    if root.icon != "": Icon { d: root.icon; size: root.height * 0.45; tint: root.primary ? Theme.on-primary : Theme.on-surface; }
-    if root.label != "": Text {
-        text: root.label; color: Theme.on-surface;
-        font-family: Theme.display; font-weight: 500;
-        font-size: root.label == "Mute" ? root.height * 0.24 : root.height * 0.45;
-    }
-    ta := TouchArea {
-        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
-        clicked => { Remote.send(root.key); }
-    }
-}
-
-component RCaption inherits Text {
-    color: Theme.on-surface-variant;
-    font-family: Theme.body; font-size: 14px; font-weight: 600;
-    horizontal-alignment: center; vertical-alignment: center;
-}
-
 component RBtn inherits Rectangle {
     in property <string> label;
     in property <bool> on: false;
@@ -48,7 +22,7 @@ component RBtn inherits Rectangle {
 // Find the code of a TV: the phone tries codes one by one, you say if the TV reacted
 component FindScreen inherits Rectangle {
     background: Theme.surface;
-    property <[string]> titles: ["Power", "Volume +", "Volume −", "Mute", "Channel +", "Channel −"];
+    property <[string]> titles: [@tr("Power"), @tr("Volume +"), @tr("Volume −"), @tr("Mute"), @tr("Channel +"), @tr("Channel −")];
     TouchArea { }
     StatusBar { y: 0; width: parent.width; }
     Rectangle {
@@ -59,7 +33,7 @@ component FindScreen inherits Rectangle {
     }
     Text {
         x: 64px; y: 34px; height: 48px; width: parent.width - 80px;
-        text: "Find my TV"; color: Theme.on-surface;
+        text: @tr("Find my TV"); color: Theme.on-surface;
         font-family: Theme.display; font-size: 22px; font-weight: 500; vertical-alignment: center;
     }
 
@@ -68,7 +42,7 @@ component FindScreen inherits Rectangle {
         y: 92px; height: root.height - 92px;
         Text {
             x: 20px; y: 0px; width: parent.width - 40px; height: 56px;
-            text: "Which brand is your TV? The codes of that brand are tried first.";
+            text: @tr("Which brand is your TV? The codes of that brand are tried first.");
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; vertical-alignment: center;
         }
         Flickable {
@@ -76,7 +50,7 @@ component FindScreen inherits Rectangle {
             viewport-height: fl.preferred-height + 24px;
             fl := VerticalLayout {
                 x: 0; width: parent.width; padding-left: 8px; padding-right: 8px;
-                ListRow { label: "I don't know"; detail: "Try the most common codes first"; clicked => { Remote.find-start(""); } }
+                ListRow { label: @tr("I don't know"); detail: @tr("Try the most common codes first"); clicked => { Remote.find-start(""); } }
                 for b[i] in Remote.brands: ListRow {
                     label: b;
                     clicked => { Remote.find-start(b); }
@@ -90,7 +64,7 @@ component FindScreen inherits Rectangle {
         y: 92px; height: root.height - 92px;
         Text {
             x: 20px; y: 8px; width: parent.width - 40px; height: 22px;
-            text: "Step " + (Remote.find-step + 1) + " of 6";
+            text: @tr("Step {} of 6", Remote.find-step + 1);
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; font-weight: 600;
         }
         Text {
@@ -101,13 +75,13 @@ component FindScreen inherits Rectangle {
         Text {
             x: 20px; y: 92px; width: parent.width - 40px; height: 150px;
             text: Remote.find-step == 0
-                ? "Point the top of the phone at the TV. The phone has just sent a code. Did the TV turn on or off?\n\nIf it turned off, turn it on again with its own remote before you answer."
-                : "The phone has just sent this key. Did the TV react (volume, mute or channel)?";
+                ? @tr("Point the top of the phone at the TV. The phone has just sent a code. Did the TV turn on or off?\n\nIf it turned off, turn it on again with its own remote before you answer.")
+                : @tr("The phone has just sent this key. Did the TV react (volume, mute or channel)?");
             color: Theme.on-surface; font-family: Theme.body; font-size: 16px; wrap: word-wrap;
         }
         if Remote.find-step == 0: Text {
             x: 20px; y: 250px; width: parent.width - 40px; height: 22px;
-            text: "Code " + (Remote.find-index + 1) + " of " + Remote.find-total;
+            text: @tr("Code {} of {}", Remote.find-index + 1, Remote.find-total);
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
         }
         Text {
@@ -115,10 +89,10 @@ component FindScreen inherits Rectangle {
             text: Remote.status; color: Theme.error;
             font-family: Theme.body; font-size: 13px; wrap: word-wrap;
         }
-        RBtn { x: 20px; y: 330px; width: parent.width - 40px; height: 56px; border-radius: 28px; label: "Yes, it worked"; on: true; fill: Theme.primary; ink: Theme.on-primary; clicked => { Remote.find-yes(); } }
+        RBtn { x: 20px; y: 330px; width: parent.width - 40px; height: 56px; border-radius: 28px; label: @tr("Yes, it worked"); on: true; fill: Theme.primary; ink: Theme.on-primary; clicked => { Remote.find-yes(); } }
         RBtn { x: 20px; y: 398px; width: parent.width - 40px; height: 56px; border-radius: 28px;
-            label: Remote.find-step == 0 ? "No, try the next code" : "No, skip this key"; clicked => { Remote.find-no(); } }
-        RBtn { x: 20px; y: 466px; width: parent.width - 40px; height: 48px; border-radius: 24px; label: "Send it again"; clicked => { Remote.find-send(); } }
+            label: Remote.find-step == 0 ? @tr("No, try the next code") : @tr("No, skip this key"); clicked => { Remote.find-no(); } }
+        RBtn { x: 20px; y: 466px; width: parent.width - 40px; height: 48px; border-radius: 24px; label: @tr("Send it again"); clicked => { Remote.find-send(); } }
     }
 
     // 2: found it, name it
@@ -126,20 +100,20 @@ component FindScreen inherits Rectangle {
         y: 92px; height: root.height - 92px;
         Text {
             x: 20px; y: 8px; width: parent.width - 40px; height: 40px;
-            text: "Found it"; color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500;
+            text: @tr("Found it"); color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500;
         }
         Text {
             x: 20px; y: 56px; width: parent.width - 40px; height: 80px;
-            text: "These keys work: " + Remote.find-worked + ".\nGive your TV a name to keep it.";
+            text: @tr("These keys work: {}.\nGive your TV a name to keep it.", Remote.find-worked);
             color: Theme.on-surface; font-family: Theme.body; font-size: 16px; wrap: word-wrap;
         }
-        nm := Field { x: 20px; y: 150px; width: parent.width - 40px; placeholder: "Name of the TV (Living room)"; }
+        nm := Field { x: 20px; y: 150px; width: parent.width - 40px; placeholder: @tr("Name of the TV (Living room)"); }
         Text {
             x: 20px; y: 214px; width: parent.width - 40px; height: 40px;
             text: Remote.status; color: Theme.error;
             font-family: Theme.body; font-size: 13px; wrap: word-wrap;
         }
-        RBtn { x: 20px; y: 262px; width: parent.width - 40px; height: 56px; border-radius: 28px; label: "Save"; on: true; fill: Theme.primary; ink: Theme.on-primary; clicked => { Remote.find-save(nm.text); } }
+        RBtn { x: 20px; y: 262px; width: parent.width - 40px; height: 56px; border-radius: 28px; label: @tr("Save"); on: true; fill: Theme.primary; ink: Theme.on-primary; clicked => { Remote.find-save(nm.text); } }
     }
 
     // 3: nothing worked
@@ -147,30 +121,86 @@ component FindScreen inherits Rectangle {
         y: 92px; height: root.height - 92px;
         Text {
             x: 20px; y: 8px; width: parent.width - 40px; height: 40px;
-            text: "No code worked"; color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500;
+            text: @tr("No code worked"); color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500;
         }
         Text {
             x: 20px; y: 56px; width: parent.width - 40px; height: 140px;
-            text: "All the codes we know were tried. Check that the phone points at the TV (the infrared window is on its top edge), that the TV is on, and try again from the brand list.";
+            text: @tr("All the codes we know were tried. Check that the phone points at the TV (the infrared window is on its top edge), that the TV is on, and try again from the brand list.");
             color: Theme.on-surface; font-family: Theme.body; font-size: 16px; wrap: word-wrap;
         }
-        RBtn { x: 20px; y: 210px; width: parent.width - 40px; height: 56px; border-radius: 28px; label: "Start again"; on: true; fill: Theme.primary; ink: Theme.on-primary; clicked => { Remote.find-restart(); } }
+        RBtn { x: 20px; y: 210px; width: parent.width - 40px; height: 56px; border-radius: 28px; label: @tr("Start again"); on: true; fill: Theme.primary; ink: Theme.on-primary; clicked => { Remote.find-restart(); } }
+    }
+}
+
+// One half of a rocker (volume, channel): + on top, - below
+component Half inherits Rectangle {
+    in property <string> label;
+    in property <string> key;
+    in property <bool> top;
+    // round end, never more than the key is tall (sideways the keys are short)
+    property <length> r: min(root.width / 2, root.height * 0.6);
+    border-top-left-radius: root.top ? root.r : 10px;
+    border-top-right-radius: root.top ? root.r : 10px;
+    border-bottom-left-radius: root.top ? 10px : root.r;
+    border-bottom-right-radius: root.top ? 10px : root.r;
+    background: ta.pressed ? Theme.primary-container : Theme.container-highest;
+    animate background { duration: Theme.fast; }
+    Text {
+        text: root.label; color: ta.pressed ? Theme.on-primary-container : Theme.on-surface;
+        font-family: Theme.display; font-size: min(36px, root.height * 0.42); font-weight: 400;
+    }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { Remote.send(root.key); }
+    }
+}
+
+// Volume or channel: one tall capsule, its name in the middle
+component Rocker inherits Rectangle {
+    in property <string> name;
+    in property <string> up;
+    in property <string> down;
+    property <length> mid: 44px;
+    Half { y: 0; width: parent.width; height: (parent.height - root.mid) / 2; label: "+"; key: root.up; top: true; }
+    Text {
+        y: (parent.height - root.mid) / 2; height: root.mid; width: parent.width;
+        text: root.name; color: Theme.on-surface-variant;
+        font-family: Theme.body; font-size: 13px; font-weight: 600;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    Half { y: (parent.height + root.mid) / 2; width: parent.width; height: (parent.height - root.mid) / 2; label: "−"; key: root.down; top: false; }
+}
+
+// A round key (power, mute)
+component Round inherits Rectangle {
+    in property <string> icon;
+    in property <string> key;
+    in property <color> fill: Theme.container-highest;
+    in property <color> ink: Theme.on-surface;
+    border-radius: ta.pressed ? self.height * 0.3 : self.height / 2;
+    background: ta.pressed ? root.fill.darker(0.12) : root.fill;
+    animate border-radius { duration: 300ms; easing: spring(0.35); }
+    Icon { d: root.icon; size: root.height * 0.42; tint: root.ink; }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { Remote.send(root.key); }
     }
 }
 
 export component RemoteApp inherits Rectangle {
     background: Theme.surface;
-    // three columns, four rows of square cells, centred under the brands
-    property <length> top: 150px;
-    property <length> cell: min(112px, min((root.width - 32px) / 3, (root.height - root.top - 16px) / 4));
-    property <length> side: root.cell - 12px;
-    property <length> x0: (root.width - 3 * root.cell) / 2 + 6px;
-    property <length> y0: root.top + (root.height - root.top - 4 * root.cell) / 2 + 6px;
+    property <bool> wide: root.width > root.height;
+    // the remote itself: a rounded body like a real one, sized to the room
+    property <length> body-w: root.wide ? min(340px, root.width * 0.5) : min(360px, root.width - 32px);
+    property <length> body-top: root.wide ? 84px : 150px;
+    property <length> body-h: min(560px, root.height - root.body-top - 16px);
+    property <length> body-x: root.wide ? root.width - root.body-w - 24px : (root.width - root.body-w) / 2;
+    property <length> key: min(84px, root.body-h * 0.17);
 
     StatusBar { y: 0; width: parent.width; }
     Text {
         x: 20px; y: 30px; height: 44px;
-        text: "TV remote"; color: Theme.on-surface;
+        text: @tr("TV remote"); color: Theme.on-surface;
         font-family: Theme.display; font-size: 24px; font-weight: 500; vertical-alignment: center;
     }
     AppGear { x: root.width - 56px; y: 30px; app: "remote"; }
@@ -180,45 +210,78 @@ export component RemoteApp inherits Rectangle {
         Icon { d: Icons.plus; size: 22px; tint: Theme.on-surface; }
         ps := TouchArea { clicked => { Remote.find-open(); } }
     }
+    // which TV: a tonal pill; beside the remote when the phone is sideways
     Rectangle {
-        x: 12px; y: 84px; width: min(root.width - 24px, 520px); height: 44px; border-radius: 22px;
+        x: root.wide ? 20px : (root.width - root.body-w) / 2;
+        y: root.wide ? 92px : 84px;
+        width: root.wide ? root.body-x - 44px : root.body-w; height: 52px; border-radius: 26px;
         background: bp.pressed ? Theme.container-highest : Theme.secondary-container;
+        animate background { duration: Theme.fast; }
+        Rectangle {
+            x: 6px; width: 40px; height: 40px; border-radius: 20px; background: Theme.secondary;
+            Icon { d: Icons.app-remote; size: 22px; tint: Theme.on-secondary; }
+        }
         Text {
-            x: 20px; width: parent.width - 60px; text: Remote.brand-name;
+            x: 56px; width: parent.width - 96px; text: Remote.brand-name;
             color: Theme.on-secondary-container; font-family: Theme.body; font-size: 16px; font-weight: 600;
             vertical-alignment: center; overflow: elide;
         }
-        Icon { x: parent.width - 36px; d: Icons.chevron; size: 22px; tint: Theme.on-secondary-container; }
+        Icon { x: parent.width - 38px; d: Icons.expand-more; size: 24px; tint: Theme.on-secondary-container; }
         bp := TouchArea { clicked => { Remote.picking = true; } }
     }
     if Remote.custom: Rectangle {
-        x: root.width - 172px; y: 132px; width: 160px; height: 28px; border-radius: 14px;
+        x: root.wide ? 20px : (root.width - root.body-w) / 2;
+        y: root.wide ? 152px : 138px - 2px;
+        width: 150px; height: 32px; border-radius: 16px;
         background: dl.pressed ? Theme.error-container : transparent;
-        Text { text: "Delete this TV"; color: Theme.error; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+        Text { text: @tr("Delete this TV"); color: Theme.error; font-family: Theme.body; font-size: 13px; font-weight: 600; }
         dl := TouchArea { clicked => { Remote.delete-custom(); } }
     }
-    Text {
-        x: 12px; y: 132px; width: root.width - 24px - (Remote.custom ? 160px : 0px);
-        text: Remote.status; color: Theme.error;
-        font-family: Theme.body; font-size: 13px; horizontal-alignment: center; overflow: elide;
+    if Remote.status != "": Rectangle {
+        x: root.wide ? 20px : 16px; y: root.wide ? 196px : root.height - 44px;
+        width: root.wide ? root.body-x - 44px : root.width - 32px; height: 36px; border-radius: 18px;
+        background: Theme.error-container;
+        Text {
+            x: 14px; width: parent.width - 28px; text: Remote.status; color: Theme.on-error-container;
+            font-family: Theme.body; font-size: 13px; overflow: elide; vertical-alignment: center;
+        }
     }
 
-    RKey { x: root.x0 + root.cell; y: root.y0; width: root.side; height: root.side; icon: Icons.power; key: "power"; primary: true; }
-
-    RKey { x: root.x0; y: root.y0 + root.cell; width: root.side; height: root.side; label: "+"; key: "volup"; }
-    RCaption { x: root.x0; y: root.y0 + 2 * root.cell; width: root.side; height: root.side; text: "Volume"; }
-    RKey { x: root.x0; y: root.y0 + 3 * root.cell; width: root.side; height: root.side; label: "−"; key: "voldown"; }
-
-    RKey { x: root.x0 + root.cell; y: root.y0 + 2 * root.cell; width: root.side; height: root.side; label: "Mute"; key: "mute"; }
-
-    RKey { x: root.x0 + 2 * root.cell; y: root.y0 + root.cell; width: root.side; height: root.side; label: "+"; key: "chup"; }
-    RCaption { x: root.x0 + 2 * root.cell; y: root.y0 + 2 * root.cell; width: root.side; height: root.side; text: "Channel"; }
-    RKey { x: root.x0 + 2 * root.cell; y: root.y0 + 3 * root.cell; width: root.side; height: root.side; label: "−"; key: "chdown"; }
+    // the body
+    Rectangle {
+        x: root.body-x; y: root.body-top; width: root.body-w; height: root.body-h;
+        border-radius: 44px; background: Theme.container-low;
+        property <length> pad: 22px;
+        property <length> rock-w: min(88px, (self.width - 2 * self.pad - root.key) / 2 - 16px);
+        // power, alone on top
+        Round {
+            x: (parent.width - root.key) / 2; y: parent.pad;
+            width: root.key; height: root.key;
+            icon: Icons.power; key: "power";
+            fill: Theme.error-container; ink: Theme.on-error-container;
+        }
+        Rocker {
+            x: parent.pad; y: parent.pad + root.key + 24px;
+            width: parent.rock-w; height: parent.height - root.key - 24px - 2 * parent.pad;
+            name: @tr("Volume"); up: "volup"; down: "voldown";
+        }
+        Round {
+            x: (parent.width - root.key) / 2; y: parent.pad + root.key + 24px + (parent.height - root.key - 24px - 2 * parent.pad - root.key) / 2;
+            width: root.key; height: root.key;
+            icon: Icons.mute; key: "mute";
+            fill: Theme.secondary-container; ink: Theme.on-secondary-container;
+        }
+        Rocker {
+            x: parent.width - parent.pad - parent.rock-w; y: parent.pad + root.key + 24px;
+            width: parent.rock-w; height: parent.height - root.key - 24px - 2 * parent.pad;
+            name: @tr("Channel"); up: "chup"; down: "chdown";
+        }
+    }
     if Remote.picking: Rectangle {
         background: Theme.surface;
         TouchArea { }
         StatusBar { y: 0; width: parent.width; }
-        Text { x: 64px; y: 34px; height: 48px; text: "Choose your TV"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; vertical-alignment: center; }
+        Text { x: 64px; y: 34px; height: 48px; text: @tr("Choose your TV"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; vertical-alignment: center; }
         Rectangle {
             x: 8px; y: 34px; width: 48px; height: 48px; border-radius: 24px;
             background: pk.pressed ? Theme.on-surface.with-alpha(0.1) : transparent;

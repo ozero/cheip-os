@@ -20,10 +20,11 @@ export struct NoteItem { id: int, title: string, body: string, pinned: bool, col
 export struct CallRow { name: string, number: string, when: string, dir: string, initial: string, day: string, detail: string, first: bool, last: bool, known: bool }
 // section: the header when this row starts a group (Favorites, A, B...)
 export struct ContactRow { name: string, number: string, initial: string, favorite: bool, section: string, first: bool, last: bool }
-export struct ThreadRow { number: string, name: string, last: string, when: string, unread: int, initial: string }
+// selected: ticked in multi-select
+export struct ThreadRow { number: string, name: string, last: string, when: string, unread: int, initial: string, selected: bool }
 // day: a day separator above this bubble ("" none); state: delivery line under
 // a sent bubble; tail: last of a group (the corner and the time show); idx: place in the thread
-export struct Bubble { text: string, when: string, out: bool, day: string, state: string, failed: bool, tail: bool, idx: int }
+export struct Bubble { text: string, when: string, out: bool, day: string, state: string, failed: bool, tail: bool, idx: int, selected: bool }
 export struct WebBlock { kind: int, text: string, href: string }
 export struct LogSection { title: string, body: string }
 export struct TabRow { title: string, url: string, initial: string }
@@ -596,6 +597,21 @@ export global Msg {
     in property <string> query: "";
     callback search(string);
     callback delete-thread(string);
+    // multi-select: conversations in the list, messages in the open one.
+    // A long press starts it; a tap then ticks or unticks
+    in property <int> sel-threads: 0;
+    in property <int> sel-msgs: 0;
+    // the one conversation ticked ("" when not exactly one)
+    in property <string> sel-name: "";
+    callback select-thread(string);
+    callback select-msg(int);
+    callback select-all();
+    callback clear-selection();
+    // ticked conversations: read (true) or unread (false)
+    callback mark-selected(bool);
+    callback delete-selected();
+    // ticked messages: into the keyboard's clipboard
+    callback copy-selected();
     // send a failed message again (its idx)
     callback retry(int);
     callback open-thread(string);
@@ -1216,6 +1232,8 @@ export global AppOpts {
     in property <string> whatsnew: "";
     in property <string> about: "";
     in property <string> facts: "";
+    // GitHub names of the people who worked on this app ("" none)
+    in property <string> credits: "";
     in property <[OptRow]> options;
     in property <bool> removable: false;
     in property <bool> installed: true;

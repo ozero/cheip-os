@@ -381,6 +381,47 @@ fn main() {
         }
         return;
     }
+    // CHEIP_ONLY=remote: the TV remote (phones with an infrared blaster):
+    // the keys, the brand list and the guided "Find my TV"
+    if std::env::var("CHEIP_ONLY").map(|v| v == "remote").unwrap_or(false) {
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        if let Ok(mut on) = cheip_shell::controller::OPTIONAL_ON.lock() {
+            on.push("remote".into());
+        }
+        let r = ui.global::<cheip_shell::Remote>();
+        let brands: Vec<slint::SharedString> = ["Samsung", "LG", "Sony", "Philips", "Panasonic", "TCL", "Hisense", "Sharp", "Toshiba", "Grundig"].iter().map(|b| (*b).into()).collect();
+        r.set_brands(slint::ModelRc::new(slint::VecModel::from(brands)));
+        r.set_brand(0);
+        r.set_brand_name("Samsung".into());
+        open("remote");
+        ctx.advance(1200);
+        ctx.shot("remote");
+        r.set_picking(true);
+        ctx.advance(800);
+        ctx.shot("remote-brands");
+        r.set_picking(false);
+        r.set_finding(true);
+        r.set_find_phase(0);
+        ctx.advance(800);
+        ctx.shot("remote-find-brand");
+        r.set_find_phase(1);
+        r.set_find_step(0);
+        r.set_find_index(3);
+        r.set_find_total(42);
+        ctx.advance(800);
+        ctx.shot("remote-find-power");
+        r.set_find_step(1);
+        r.set_find_worked("Power".into());
+        ctx.advance(800);
+        ctx.shot("remote-find-volume");
+        r.set_find_phase(2);
+        r.set_find_worked("Power, Volume +, Volume -, Mute".into());
+        ctx.advance(800);
+        ctx.shot("remote-find-name");
+        return;
+    }
     // CHEIP_ONLY=maps: the map, a search, a way and the guidance (tiles
     // from the network when there is one, the plain ground otherwise)
     if std::env::var("CHEIP_ONLY").map(|v| v == "maps").unwrap_or(false) {
@@ -1118,9 +1159,24 @@ fn main() {
             open("messages");
             ctx.advance(800);
             ctx.shot("apps-messages");
+            // multi-select: a long press on one conversation, a tap on another
+            press(150.0, 136.0);
+            ctx.advance(700);
+            release(150.0, 136.0);
+            ctx.advance(300);
+            press(150.0, 214.0); release(150.0, 214.0);
+            ctx.advance(400);
+            ctx.shot("apps-messages-select");
+            ui.global::<cheip_shell::Msg>().invoke_clear_selection();
+            ctx.advance(400);
             press(150.0, 136.0); release(150.0, 136.0);
             ctx.advance(800);
             ctx.shot("apps-messages-thread");
+            ui.global::<cheip_shell::Msg>().invoke_select_msg(0);
+            ui.global::<cheip_shell::Msg>().invoke_select_msg(2);
+            ctx.advance(400);
+            ctx.shot("apps-messages-thread-select");
+            ui.global::<cheip_shell::Msg>().invoke_clear_selection();
             shell.invoke_close_app();
             ctx.advance(600);
         }

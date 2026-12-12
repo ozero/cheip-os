@@ -83,6 +83,10 @@ pub struct State {
     pub voice_on: bool,
     pub missed: i32,
     pub open_thread: String,
+    /// Messages multi-select: ticked conversations (numbers) and ticked
+    /// messages of the open one
+    pub msg_sel: Vec<String>,
+    pub msg_pick: Vec<crate::store::Message>,
     pub notifs: Vec<NotifItem>,
     pub next_notif: i32,
     /// work in progress -> its notification id (see work_notif)
@@ -160,7 +164,8 @@ pub const SYSTEM_APPS: [(&str, &str, bool); 22] = [
 pub fn supported(id: &str) -> bool {
     match id {
         #[cfg(not(target_arch = "wasm32"))]
-        "remote" => crate::ctl_remote::available(),
+        // the screenshots show it on any machine (no infrared there)
+        "remote" => crate::ctl_remote::available() || std::env::var("CHEIP_ONLY").is_ok_and(|v| v == "remote"),
         #[cfg(target_arch = "wasm32")]
         "remote" => false,
         _ => true,
@@ -325,6 +330,8 @@ impl State {
             voice_on: false,
             missed: 0,
             open_thread: String::new(),
+            msg_sel: Vec::new(),
+            msg_pick: Vec::new(),
             notifs: Vec::new(),
             next_notif: 1,
             work: Default::default(),

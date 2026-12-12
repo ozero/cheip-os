@@ -2,6 +2,16 @@
 
 Short notes for people, shown on the phone before an update. Technical details live in the git history.
 
+## 0.6.42
+- Notification shade like Android: the first pull shows four quick settings over the notifications, pulling again opens them all with the brightness, following the finger. Notifications open with an arrow to the whole text with Reply and Play under it, and slide away under the finger, the others closing the gap
+- Keyboard: hold a letter for its accents (é, ç, ñ, ã, ő and more), slide onto one and let go; a second page of symbols ($ [ ] { } \ | ~ ^ % < > and more) for the terminal
+- USB file transfer: files copied from a computer land in your own folders, so Music and Files see them (they went into the system user's folder on some phones)
+- Remote: new look, like a real remote, upright and sideways
+- App info pages no longer go under the 3-button navigation bar when the phone is sideways
+- Lumia web installer: the boot menu is only written on the Lumias Cheip OS supports
+- Credits: everyone helping on GitHub (ports, apps, translations, testing) at the bottom of each app's info page and in Settings > About
+- Galaxy S4, Nexus 5 and OnePlus 6T: their own fixes reach the phone with updates again (the release had left them out)
+
 ## 0.6.41
 - Security: system scripts that run as root no longer write through fixed names in /tmp (a local app could plant a link there); /dev/mem only reaches hardware registers, never memory; USB repair access for the developer is off unless switched on in Settings > Developer options. Thanks to the independent researcher who reported it
 - Lumias: every part starts on its own: sound no longer waits for Wi-Fi, Wi-Fi, sound and modem can be switched off on purpose for testing, and the phone log starts with one line per part

@@ -146,6 +146,10 @@ Then:
   merges it. Paste his comments to Claude and say "fix this".
 - Once merged it reaches every phone with the next Cheip OS update. Apps
   are never updated one by one: they come with the system, all together.
+- Your name goes in the credits: at the bottom of the app's info page and
+  in Settings > About. Add yourself to `shell/credits.json` in the pull
+  request (your GitHub name, what you did, the app's id), or the owner adds
+  you when he merges it.
 
 ---
 

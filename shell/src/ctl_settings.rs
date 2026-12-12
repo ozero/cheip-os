@@ -359,6 +359,19 @@ fn danger(k: &str, t: &str, sub: &str) -> SRow {
 fn off(t: &str, reason: &str) -> SRow {
     row(9, "", t, reason, "".into(), false, 0.0)
 }
+/// Settings > About, at the bottom: everyone helping on GitHub (ports,
+/// apps, translations, testing). Names are not translated
+fn credit_rows() -> Vec<SRow> {
+    let people = crate::credits::people();
+    if people.is_empty() {
+        return vec![];
+    }
+    let mut v = vec![h("Credits"), note("Cheip OS is made with people who port it to their phones, build apps, translate and test. Thank you!")];
+    for p in people {
+        v.push(SRow { kind: 3, key: "".into(), title: p.who.into(), subtitle: p.did.into(), glyph: "".into(), on: false, value: 0.0 });
+    }
+    v
+}
 fn note(t: &str) -> SRow {
     row(8, "", t, "", "".into(), false, 0.0)
 }
@@ -882,7 +895,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
                 val("", "System", arch),
                 val("", "Kernel", &sysg.get_kernel()),
                 val("act:build", "Build number", &format!("cheip-{}-mainline", crate::controller::VERSION)),
-            ])
+            ].into_iter().chain(credit_rows()).collect())
         }
         _ => (page.to_string(), vec![]),
     }
