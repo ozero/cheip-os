@@ -1,0 +1,717 @@
+Lumia 636 (RM-1027), first start of the image build.sh made from the official 0.6.42 (dist-qcom-msm8226.img.xz), 2026-12-12. MAC addresses, UUIDs and calibration bytes removed.
+
+==  6.16.12 Thu Jan  1 01:04:54 CET 1970
+== parts
+wifi: works (wlan0 up, not connected)
+sound: works (speaker and mic on)
+
+== /var/log/cheip-charge.txt
+01:01:09 start
+01:01:09 cable in: Charging vbat=4219mV kicks=0
+
+== /var/log/cheip-charger.txt
+smbb-bif: limit  max 1000000 status Charging health Good type Fast online 
+smbb-dcin: limit 1000000 max  status  health  type  online 0
+smbb-usbin: limit 1000000 max  status  health  type  online 1
+stop voltage 4230000 uV, present 1
+[    0.362461] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: Initializing SMBB rev 1
+[    0.362590] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: qcom,fast-charge-high-threshold-voltage above sa
+
+== /var/log/cheip-dsi.txt
+DSI registers (0xfd922800):
+000000
+
+== /var/log/cheip-firmware.txt
+WLAN NV: shipped WCN3620 file
+MainOS: /dev/mmcblk0p26
+MainOS top: AppInstall CommonFiles CriticalData DPP Data EFIESP PROGRAMS PreservedData ProgramData System Volume Information USERS WPSystem 
+/mnt/wp/Windows/system32/DRIVERS/qcwlan8626.sys
+/mnt/wp/Windows/system32/qcwcnss8626.mbn
+/mnt/wp/Windows/system32/qcwlan8626cfg.dat
+MainOS firmware images: qcadsp8626.mbn qcdsp1v28926.mbn qcdsp28926.mbn qcvss8626.mbn qcwcnss8626.mbn 
+copied /mnt/wp/Windows/system32/qcwcnss8626.mbn
+PLAT: /dev/mmcblk0p24
+PLAT top: ACPI SMBIOS UEFI_CFG.TXT USERS Windows logo1.png logo2.bmp pconf.bin 
+PLAT firmware images: 
+EFIESP: /dev/mmcblk0p25
+EFIESP top: BATTERY.PROVISION FveEnableSvc.log Nokia ResetLog.txt USERS UefiChargerConf.bin Windows batt_soc100_950mA.efi battery.json boot efi emmc_appsboot.mbn 
+EFIESP firmware images: emmc_appsboot.mbn 
+DPP: /dev/mmcblk0p1
+DPP top: Microsoft Nokia QCOM 
+DPP firmware images: 
+NV candidate /mnt/wp/QCOM/WLAN_CLPC.PROVISION: 29816 bytes, head REDACTED
+provision /mnt/wp/QCOM/WLAN.PROVISION: 27 bytes, head REDACTED
+provision /mnt/wp/QCOM/WLAN_CLPC.PROVISION: 29816 bytes, head REDACTED
+candidates found: 3
+copied /mnt/wp/Windows/system32/qcadsp8626.mbn (8447961 bytes)
+acdb: Bluetooth_cal_8626.acdb Codec_cal_8626.acdb General_cal_8626.acdb Global_cal_8626.acdb Handset_cal_8626.acdb Hdmi_cal_8626.acdb Headset_cal_8626.acdb Speaker_cal_8626.acdb 
+remoteproc fb204000.remoteproc: offline
+remoteproc fc880000.remoteproc: offline
+remoteproc adsp: offline
+after start: fb204000.remoteproc: running
+after start: fc880000.remoteproc: offline
+after start: adsp: offline
+[   31.286721] remoteproc remoteproc0: remote processor fb204000.remoteproc is now up
+[   31.670119] qcom_wcnss_ctrl remoteproc0:smd-edge.WCNSS_CTRL.-1.-1: WCNSS Version 1.5 1.2
+[   31.680108] wcn36xx: mac address: MAC-REDACTED
+[   32.170098] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   32.170136] wcn36xx: ERROR hal_start response failed err=-5
+[   32.170147] wcn36xx: ERROR Failed to start chip
+[   32.416190] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   32.416283] wcn36xx: ERROR hal_start response failed err=-5
+[   32.416323] wcn36xx: ERROR Failed to start chip
+[   32.770606] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   32.770651] wcn36xx: ERROR hal_start response failed err=-5
+[   32.770667] wcn36xx: ERROR Failed to start chip
+[   43.267516] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   43.267561] wcn36xx: ERROR hal_start response failed err=-5
+[   43.267576] wcn36xx: ERROR Failed to start chip
+ lo  usb0  usb1  wlan0 
+wcnss.mbn 4942024 bytes, 10 segments: d800000+214c/2200000 d200000+3878/88000007 d204000+8000/8000006 d20c000+b000/8000006 d217000+e000/8000006 d225000+4fe1a0/8000007 d730000+170/8000006 d731000+c0000/8000006 d7f1000+e6a0/8000007
+Wi-Fi core restarted (start failure 5, try 1)
+Error: Failed to add/activate new connection: A 'wireless' setting is required if no AP path was given.
+no saved network in range
+== part wifi: works (wlan0 up, not connected)
+audio DSP: firmware dc00000-f00220c reloc=1, reserved dc00000+1900000
+audio DSP: running
+== audio
+remoteproc fb204000.remoteproc: running
+remoteproc fc880000.remoteproc: offline
+remoteproc adsp: running
+remoteproc2:smd-edge.apr.-1.-1 remoteproc2:smd-edge.apr_apps2.-1.-1 remoteproc2:smd-edge.apr_audio_svc.-1.-1 
+
+217:e0:0:0 217:e0:1:0 
+[    0.000000] OF: reserved mem: 0x0dc00000..0x0f4fffff (25600 KiB) nomap non-reusable adsp@dc00000
+[    5.607682] udevd[142]: ctx=0xb6df8d20 path=/lib/modules/6.16.12/kernel/drivers/slimbus/slimbus.ko.zst error=No such file or directory
+[    5.625811] udevd[136]: ctx=0xb6df8d20 path=/lib/modules/6.16.12/kernel/sound/soc/qcom/snd-soc-qcom-common.ko.zst error=No such file or directory
+[   14.188949] remoteproc remoteproc2: adsp is available
+[   14.189288] remoteproc remoteproc2: Direct firmware load for qcom/msm8926/microsoft/superman/adsp.mbn failed with error -2
+[   14.189314] remoteproc remoteproc2: powering up adsp
+[   14.189536] remoteproc remoteproc2: Direct firmware load for qcom/msm8926/microsoft/superman/adsp.mbn failed with error -2
+[   42.090221] platform sound: deferred probe pending: msm-snd-apq8096: MultiMedia1: error getting cpu dai name
+[   79.046315] remoteproc remoteproc2: powering up adsp
+[   79.324782] remoteproc remoteproc2: Booting fw image qcom/msm8926/microsoft/superman/adsp.mbn, size 8447961
+[   79.857054] remoteproc remoteproc2: remote processor adsp is now up
+[   79.910285] qcom,slim-ngd-ctrl fe12f000.slim-ngd: SLIM SAT: Rcvd master capability
+[   79.911278] qcom,slim-ngd-ctrl fe12f000.slim-ngd: SLIM controller Registered
+[   80.492441] qcom,apr remoteproc2:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:3
+[   80.493019] qcom,apr remoteproc2:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:4
+[   80.493490] qcom,apr remoteproc2:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:7
+[   80.493959] qcom,apr remoteproc2:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:8
+[   80.915820] wcd9306-slim 217:e0:1:0: Tapan codec, chip id 01 00 03 01, version 1
+[   81.103663] wcd9306-slim 217:e0:1:0: WCD9302 detected (version 1, fuses 0x0f 0x3c)
+[   81.174596] wcd9306-slim 217:e0:1:0: ASoC: mux SLIM TX3 MUX has no paths
+[   81.174709] wcd9306-slim 217:e0:1:0: ASoC: mux SLIM TX4 MUX has no paths
+ 0 [L735           ]: apq8096 - Lumia 735
+                      Lumia 735
+SLIMbus: 217:e0:0:0 217:e0:1:0 
+audio: speaker and mic on (UCM HiFi)
+== part sound: works (speaker and mic on)
+
+== /var/log/cheip-gpu.txt
+loading msm (Adreno 305B, VRAM carveout, no display)
+device /dev/dri/by-path
+device /dev/dri/card0
+device /dev/dri/card1
+device /dev/dri/renderD128
+module: msm                   606208  1
+dt status: okay
+device: present, driver: adreno
+waiting for supplier: 
+supplier:platform:fd8c0000.clock-controller supplier:regulator:regulator.0 
+mmcc driver: mmcc-msm8974
+deferred:
+sound	msm-snd-apq8096: MultiMedia1: error getting cpu dai name
+[    0.000000] Kernel command line: quiet loglevel=3 splash plymouth.ignore-serial-consoles vt.global_cursor_d
+[    1.301767] ocmem fdd00000.sram: 2 ports, 1 regions, 2 macros, not interleaved
+[    5.362774] simple-framebuffer 400000.framebuffer: [drm] preferring "memory-region" over "reg" property
+[    5.363830] [drm] Initialized simpledrm 1.0.0 for 400000.framebuffer on minor 0
+[    5.407801] simple-framebuffer 400000.framebuffer: [drm] fb0: simpledrmdrmfb frame buffer device
+[   21.005289] adreno fdb00000.gpu: no display controller enabled: headless GPU
+[   21.007819] [drm] using 128m VRAM carveout
+[   21.013837] msm msm: [drm:msm_drm_bind [msm]] VRAM: 27900000->2f900000
+[   21.015341] adreno fdb00000.gpu: supply vdd not found, using dummy regulator
+[   21.015604] adreno fdb00000.gpu: supply vddcx not found, using dummy regulator
+[   21.015707] adreno fdb00000.gpu: [drm:msm_devfreq_init [msm]] *ERROR* Couldn't initialize GPU devfreq
+[   21.016115] msm msm: [drm:msm_gpu_init [msm]] 3.0.5.18: no IOMMU, fallback to VRAM carveout!
+[   21.016948] msm msm: [drm:a3xx_gpu_init [msm]] *ERROR* No memory protection without IOMMU
+[   21.017319] msm msm: bound fdb00000.gpu (ops a3xx_ops [msm])
+[   21.018183] [drm] Initialized msm 1.12.0 for msm on minor 1
+[   27.974669] msm msm: [drm:adreno_request_fw [msm]] loaded qcom/a330_pm4.fw from new location
+[   27.975856] msm msm: [drm:adreno_request_fw [msm]] loaded qcom/a330_pfp.fw from new location
+EGL test (surfaceless):
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+EGL API version: 1.5
+EGL vendor string: Mesa Project
+EGL version string: 1.5
+OpenGL core profile vendor: freedreno
+OpenGL core profile renderer: FD305
+OpenGL core profile version: 3.1 Mesa 26.3.2
+OpenGL core profile shading language version: 1.40
+OpenGL compatibility profile vendor: freedreno
+OpenGL compatibility profile renderer: FD305
+interface: GPU
+
+== /var/log/cheip-grow.txt
+CHANGED: partition=2 start=999424 old: size=2301952 end=3301375 new: size=30341120 end=31340543
+resize2fs 1.47.4 (6-Mar-2025)
+Filesystem at /dev/mmcblk1p2 is mounted on /; on-line resizing required
+old_desc_blocks = 1, new_desc_blocks = 2
+The filesystem on /dev/mmcblk1p2 is now 3792640 (4k) blocks long.
+
+
+== /var/log/cheip-i2c.txt
+/dev/i2c-0 ['0x1e']
+/dev/i2c-1 ['0x4b']
+
+== /var/log/cheip-parts.txt
+wifi: works (wlan0 up, not connected)
+sound: works (speaker and mic on)
+
+== /var/log/cheip-smp.txt
+[    0.011831] smp: Brought up 1 node, 4 CPUs [    0.011846] SMP: Total of 4 processors activated (153.60 BogoMIPS). [    0.106489] qcom_scm: convention: smc legacy 
+== /var/log/cheip-usb.txt
+udc: ci_hdrc.0 after 0s
+state after bind: addressed
+state: addressed
+[    0.064796] /soc/usb@f9a55000: Fixed dependency cycle(s) with /soc/usb@f9a55000/ulpi/phy
+[    0.064890] /soc/usb@f9a55000/ulpi/phy: Fixed dependency cycle(s) with /soc/usb@f9a55000
+[    0.072982] /soc/usb@f9a55000: Fixed dependency cycle(s) with /soc/usb@f9a55000/ulpi/phy
+[    0.073073] /soc/usb@f9a55000/ulpi/phy: Fixed dependency cycle(s) with /soc/usb@f9a55000
+[    0.362461] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: Initializing SMBB rev 1
+[    0.362590] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: qcom,fast-charge-high-threshold-voltage above safe value, clamping at 4230000
+[    1.250402] msm_hsusb f9a55000.usb: Failed to create device link (0x180) with supplier remoteproc for /soc/usb@f9a55000/ulpi/phy
+[    5.906893] [pmOS-rd]:   Setting up USB gadget through configfs
+[    5.982038] configfs-gadget.g1 gadget.0: HOST MAC MAC-REDACTED
+[    5.982079] configfs-gadget.g1 gadget.0: MAC MAC-REDACTED
+[   21.681003] configfs-gadget.cheip gadget.0: HOST MAC MAC-REDACTED
+[   21.681041] configfs-gadget.cheip gadget.0: MAC MAC-REDACTED
+udhcpd: started, v1.38.0
+udhcpd: max_leases=235 is too big, setting to 19
+udhcpd: can't open '/run/cheip-udhcpd.leases': No such file or directory
+udhcpd: sending OFFER to 172.16.42.12
+udhcpd: sending ACK to 172.16.42.12
+
+== /var/log/cheip-zram.txt
+Setting up swapspace version 1, size = 1024 MiB (1073737728 bytes)
+no label, UUID=UUID-REDACTED
+zram: lzo-rle lzo [lz4] lz4hc zstd deflate 842 
+Filename				Type		Size		Used		Priority
+/dev/zram0                              partition	1048572		0		100
+
+== android
+
+== memory
+              total        used        free      shared  buff/cache   available
+Mem:            738         211         268           3         259         419
+Swap:          1024           0        1024
+some avg10=0.00 avg60=0.00 avg300=0.00 total=0
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+
+== top
+Mem: 481052K used, 274504K free, 2692K shrd, 9208K buff, 243216K cached
+CPU:   0% usr   2% sys   0% nic  97% idle   0% io   0% irq   0% sirq
+Load average: 0.39 0.46 0.21 2/233 4926
+  PID  PPID USER     STAT   RSS %RSS CPU %CPU COMMAND
+ 4923  1988 root     R      764   0%   2   2% top -b -n 1
+ 2022  2021 cheip    S<    101m  14%   1   0% /usr/bin/cheip-shell
+ 1745  1744 root     S    11136   1%   2   0% /usr/sbin/NetworkManager -n
+ 1861     1 root     S     6600   1%   1   0% /usr/sbin/ModemManager
+ 2763     1 root     S     5596   1%   1   0% /sbin/wpa_supplicant -u
+ 1672     1 root     S     4344   1%   1   0% /usr/bin/bluealsad -S -p a2dp-source -p a2dp-sink --all-codecs
+ 2105     1 cheip    S     4028   1%   3   0% gnome-keyring-daemon --unlock --components=secrets
+ 1884     1 polkitd  S     3880   1%   0   0% /usr/lib/polkit-1/polkitd --no-debug
+  909     1 root     S     2364   0%   1   0% /sbin/udevd
+ 1646     1 root     S     2360   0%   3   0% /usr/lib/bluetooth/bluetoothd
+ 1427     1 root     S     1312   0%   2   0% /usr/bin/logbookd -p /run/logbookd.pid -r -g 8192 -d /var/log/logbookd.db
+ 2485     1 root     S     1280   0%   2   0% sshd.pam: /usr/sbin/sshd.pam [listener] 0 of 10-100 startups
+ 1597     1 messageb S     1088   0%   3   0% /usr/bin/dbus-daemon --system --nofork --nopidfile --syslog-only
+ 1935     1 root     S      984   0%   2   0% {openrc-run.sh} /bin/sh /usr/libexec/rc/sh/openrc-run.sh /etc/init.d/cheip-shell start
+ 1899     1 root     S      952   0%   2   0% {openrc-run.sh} /bin/sh /usr/libexec/rc/sh/openrc-run.sh /etc/init.d/cheip-shell start
+ 1898     1 root     S      948   0%   2   0% {openrc-run.sh} /bin/sh /usr/libexec/rc/sh/openrc-run.sh /etc/init.d/cheip-shell start
+ 2120     1 root     S      824   0%   3   0% {cheip-usb} /bin/sh /usr/libexec/cheip/cheip-usb
+ 1942     1 root     S      764   0%   3   0% {cheip-charge} /bin/sh /usr/libexec/cheip/cheip-charge
+ 4819  1898 root     S      764   0%   0   0% sleep 60
+ 4924  1988 root     S      756   0%   2   0% head -n 25
+ 1988     1 root     S      748   0%   0   0% {cheip-report} /bin/sh /usr/libexec/cheip/cheip-report
+
+== power_supply
+smbb-bif: DEVTYPE=power_supply OF_NAME=charger OF_FULLNAME=/soc/spmi@fc4cf000/pm8226@0/charger@1000 OF_COMPATIBLE_0=qcom,pm8226-charger OF_COMPATIBLE_N=1 POWER_SUPPLY_NAME=smbb-bif POWER_SUPPLY_TYPE=Battery POWER_SUPPLY_STATUS=Charging POWER_SUPPLY_CHARGE_TYPE=Fast POWER_SUPPLY_HEALTH=Good POWER_SUPPLY_PRESENT=1 POWER_SUPPLY_TECHNOLOGY=Li-ion POWER_SUPPLY_VOLTAGE_MAX=4230000 POWER_SUPPLY_VOLTAGE_MIN_DESIGN=3000000 POWER_SUPPLY_CURRENT_MAX=1000000 POWER_SUPPLY_TYPE=Battery 
+smbb-dcin: DEVTYPE=power_supply POWER_SUPPLY_NAME=smbb-dcin POWER_SUPPLY_TYPE=Mains POWER_SUPPLY_ONLINE=0 POWER_SUPPLY_CHARGE_CONTROL_LIMIT=1000000 POWER_SUPPLY_CHARGE_CONTROL_LIMIT_MAX=2500000 POWER_SUPPLY_TYPE=Mains 
+smbb-usbin: DEVTYPE=power_supply POWER_SUPPLY_NAME=smbb-usbin POWER_SUPPLY_TYPE=USB POWER_SUPPLY_ONLINE=1 POWER_SUPPLY_CHARGE_CONTROL_LIMIT=1000000 POWER_SUPPLY_CHARGE_CONTROL_LIMIT_MAX=2500000 POWER_SUPPLY_TYPE=USB 
+
+== deferred probes
+
+== lsmod
+Module                  Size  Used by
+q6asm_dai              36864  1
+q6routing             258048  2 q6asm_dai
+q6afe_dai              57344  1
+q6adm                  16384  1 q6routing
+q6asm                  28672  1 q6asm_dai
+q6afe                  24576  2 q6adm,q6afe_dai
+snd_q6dsp_common       40960  3 q6adm,q6asm,q6afe_dai
+q6core                 12288  3 q6adm,q6asm,q6afe
+snd_soc_wcd9306        65536  1
+qcom_smgr              12288  0
+apr                    20480  4 q6adm,q6core,q6asm,q6afe
+sns_smgr               12288  1 qcom_smgr
+regmap_slimbus         12288  1 snd_soc_wcd9306
+qcom_sns_reg           16384  0
+cmac                   12288  3
+algif_hash             12288  1
+algif_skcipher         12288  1
+af_alg                 24576  6 algif_hash,algif_skcipher
+btqcomsmd              12288  0
+btqca                  20480  1 btqcomsmd
+qrtr_smd               12288  1 qcom_smgr
+wcn36xx                94208  0
+mac80211             1007616  1 wcn36xx
+libarc4                12288  1 mac80211
+cfg80211              987136  2 mac80211,wcn36xx
+usb_f_fs               49152  0
+usb_f_acm              16384  2
+u_serial               20480  1 usb_f_acm
+msm                   606208  1
+drm_exec               12288  1 msm
+gpu_sched              53248  1 msm
+drm_display_helper    196608  1 msm
+ntfs3                 241664  0
+bnep                   24576  2
+bluetooth             761856  26 btqcomsmd,btqca,bnep
+ecdh_generic           12288  2 bluetooth
+ecc                    40960  1 ecdh_generic
+rfkill                 24576  4 bluetooth,cfg80211
+ipv6                  520192  18
+uhid                   16384  0
+ext2                   98304  1
+qcom_bam_dmux          20480  0
+qrtr                   40960  17 qrtr_smd
+slim_qcom_ngd_ctrl     24576  0
+slimbus                28672  3 slim_qcom_ngd_ctrl,snd_soc_wcd9306,regmap_slimbus
+qcom_q6v5_pas          36864  0
+pdr_interface          16384  2 slim_qcom_ngd_ctrl,apr
+qcom_q6v5_mss          36864  0
+qcom_pdr_msg           12288  1 pdr_interface
+regulator_haptic       12288  0
+snd_soc_apq8096        12288  0
+syscon_reboot_mode     12288  0
+snd_soc_qcom_common    12288  1 snd_soc_apq8096
+qmi_helpers            24576  5 qcom_pdr_msg,qcom_sns_reg,pdr_interface,qcom_smgr,slim_qcom_ngd_ctrl
+qcom_q6v5              12288  2 qcom_q6v5_pas,qcom_q6v5_mss
+pm8941_pwrkey          12288  0
+qcom_spmi_vadc         20480  0
+qcom_spmi_iadc         12288  0
+qcom_wcnss_pil         20480  0
+qcom_pil_info          12288  3 qcom_q6v5_pas,qcom_wcnss_pil,qcom_q6v5_mss
+qcom_vadc_common       16384  1 qcom_spmi_vadc
+mdt_loader             12288  4 msm,qcom_q6v5_pas,qcom_wcnss_pil,qcom_q6v5_mss
+qcom_rng               12288  0
+qcom_common            16384  5 qcom_sns_reg,slim_qcom_ngd_ctrl,qcom_q6v5_pas,qcom_wcnss_pil,qcom_q6v5_mss
+kxcjk_1013             24576  1
+qcom_stats             12288  0
+icc_smd_rpm            20480  0
+cpufreq_dt             12288  0
+usb_f_ncm              28672  4
+u_ether                28672  1 usb_f_ncm
+rmi_i2c                12288  0
+rmi_core               65536  1 rmi_i2c
+simpledrm              16384  0
+drm_shmem_helper       28672  2 simpledrm
+drm_sysfb_helper       16384  1 simpledrm
+drm_client_lib         12288  2 msm,simpledrm
+drm_kms_helper        196608  6 msm,drm_shmem_helper,drm_display_helper,drm_sysfb_helper,drm_client_lib,simpledrm
+evdev                  20480  9
+libcomposite           73728  24 usb_f_fs,usb_f_acm,usb_f_ncm,u_serial,u_ether
+
+== dmesg
+[    0.000000] Booting Linux on physical CPU 0x0
+[    0.000000] Linux version 6.16.12 (pmos@ip-10-0-142-107) (Alpine clang version 23.1.7, LLD 23.1.7) #6047-postmarketos-qcom-msm8226 SMP PREEMPT Fri Dec 11 17:27:47 
+[    0.000000] CPU: ARMv7 Processor [410fc073] revision 3 (ARMv7), cr=10c5387d
+[    0.000000] CPU: div instructions available: patching division code
+[    0.000000] CPU: PIPT / VIPT nonaliasing data cache, VIPT aliasing instruction cache
+[    0.000000] OF: fdt: Machine model: Microsoft Lumia 636
+[    0.000000] OF: fdt: Ignoring memory range 0x0 - 0x10000000
+[    0.000000] Malformed early option 'earlycon'
+[    0.000000] Memory policy: Data cache writealloc
+[    0.000000] efi: UEFI not found.
+[    0.000000] cma: Reserved 256 MiB at 0x27800000
+[    0.000000] Zone ranges:
+[    0.000000]   Normal   [mem 0x0000000010000000-0x000000003fffffff]
+[    0.000000]   HighMem  empty
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x0000000010000000-0x000000003fffffff]
+[    0.000000] Initmem setup node 0 [mem 0x0000000010000000-0x000000003fffffff]
+[    0.000000] OF: reserved mem: 0x37f80000..0x37ffffff (512 KiB) map non-reusable ramoops@37f80000
+[    0.000000] OF: reserved mem: 0x00400000..0x005904ff (1601 KiB) nomap non-reusable cont-splash@00400000
+[    0.000000] OF: reserved mem: 0x08000000..0x0d0fffff (82944 KiB) nomap non-reusable mpss@8000000
+[    0.000000] OF: reserved mem: 0x0fe00000..0x0fefffff (1024 KiB) nomap non-reusable mba@fe00000
+[    0.000000] OF: reserved mem: 0x0d200000..0x0dbfffff (10240 KiB) nomap non-reusable wcnss@d200000
+[    0.000000] OF: reserved mem: 0x0dc00000..0x0f4fffff (25600 KiB) nomap non-reusable adsp@dc00000
+[    0.000000] OF: reserved mem: 0x03200000..0x039fffff (8192 KiB) nomap non-reusable framebuffer@3200000
+[    0.000000] OF: reserved mem: 0x0fa00000..0x0fafffff (1024 KiB) nomap non-reusable smem@fa00000
+[    0.000000] OF: reserved mem: 0x00300000..0x0033ffff (256 KiB) nomap non-reusable mppark@300000
+[    0.000000] OF: reserved mem: 0x0fd80000..0x0fefffff (1536 KiB) nomap non-reusable rmtfs@fd80000
+[    0.000000] OF: reserved mem: OVERLAP DETECTED!
+[    0.000000] rmtfs@fd80000 (0x0fd80000--0x0ff00000) overlaps with mba@fe00000 (0x0fe00000--0x0ff00000)
+[    0.000000] percpu: Embedded 19 pages/cpu s46284 r8192 d23348 u77824
+[    0.000000] pcpu-alloc: s46284 r8192 d23348 u77824 alloc=19*4096
+[    0.000000] pcpu-alloc: [0] 0 [0] 1 [0] 2 [0] 3 
+[    0.000000] Kernel command line: quiet loglevel=3 splash plymouth.ignore-serial-consoles vt.global_cursor_default=0 clk_ignore_unused pd_ignore_unused earlycon console=ttyMSM0,115200 msm.allow_vram_carveout=1 cma=256m pmos_boot_uuid=UUID-REDACTED pmos_root_uuid=UUID-REDACTED pmos_rootfsopts=defaults
+[    0.000000] Unknown kernel command line parameters "splash pmos_boot_uuid=UUID-REDACTED pmos_root_uuid=UUID-REDACTED pmos_rootfsopts=defaults", will be passed to user space.
+[    0.000000] printk: log buffer data + meta data: 131072 + 409600 = 540672 bytes
+[    0.000000] Dentry cache hash table entries: 65536 (order: 6, 262144 bytes, linear)
+[    0.000000] Inode-cache hash table entries: 32768 (order: 5, 131072 bytes, linear)
+[    0.000000] Built 1 zonelists, mobility grouping on.  Total pages: 196608
+[    0.000000] mem auto-init: stack:all(zero), heap alloc:off, heap free:off
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=4, Nodes=1
+[    0.000000] ftrace: allocating 38284 entries in 113 pages
+[    0.000000] ftrace: allocated 113 pages with 4 groups
+[    0.000000] rcu: Preemptible hierarchical RCU implementation.
+[    0.000000] 	Trampoline variant of Tasks RCU enabled.
+[    0.000000] 	Rude variant of Tasks RCU enabled.
+[    0.000000] 	Tracing variant of Tasks RCU enabled.
+[    0.000000] rcu: RCU calculated value of scheduler-enlistment delay is 10 jiffies.
+[    0.000000] RCU Tasks: Setting shift to 2 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=4.
+[    0.000000] RCU Tasks Rude: Setting shift to 2 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=4.
+[    0.000000] RCU Tasks Trace: Setting shift to 2 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=4.
+[    0.000000] NR_IRQS: 16, nr_irqs: 16, preallocated irqs: 16
+[    0.000000] rcu: srcu_init: Setting srcu_struct sizes based on contention.
+[    0.000000] arch_timer: cp15 and mmio timer(s) running at 19.20MHz (virt/virt).
+[    0.000000] clocksource: arch_sys_counter: mask: 0xffffffffffffff max_cycles: 0x46d987e47, max_idle_ns: 440795202767 ns
+[    0.000002] sched_clock: 56 bits at 19MHz, resolution 52ns, wraps every 4398046511078ns
+[    0.000021] Switching to timer-based delay loop, resolution 52ns
+[    0.000342] Console: colour dummy device 80x30
+[    0.000390] Calibrating delay loop (skipped), value calculated using timer frequency.. 38.40 BogoMIPS (lpj=192000)
+[    0.000411] CPU: Testing write buffer coherency: ok
+[    0.000466] pid_max: default: 32768 minimum: 301
+[    0.000598] LSM: initializing lsm=lockdown,capability,yama,bpf
+[    0.000649] Yama: becoming mindful.
+[    0.000714] LSM support for eBPF active
+[    0.000841] Mount-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.000862] Mountpoint-cache hash table entries: 1024 (order: 0, 4096 bytes, linear)
+[    0.002503] /cpus/cpu@0 missing clock-frequency property
+[    0.002545] /cpus/cpu@1 missing clock-frequency property
+[    0.002578] /cpus/cpu@2 missing clock-frequency property
+[    0.002612] /cpus/cpu@3 missing clock-frequency property
+[    0.002632] CPU0: thread -1, cpu 0, socket 0, mpidr 80000000
+[    0.004964] Setting up static identity map for 0x10100000 - 0x10100064
+[    0.005274] rcu: Hierarchical SRCU implementation.
+[    0.005283] rcu: 	Max phase no-delay instances is 1000.
+[    0.005819] Timer migration: 1 hierarchy levels; 8 children per group; 1 crossnode level
+[    0.006684] EFI services will not be available.
+[    0.007144] smp: Bringing up secondary CPUs ...
+[    0.008283] CPU1: released from parking mailbox 0x302000
+[    0.008369] CPU1: thread -1, cpu 1, socket 0, mpidr 80000001
+[    0.010052] CPU2: released from parking mailbox 0x303000
+[    0.010108] CPU2: thread -1, cpu 2, socket 0, mpidr 80000002
+[    0.011489] CPU3: released from parking mailbox 0x304000
+[    0.011536] CPU3: thread -1, cpu 3, socket 0, mpidr 80000003
+[    0.011831] smp: Brought up 1 node, 4 CPUs
+[    0.011846] SMP: Total of 4 processors activated (153.60 BogoMIPS).
+[    0.011859] CPU: All CPU(s) started in SVC mode.
+[    0.012987] Memory: 478076K/786432K available (11264K kernel code, 1260K rwdata, 8128K rodata, 1024K init, 288K bss, 42996K reserved, 262144K cma-reserved, 0K highmem)
+[    0.013712] devtmpfs: initialized
+[    0.033236] VFP support v0.3: implementor 41 architecture 2 part 30 variant 7 rev 3
+[    0.034268] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.034304] posixtimers hash table entries: 2048 (order: 2, 16384 bytes, linear)
+[    0.034400] futex hash table entries: 1024 (65536 bytes on 1 NUMA nodes, total 64 KiB, linear).
+[    0.040922] pinctrl core: initialized pinctrl subsystem
+[    0.042366] DMI not present or invalid.
+[    0.043394] NET: Registered PF_NETLINK/PF_ROUTE protocol family
+[    0.046906] DMA: preallocated 256 KiB pool for atomic coherent allocations
+[    0.049042] thermal_sys: Registered thermal governor 'step_wise'
+[    0.049128] cpuidle: using governor menu
+[    0.049834] hw-breakpoint: Failed to enable monitor mode on CPU 0.
+[    0.051965] pstore: Using crash dump compression: deflate
+[    0.051986] printk: legacy console [ramoops-1] enabled
+[    0.052193] pstore: Registered ramoops as persistent store backend
+[    0.052206] ramoops: using 0x80000@0x37f80000, ecc: 0
+[    0.064796] /soc/usb@f9a55000: Fixed dependency cycle(s) with /soc/usb@f9a55000/ulpi/phy
+[    0.064890] /soc/usb@f9a55000/ulpi/phy: Fixed dependency cycle(s) with /soc/usb@f9a55000
+[    0.072982] /soc/usb@f9a55000: Fixed dependency cycle(s) with /soc/usb@f9a55000/ulpi/phy
+[    0.073073] /soc/usb@f9a55000/ulpi/phy: Fixed dependency cycle(s) with /soc/usb@f9a55000
+[    0.091114] kprobes: kprobe jump-optimization is enabled. All kprobes are optimized if possible.
+[    0.104900] SCSI subsystem initialized
+[    0.105246] libata version 3.00 loaded.
+[    0.105716] usbcore: registered new interface driver usbfs
+[    0.105817] usbcore: registered new interface driver hub
+[    0.105895] usbcore: registered new device driver usb
+[    0.106489] qcom_scm: convention: smc legacy
+[    0.107380] Advanced Linux Sound Architecture Driver Initialized.
+[    0.109430] clocksource: Switched to clocksource arch_sys_counter
+[    0.234308] VFS: Disk quotas dquot_6.6.0
+[    0.234366] VFS: Dquot-cache hash table entries: 1024 (order 0, 4096 bytes)
+[    0.254723] NET: Registered PF_INET protocol family
+[    0.255012] IP idents hash table entries: 8192 (order: 4, 65536 bytes, linear)
+[    0.256745] tcp_listen_portaddr_hash hash table entries: 512 (order: 0, 4096 bytes, linear)
+[    0.256787] Table-perturb hash table entries: 65536 (order: 6, 262144 bytes, linear)
+[    0.256813] TCP established hash table entries: 4096 (order: 2, 16384 bytes, linear)
+[    0.257066] TCP bind hash table entries: 4096 (order: 4, 65536 bytes, linear)
+[    0.257217] TCP: Hash tables configured (established 4096 bind 4096)
+[    0.257369] UDP hash table entries: 256 (order: 1, 14336 bytes, linear)
+[    0.257424] UDP-Lite hash table entries: 256 (order: 1, 14336 bytes, linear)
+[    0.257648] NET: Registered PF_UNIX/PF_LOCAL protocol family
+[    0.260053] Initialise system trusted keyrings
+[    0.260231] Trying to unpack rootfs image as initramfs...
+[    0.269908] workingset: timestamp_bits=14 max_order=18 bucket_order=4
+[    0.270863] Key type asymmetric registered
+[    0.270890] Asymmetric key parser 'x509' registered
+[    0.270996] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 248)
+[    0.271345] io scheduler mq-deadline registered
+[    0.271367] io scheduler kyber registered
+[    0.289097] msm_serial f991f000.serial: msm_serial: detected port #0
+[    0.289233] msm_serial f991f000.serial: uartclk = 7372800
+[    0.289993] f991f000.serial: ttyMSM0 at MMIO 0xf991f000 (irq = 33, base_baud = 460800) is a MSM
+[    0.290089] msm_serial: console setup on port #0
+[    0.290224] printk: legacy console [ttyMSM0] enabled
+[    0.291487] msm_serial: driver initialized
+[    0.310525] brd: module loaded
+[    0.323344] loop: module loaded
+[    0.324429] zram: Added device: zram0
+[    0.325367] SCSI Media Changer driver v0.25 
+[    0.326155] spmi_pmic_arb fc4cf000.spmi: PMIC arbiter version v1 (0x20000002)
+[    0.339662] SLIP: version 0.8.4-NET3.019-NEWTTY (dynamic channels, max=256) (6 bit encapsulation enabled).
+[    0.339704] CSLIP: code copyright 1989 Regents of the University of California.
+[    0.351115] usbcore: registered new interface driver cdc_acm
+[    0.351151] cdc_acm: USB Abstract Control Model driver for USB modems and ISDN adapters
+[    0.355727] rtc-pm8xxx fc4cf000.spmi:pm8226@0:rtc@6000: registered as rtc0
+[    0.355821] rtc-pm8xxx fc4cf000.spmi:pm8226@0:rtc@6000: setting system clock to 1970-01-01T00:00:29 UTC (29)
+[    0.355977] i2c_dev: i2c /dev entries driver
+[    0.356371] i2c_qup f9924000.i2c: using default clock-frequency 100000
+[    0.356407] i2c_qup f9924000.i2c: 
+[    0.356407]  tx channel not available
+[    0.357786] i2c_qup f9927000.i2c: using default clock-frequency 100000
+[    0.357830] i2c_qup f9927000.i2c: 
+[    0.357830]  tx channel not available
+[    0.362461] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: Initializing SMBB rev 1
+[    0.362590] qcom-smbb fc4cf000.spmi:pm8226@0:charger@1000: qcom,fast-charge-high-threshold-voltage above safe value, clamping at 4230000
+[    0.380569] device-mapper: ioctl: 4.50.0-ioctl (2025-04-28) initialised: dm-devel@lists.linux.dev
+[    0.381728] sdhci: Secure Digital Host Controller Interface driver
+[    0.381750] sdhci: Copyright(c) Pierre Ossman
+[    0.381764] sdhci-pltfm: SDHCI platform and OF driver helper
+[    0.382275] hid: raw HID events driver (C) Jiri Kosina
+[    0.382422] usbcore: registered new interface driver usbhid
+[    0.382441] usbhid: USB HID core driver
+[    0.384122] hw perfevents: enabled with armv7_cortex_a7 PMU driver, 5 (8000000f) counters available
+[    0.466780] NET: Registered PF_PACKET protocol family
+[    0.466879] Key type dns_resolver registered
+[    0.467415] Registering SWP/SWPB emulation handler
+[    0.486545] Loading compiled-in X.509 certificates
+[    1.142375] Freeing initrd memory: 11096K
+[    1.173611] Loaded X.509 cert 'Build time autogenerated kernel key: a71acbd0265e02f234205afc2e960434fc8695e0'
+[    1.212437] qcom-smsm smsm: mbox_request_channel: can't parse "mboxes" property for index 0: -2
+[    1.212503] qcom-smsm smsm: mbox_request_channel: can't parse "mboxes" property for index 4: -2
+[    1.250402] msm_hsusb f9a55000.usb: Failed to create device link (0x180) with supplier remoteproc for /soc/usb@f9a55000/ulpi/phy
+[    1.292854] s1: Bringing 0uV into 1050000-1050000uV
+[    1.293497] s3: Bringing 0uV into 1300000-1300000uV
+[    1.294030] s4: Bringing 0uV into 1800000-1800000uV
+[    1.294559] s5: Bringing 0uV into 1150000-1150000uV
+[    1.295102] l3: Bringing 0uV into 750000-750000uV
+[    1.295629] l4: Bringing 0uV into 1200000-1200000uV
+[    1.296188] l5: Bringing 0uV into 1200000-1200000uV
+[    1.296717] l6: Bringing 0uV into 1800000-1800000uV
+[    1.297291] l7: Bringing 0uV into 1850000-1850000uV
+[    1.298618] l13: Bringing 0uV into 1800000-1800000uV
+[    1.300292] l8: Bringing 0uV into 1800000-1800000uV
+[    1.301767] ocmem fdd00000.sram: 2 ports, 1 regions, 2 macros, not interleaved
+[    1.302168] l9: Bringing 0uV into 2050000-2050000uV
+[    1.302797] l10: Bringing 0uV into 1800000-1800000uV
+[    1.303394] l12: Bringing 0uV into 1800000-1800000uV
+[    1.304234] l14: Bringing 0uV into 2750000-2750000uV
+[    1.304905] l15: Bringing 0uV into 2850000-2850000uV
+[    1.305591] l16: Bringing 0uV into 3000000-3000000uV
+[    1.306294] l17: Bringing 0uV into 2950000-2950000uV
+[    1.306955] l18: Bringing 0uV into 2950000-2950000uV
+[    1.307610] l19: Bringing 0uV into 2850000-2850000uV
+[    1.308249] l20: Bringing 0uV into 3075000-3075000uV
+[    1.308883] l21: Bringing 0uV into 1850000-1850000uV
+[    1.309649] l22: Bringing 0uV into 1800000-1800000uV
+[    1.310400] l23: Bringing 0uV into 1800000-1800000uV
+[    1.311009] l24: Bringing 0uV into 1300000-1300000uV
+[    1.311620] l25: Bringing 0uV into 1775000-1775000uV
+[    1.312205] l27: Bringing 0uV into 2050000-2050000uV
+[    1.312820] l28: Bringing 0uV into 2000000-2000000uV
+[    1.340468] input: GPIO Buttons as /devices/platform/gpio-keys/input/input0
+[    1.388153] mmc0: SDHCI controller on f9824900.mmc [f9824900.mmc] using ADMA
+[    1.388510] mmc1: SDHCI controller on f98a4900.mmc [f98a4900.mmc] using ADMA
+[    1.397733] clk: Not disabling unused clocks
+[    1.397766] PM: genpd: Not disabling unused power domains
+[    1.399231] ALSA device list:
+[    1.399254]   No soundcards found.
+[    1.408470] Freeing unused kernel image (initmem) memory: 1024K
+[    1.408895] Run /init as init process
+[    1.408912]   with arguments:
+[    1.408928]     /init
+[    1.408943]     splash
+[    1.408957]   with environment:
+[    1.408972]     HOME=/
+[    1.408986]     TERM=linux
+[    1.409000]     pmos_boot_uuid=UUID-REDACTED
+[    1.409016]     pmos_root_uuid=UUID-REDACTED
+[    1.409032]     pmos_rootfsopts=defaults
+[    1.450413] mmc1: new UHS-I speed DDR50 SDHC card at address 0002
+[    1.453471] mmcblk1: mmc1:0002 USD00 14.9 GiB
+[    1.457391] mmc0: new HS200 MMC card at address 0001
+[    1.458689] mmcblk0: mmc0:0001 8WMB3R 7.28 GiB
+[    1.460857]  mmcblk1: p1 p2
+[    1.467077]  mmcblk0: p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27 p28 p29
+[    1.478157] mmcblk0boot0: mmc0:0001 8WMB3R 4.00 MiB
+[    1.481812] mmcblk0boot1: mmc0:0001 8WMB3R 4.00 MiB
+[    1.485045] mmcblk0rpmb: mmc0:0001 8WMB3R 512 KiB, chardev (243:0)
+[    1.544685] syslogd started: BusyBox v1.38.0
+[    1.550862] [pmOS-rd]:   ❬❬ PMOS STAGE 1 ❭❭
+[    1.550914] [pmOS-rd]: initramfs version: 3.12.9-r0
+[    1.550946] [pmOS-rd]:   ❬❬ PMOS STAGE 2 ❭❭
+[    1.588945] udevd[129]: starting version 3.2.14
+[    5.039476] random: crng init done
+[    5.048542] udevd[130]: starting eudev-3.2.14
+[    5.295640] udevd[135]: ctx=0xb6df8d20 path=/lib/modules/6.16.12/kernel/drivers/remoteproc/qcom_pil_info.ko.zst error=No such file or directory
+[    5.330766] udevd[137]: ctx=0xb6df8d20 path=/lib/modules/6.16.12/kernel/drivers/remoteproc/qcom_pil_info.ko.zst error=No such file or directory
+[    5.362774] simple-framebuffer 400000.framebuffer: [drm] preferring "memory-region" over "reg" property
+[    5.363830] [drm] Initialized simpledrm 1.0.0 for 400000.framebuffer on minor 0
+[    5.391255] Console: switching to colour frame buffer device 60x53
+[    5.407801] simple-framebuffer 400000.framebuffer: [drm] fb0: simpledrmdrmfb frame buffer device
+[    5.540393] udevd[139]: ctx=0xb6df8d20 path=/lib/modules/6.16.12/kernel/drivers/iio/adc/qcom-vadc-common.ko.zst error=No such file or directory
+[    5.607682] udevd[142]: ctx=0xb6df8d20 path=/lib/modules/6.16.12/kernel/drivers/slimbus/slimbus.ko.zst error=No such file or directory
+[    5.613456] udevd[133]: ctx=0xb6df8d20 path=/lib/modules/6.16.12/kernel/drivers/remoteproc/qcom_pil_info.ko.zst error=No such file or directory
+[    5.622920] rmi4_i2c 1-004b: registering I2C-connected sensor
+[    5.625811] udevd[136]: ctx=0xb6df8d20 path=/lib/modules/6.16.12/kernel/sound/soc/qcom/snd-soc-qcom-common.ko.zst error=No such file or directory
+[    5.779203] rmi4_f01 rmi4-00.fn01: found RMI device, manufacturer: Synaptics, product: PLG0248-01, fw id: 1633974
+[    5.802207] input: Synaptics PLG0248-01 as /devices/platform/soc/f9927000.i2c/i2c-1/1-004b/rmi4-00/input/input1
+[    5.906893] [pmOS-rd]:   Setting up USB gadget through configfs
+[    5.982038] configfs-gadget.g1 gadget.0: HOST MAC MAC-REDACTED
+[    5.982079] configfs-gadget.g1 gadget.0: MAC MAC-REDACTED
+[    5.982529] l20: voltage operation not allowed
+[    6.033947] [pmOS-rd]: Trying to start server with parameters: Server IP addr: 172.16.42.1:67, client IP addr: 172.16.42.2, interface: usb0
+[    6.056636] [pmOS-rd]: Setting framebuffer mode to: U:480x854p-0
+[    7.904201] [pmOS-rd]: Trying to mount subpartitions for 10 seconds...
+[    8.683362] [pmOS-rd]: Unable to resize root partition: failed to find qualifying partition
+[    8.696093] [pmOS-rd]: Auto-repair and check 'ext' filesystem (/dev/mmcblk1p2)
+[    8.709199] [pmOS-rd]: pmOS_root: clean, 16168/144000 files, 237015/287744 blocks
+[    8.805772] [pmOS-rd]: Resize 'ext4' root filesystem (/dev/mmcblk1p2)
+[    8.819949] [pmOS-rd]: resize2fs 1.47.4 (6-Mar-2025)
+[    8.822198] [pmOS-rd]: The filesystem is already 287744 (4k) blocks long.  Nothing to do!
+[    8.834168] [pmOS-rd]: Mount root partition (/dev/mmcblk1p2) to /sysroot (read-write) with options defaults
+[    8.941167] EXT4-fs (mmcblk1p2): mounted filesystem UUID-REDACTED r/w with ordered data mode. Quota mode: none.
+[    8.976064] [pmOS-rd]: Switching root
+[    9.368871] syslogd exiting
+[   13.172480] udevd[909]: starting version 3.2.14
+[   13.288747] udevd[909]: starting eudev-3.2.14
+[   13.830363] l3: unsupportable voltage range: 1287500-1150000uV
+[   13.836289] l16: voltage operation not allowed
+[   13.844651] remoteproc remoteproc0: fb204000.remoteproc is available
+[   13.847550] remoteproc remoteproc0: Direct firmware load for qcom/msm8926/microsoft/superman/wcnss.mbn failed with error -2
+[   13.847630] remoteproc remoteproc0: powering up fb204000.remoteproc
+[   13.847839] remoteproc remoteproc0: Direct firmware load for qcom/msm8926/microsoft/superman/wcnss.mbn failed with error -2
+[   13.847884] remoteproc remoteproc0: request_firmware failed: -2
+[   14.075567] input: pm8941_pwrkey as /devices/platform/soc/fc4cf000.spmi/spmi-0/0-00/fc4cf000.spmi:pm8226@0:pon@800/fc4cf000.spmi:pm8226@0:pon@800:pwrkey/input/input2
+[   14.085487] input: pm8941_resin as /devices/platform/soc/fc4cf000.spmi/spmi-0/0-00/fc4cf000.spmi:pm8226@0:pon@800/fc4cf000.spmi:pm8226@0:pon@800:resin/input/input3
+[   14.181274] input: regulator-haptic as /devices/platform/vibrator/input/input4
+[   14.188949] remoteproc remoteproc2: adsp is available
+[   14.189288] remoteproc remoteproc2: Direct firmware load for qcom/msm8926/microsoft/superman/adsp.mbn failed with error -2
+[   14.189314] remoteproc remoteproc2: powering up adsp
+[   14.189536] remoteproc remoteproc2: Direct firmware load for qcom/msm8926/microsoft/superman/adsp.mbn failed with error -2
+[   14.189563] remoteproc remoteproc2: request_firmware failed: -2
+[   14.190705] remoteproc remoteproc1: fc880000.remoteproc is available
+[   14.251342] NET: Registered PF_QIPCRTR protocol family
+[   14.290279] EXT4-fs (mmcblk1p2): re-mounted UUID-REDACTED.
+[   15.687429] NET: Registered PF_INET6 protocol family
+[   15.688670] Segment Routing with IPv6
+[   15.688726] In-situ OAM (IOAM) with IPv6
+[   17.509092] zram0: detected capacity change from 0 to 2267136
+[   17.531324] Adding 1133564k swap on /dev/zram0.  Priority:300 extents:1 across:1133564k SS
+[   18.287030] Bluetooth: Core ver 2.22
+[   18.287170] NET: Registered PF_BLUETOOTH protocol family
+[   18.287184] Bluetooth: HCI device and connection manager initialized
+[   18.287212] Bluetooth: HCI socket layer initialized
+[   18.287228] Bluetooth: L2CAP socket layer initialized
+[   18.287257] Bluetooth: SCO socket layer initialized
+[   18.351228] Bluetooth: BNEP (Ethernet Emulation) ver 1.3
+[   18.351256] Bluetooth: BNEP filters: protocol multicast
+[   18.351279] Bluetooth: BNEP socket layer initialized
+[   20.265707] ntfs3(mmcblk0p26): ino=4ff, Correct links count -> 3.
+[   20.290161] ntfs3(mmcblk0p26): ino=937, Correct links count -> 3.
+[   20.335812] ntfs3(mmcblk0p26): ino=49d, Correct links count -> 3.
+[   20.341758] ntfs3(mmcblk0p26): ino=4f2, Correct links count -> 3.
+[   20.393330] ntfs3(mmcblk0p26): ino=46e, Correct links count -> 3.
+[   20.410288] ntfs3(mmcblk0p26): ino=4a7, Correct links count -> 3.
+[   20.550667] zram0: detected capacity change from 2267136 to 0
+[   20.717702] zram0: detected capacity change from 0 to 2097152
+[   20.735021] Adding 1048572k swap on /dev/zram0.  Priority:100 extents:1 across:1048572k SS
+[   21.005289] adreno fdb00000.gpu: no display controller enabled: headless GPU
+[   21.007819] [drm] using 128m VRAM carveout
+[   21.013837] msm msm: [drm:msm_drm_bind [msm]] VRAM: 27900000->2f900000
+[   21.015341] adreno fdb00000.gpu: supply vdd not found, using dummy regulator
+[   21.015604] adreno fdb00000.gpu: supply vddcx not found, using dummy regulator
+[   21.015707] adreno fdb00000.gpu: [drm:msm_devfreq_init [msm]] *ERROR* Couldn't initialize GPU devfreq
+[   21.016115] msm msm: [drm:msm_gpu_init [msm]] 3.0.5.18: no IOMMU, fallback to VRAM carveout!
+[   21.016948] msm msm: [drm:a3xx_gpu_init [msm]] *ERROR* No memory protection without IOMMU
+[   21.017319] msm msm: bound fdb00000.gpu (ops a3xx_ops [msm])
+[   21.018183] [drm] Initialized msm 1.12.0 for msm on minor 1
+[   21.337870] EXT4-fs (mmcblk1p2): resizing filesystem from 287744 to 3792640 blocks
+[   21.681003] configfs-gadget.cheip gadget.0: HOST MAC MAC-REDACTED
+[   21.681041] configfs-gadget.cheip gadget.0: MAC MAC-REDACTED
+[   21.682080] l20: voltage operation not allowed
+[   21.683868] EXT4-fs (mmcblk1p2): resized filesystem to 3792640
+[   27.974669] msm msm: [drm:adreno_request_fw [msm]] loaded qcom/a330_pm4.fw from new location
+[   27.975856] msm msm: [drm:adreno_request_fw [msm]] loaded qcom/a330_pfp.fw from new location
+[   27.976156] cheip: gpu clock source set to 450000000 (ret 0), reads 2147483647
+[   29.774076] cfg80211: Loading compiled-in X.509 certificates for regulatory database
+[   29.835213] Loaded X.509 cert 'sforshee: 00b28ddf47aef9cea7'
+[   29.840720] Loaded X.509 cert 'wens: 61c038651aabdcf94bd0ac7ff06c7248db18c600'
+[   30.406916] remoteproc remoteproc0: powering up fb204000.remoteproc
+[   30.546158] remoteproc remoteproc0: Booting fw image qcom/msm8926/microsoft/superman/wcnss.mbn, size 4942024
+[   31.286721] remoteproc remoteproc0: remote processor fb204000.remoteproc is now up
+[   31.670119] qcom_wcnss_ctrl remoteproc0:smd-edge.WCNSS_CTRL.-1.-1: WCNSS Version 1.5 1.2
+[   31.680108] wcn36xx: mac address: MAC-REDACTED
+[   31.900394] Bluetooth: MGMT ver 1.23
+[   31.920127] NET: Registered PF_ALG protocol family
+[   32.170098] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   32.170136] wcn36xx: ERROR hal_start response failed err=-5
+[   32.170147] wcn36xx: ERROR Failed to start chip
+[   32.416190] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   32.416283] wcn36xx: ERROR hal_start response failed err=-5
+[   32.416323] wcn36xx: ERROR Failed to start chip
+[   32.770606] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   32.770651] wcn36xx: ERROR hal_start response failed err=-5
+[   32.770667] wcn36xx: ERROR Failed to start chip
+[   42.090221] platform sound: deferred probe pending: msm-snd-apq8096: MultiMedia1: error getting cpu dai name
+[   43.267516] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   43.267561] wcn36xx: ERROR hal_start response failed err=-5
+[   43.267576] wcn36xx: ERROR Failed to start chip
+[   46.668787] wcn36xx: ERROR start rsp: len 144 status 38, raw 01 00 00 00 90 00 00 00 26 00 02 00 04 00 00 00 00 00 00 00 a9 62 31 0d c0 12 4f 0d 99 05 30 0d 03 00 07 00 07 00 0f 00 0f 00 ff 03 0f 00 ff 03
+[   46.668881] wcn36xx: ERROR hal_start response failed err=-5
+[   46.668920] wcn36xx: ERROR Failed to start chip
+[   52.952845] remoteproc remoteproc0: stopped remote processor fb204000.remoteproc
+[   55.955357] remoteproc remoteproc0: powering up fb204000.remoteproc
+[   56.217882] remoteproc remoteproc0: Booting fw image qcom/msm8926/microsoft/superman/wcnss.mbn, size 4942024
+[   56.998322] remoteproc remoteproc0: remote processor fb204000.remoteproc is now up
+[   57.108192] qcom_wcnss_ctrl remoteproc0:smd-edge.WCNSS_CTRL.-1.-1: WCNSS Version 1.5 1.2
+[   57.174329] wcn36xx: mac address: MAC-REDACTED
+[   57.339897] Bluetooth: MGMT ver 1.23
+[   59.768015] wcn36xx: firmware WLAN version 'WCN v2.0 RadioPhy vUnknown with 19.2MHz XO' and CRM version 'MSM8626-PR_1_6-00336'
+[   59.768047] wcn36xx: firmware API 1.5.1.2, 41 stations, 2 bssids
+[   79.046315] remoteproc remoteproc2: powering up adsp
+[   79.324782] remoteproc remoteproc2: Booting fw image qcom/msm8926/microsoft/superman/adsp.mbn, size 8447961
+[   79.400752] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.2: Direct firmware load for qcom/sensors/sns.reg-microsoft,moneypenny failed with error -2
+[   79.400924] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.2: Direct firmware load for qcom/sensors/sns.reg failed with error -2
+[   79.400949] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.2: Failed to load fw from: qcom/sensors/sns.reg*
+[   79.400966] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.2: error -ENOENT: qcom_sns_reg probe failed!
+[   79.400985] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.2: probe with driver qcom_sns_reg.qcom-sns-reg failed with error -2
+[   79.857054] remoteproc remoteproc2: remote processor adsp is now up
+[   79.910285] qcom,slim-ngd-ctrl fe12f000.slim-ngd: SLIM SAT: Rcvd master capability
+[   79.911278] qcom,slim-ngd-ctrl fe12f000.slim-ngd: SLIM controller Registered
+[   80.492441] qcom,apr remoteproc2:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:3
+[   80.493019] qcom,apr remoteproc2:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:4
+[   80.493490] qcom,apr remoteproc2:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:7
+[   80.493959] qcom,apr remoteproc2:smd-edge.apr_audio_svc.-1.-1: Adding APR/GPR dev: aprsvc:service:4:8
+[   80.915820] wcd9306-slim 217:e0:1:0: Tapan codec, chip id 01 00 03 01, version 1
+[   81.103663] wcd9306-slim 217:e0:1:0: WCD9302 detected (version 1, fuses 0x0f 0x3c)
+[   81.174596] wcd9306-slim 217:e0:1:0: ASoC: mux SLIM TX3 MUX has no paths
+[   81.174709] wcd9306-slim 217:e0:1:0: ASoC: mux SLIM TX4 MUX has no paths
+[   85.599641] qcom_smgr 5-6: Failed to get available sensors: -ETIMEDOUT
+[   85.599726] qcom_smgr 5-6: probe with driver qcom_smgr failed with error -110
