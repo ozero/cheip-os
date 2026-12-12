@@ -1,0 +1,75 @@
+From: ozero <139508+ozero@users.noreply.github.com>
+Subject: [PATCH] media: ccs: init subdev state on binner/pixel_array and keep sink format
+
+Three fixes needed to stream a SMIA 1.0 sensor (Lumia 636 rear 5 MP,
+2600x1948 native / 2596x1948 max output) through the media pipeline:
+
+1. Attach internal_ops.init_state to the binner and pixel_array subdevs,
+   not only to the source (scaler) subdev; otherwise their active state
+   stays 0x0 and pipeline validation fails with -EPIPE.
+2. Save the negotiated sink format into sd_state in ccs_set_format(), so
+   the scaler's sink reflects what the binner produces instead of staying
+   stuck at the native size.
+3. Clamp sink formats to X_ADDR_MAX+1 / Y_ADDR_MAX+1 rather than
+   MAX_X_OUTPUT_SIZE / MAX_Y_OUTPUT_SIZE, since the pixel array can be
+   wider than the largest output (2600 vs 2596).
+
+diff --git a/drivers/media/i2c/ccs/ccs-core.c b/drivers/media/i2c/ccs/ccs-core.c
+--- a/drivers/media/i2c/ccs/ccs-core.c
++++ b/drivers/media/i2c/ccs/ccs-core.c
+@@ -2209,14 +2209,24 @@
+ 	fmt->format.height &= ~1;
+ 	fmt->format.field = V4L2_FIELD_NONE;
+ 
++	/*
++	 * Cheip: a sink takes what the pixel array gives, which can be
++	 * wider than the largest output (2600 against 2596 here)
++	 */
+ 	fmt->format.width =
+ 		clamp(fmt->format.width,
+ 		      CCS_LIM(sensor, MIN_X_OUTPUT_SIZE),
+-		      CCS_LIM(sensor, MAX_X_OUTPUT_SIZE));
++		      CCS_LIM(sensor, X_ADDR_MAX) + 1);
+ 	fmt->format.height =
+ 		clamp(fmt->format.height,
+ 		      CCS_LIM(sensor, MIN_Y_OUTPUT_SIZE),
+-		      CCS_LIM(sensor, MAX_Y_OUTPUT_SIZE));
++		      CCS_LIM(sensor, Y_ADDR_MAX) + 1);
++
++	/*
++	 * Cheip: keep the sink format, or the scaler's sink stays at the
++	 * native size and the binner -> scaler link never validates
++	 */
++	*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
+ 
+ 	ccs_get_crop_compose(subdev, sd_state, crops, NULL);
+ 
+@@ -2945,6 +2955,8 @@
+ 	ccs_free_controls(sensor);
+ }
+ 
++static const struct v4l2_subdev_internal_ops ccs_internal_ops;
++
+ static int ccs_init_subdev(struct ccs_sensor *sensor,
+ 			   struct ccs_subdev *ssd, const char *name,
+ 			   unsigned short num_pads, u32 function,
+@@ -2978,6 +2990,7 @@
+ 	if (ssd != sensor->src) {
+ 		ssd->sd.owner = THIS_MODULE;
+ 		ssd->sd.dev = &client->dev;
++		ssd->sd.internal_ops = &ccs_internal_ops;
+ 		v4l2_set_subdevdata(&ssd->sd, client);
+ 	}
+ 
+@@ -3067,6 +3080,11 @@
+ 	.link_validate = v4l2_subdev_link_validate,
+ };
+ 
++/* Cheip: the binner and the pixel array need their state set up too */
++static const struct v4l2_subdev_internal_ops ccs_internal_ops = {
++	.init_state = ccs_init_state,
++};
++
+ static const struct v4l2_subdev_internal_ops ccs_internal_src_ops = {
+ 	.init_state = ccs_init_state,
+ 	.registered = ccs_registered,
