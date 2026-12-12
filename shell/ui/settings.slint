@@ -1166,13 +1166,14 @@ export component SettingsApp inherits Rectangle {
             }
             nf := Field {
                 x: 20px; y: 66px; width: parent.width - 40px;
-                text: Settings.name-text; placeholder: @tr("Name");
-                accepted(t) => { if (t != "") { Settings.name-done(t); } }
+                text: Settings.name-text; placeholder: Settings.name-hint != "" ? Settings.name-hint : @tr("Name");
+                kind: Settings.name-secret ? InputType.password : InputType.text;
+                accepted(t) => { if (t != "" || Settings.name-empty) { Settings.name-done(t); } }
             }
             HorizontalLayout {
                 x: 20px; y: 132px; width: parent.width - 40px; height: 44px; spacing: 8px; alignment: end;
                 PillButton { label: @tr("Cancel"); clicked => { Settings.name-open = false; } }
-                PillButton { label: @tr("Save"); solid: true; clicked => { if (nf.text != "") { Settings.name-done(nf.text); } } }
+                PillButton { label: @tr("Save"); solid: true; clicked => { if (nf.text != "" || Settings.name-empty) { Settings.name-done(nf.text); } } }
             }
             init => { nf.focus-it(); nf.select-all-text(); }
         }

@@ -51,11 +51,164 @@ thread_local! {
     static ERASE_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BUILD_TAPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static WIN_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static APNS: std::cell::RefCell<Option<Apns>> = const { std::cell::RefCell::new(None) };
     static BT: std::cell::RefCell<Vec<sys::BtDev>> = const { std::cell::RefCell::new(Vec::new()) };
     static BT_SCANNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BT_FORGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BT_BUSY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static BT_TICK: std::cell::RefCell<Option<slint::Timer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The Access point page: what is saved, and what is listed for this SIM
+pub struct Apns {
+    pub saved: crate::modem::Apn,
+    pub listed: Vec<crate::modem::Apn>,
+}
+
+/// Saves an APN (if any) off the UI thread, joins again when mobile data is
+/// on, then reads the page's contents
+fn apn_job(ui: &AppWindow, save: Option<crate::modem::Apn>, data_on: bool) {
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let saving = save.is_some();
+        let ok = save.map(|a| crate::modem::apn_save(&a)).unwrap_or(true);
+        if saving && ok && data_on {
+            sys::run("nmcli", &["connection", "up", crate::modem::DATA_CONNECTION]);
+        }
+        let new = Apns { saved: crate::modem::apn_saved(), listed: crate::modem::apns_for_sim() };
+        let _ = slint::invoke_from_event_loop(move || {
+            APNS.with(|a| *a.borrow_mut() = Some(new));
+            let Some(ui) = weak.upgrade() else { return };
+            if saving {
+                ui.global::<Settings>().set_busy_key("".into());
+                if ok {
+                    toast(&ui, "Access point saved");
+                } else {
+                    toast(&ui, "The access point could not be saved");
+                }
+            }
+            refresh(&ui);
+        });
+    });
+}
+
+fn apn_rows(a: &Option<Apns>) -> Vec<SRow> {
+    let Some(a) = a else { return vec![note("Reading the SIM")] };
+    let same = |x: &crate::modem::Apn| (&x.apn, &x.user, &x.password) == (&a.saved.apn, &a.saved.user, &a.saved.password);
+    let mut v = vec![h("For this SIM")];
+    if a.listed.is_empty() {
+        v.push(note("No access point is known for this SIM. Your operator tells you what to type below."));
+    }
+    for (n, x) in a.listed.iter().enumerate() {
+        // the operator's name and its APN are not words to translate
+        v.push(SRow { kind: 5, key: format!("apn:{n}").into(), title: (&x.operator).into(), subtitle: (&x.apn).into(), glyph: "".into(), on: same(x), value: 0.0 });
+    }
+    let typed = |key: &str, title: &str, value: &str| {
+        let mut r = act(key, title, "Not set", "".into());
+        if !value.is_empty() {
+            r.subtitle = value.into();
+        }
+        r
+    };
+    v.push(h("Type it yourself"));
+    v.push(typed("act:apn:apn", "APN", &a.saved.apn));
+    v.push(typed("act:apn:user", "User name", &a.saved.user));
+    v.push(act("act:apn:password", "Password", if a.saved.password.is_empty() { "Not set" } else { "Set" }, "".into()));
+    v.push(note("If mobile data does not start after a change, restart the phone."));
+    v
+}
+
+/// A tap on the Access point page: a listed one is saved, a field is asked
+fn apn_tap(ui: &AppWindow, st: &State, key: &str) {
+    // one change at a time: the next one starts from what this one saves
+    if ui.global::<Settings>().get_busy_key().contains("apn:") {
+        return;
+    }
+    if let Some(n) = key.strip_prefix("apn:") {
+        let pick = APNS.with(|a| a.borrow().as_ref().and_then(|a| a.listed.get(n.parse::<usize>().ok()?).cloned()));
+        if let Some(pick) = pick {
+            ui.global::<Settings>().set_busy_key(key.into());
+            apn_store(ui, pick, st.live, st.toggle_on("dati"));
+        }
+        return;
+    }
+    let field = key.trim_start_matches("act:apn:");
+    let (title, text) = APNS.with(|a| {
+        let saved = a.borrow().as_ref().map(|a| a.saved.clone()).unwrap_or_default();
+        match field {
+            "apn" => ("APN", saved.apn),
+            "user" => ("User name", saved.user),
+            _ => ("Password", saved.password),
+        }
+    });
+    let title = crate::i18n::tr(title);
+    ask_text(ui, key, &title, &text, &title, field == "password", field != "apn");
+}
+
+/// The text typed in the dialog for a field of the Access point page
+fn apn_typed(ui: &AppWindow, key: &str, text: &str) {
+    let text = text.trim();
+    let Some(mut a) = APNS.with(|a| a.borrow().as_ref().map(|a| a.saved.clone())) else { return };
+    let field = key.trim_start_matches("act:apn:");
+    let ok = if field == "apn" { crate::modem::apn_valid(text) } else { crate::modem::login_valid(text) };
+    if !ok {
+        if field == "apn" {
+            toast(ui, "Letters, numbers, dots and dashes only");
+        } else {
+            toast(ui, "No spaces, commas or quotes");
+        }
+        return;
+    }
+    match field {
+        "apn" => a.apn = text.into(),
+        "user" => a.user = text.into(),
+        _ => a.password = text.into(),
+    }
+    ui.global::<Settings>().set_name_open(false);
+    let Some(st) = shared() else { return };
+    let (live, data_on) = match st.try_borrow() {
+        Ok(s) => (s.live, s.toggle_on("dati")),
+        Err(_) => return,
+    };
+    ui.global::<Settings>().set_busy_key(key.into());
+    apn_store(ui, a, live, data_on);
+}
+
+fn apn_store(ui: &AppWindow, a: crate::modem::Apn, live: bool, data_on: bool) {
+    if live {
+        apn_job(ui, Some(a), data_on);
+        return;
+    }
+    APNS.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.saved = a;
+        }
+    });
+    let w = ui.as_weak();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = w.upgrade() {
+            ui.global::<Settings>().set_busy_key("".into());
+            refresh(&ui);
+        }
+    });
+}
+
+/// Sample contents for screenshots
+pub fn demo_apn(ui: &AppWindow, a: Apns) {
+    APNS.with(|s| *s.borrow_mut() = Some(a));
+    refresh(ui);
+}
+
+/// The one-field dialog; `key` says who asks
+fn ask_text(ui: &AppWindow, key: &str, title: &str, text: &str, hint: &str, secret: bool, may_be_empty: bool) {
+    let g = ui.global::<Settings>();
+    g.set_name_key(key.into());
+    g.set_name_title(title.into());
+    g.set_name_text(text.into());
+    g.set_name_hint(hint.into());
+    g.set_name_secret(secret);
+    g.set_name_empty(may_be_empty);
+    g.set_name_open(true);
 }
 
 /// 20 s scan; the list refreshes every 3 s while it runs
@@ -631,9 +784,11 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
                 h("SIM"),
                 val("", "Carrier", if carrier.is_empty() { "No SIM card found" } else { &carrier }),
                 val("", "Signal", if signal.is_empty() { "No signal" } else { &signal }),
+                if st.modem_ok || !st.live { nav("nav:apn", "Access point (APN)", "How mobile data reaches your operator", "".into()) } else { off("Access point (APN)", "Needs a modem driver") },
             ]);
             ("Network & internet".into(), v)
         }
+        "apn" => ("Access point (APN)".into(), APNS.with(|a| apn_rows(&a.borrow()))),
         "devices" => {
             let mut v = vec![sw("t:bt", "Bluetooth", "Headphones, speakers and cars", t("bt"))];
             if t("bt") {
@@ -1066,6 +1221,9 @@ fn show(ui: &AppWindow, st: &State) {
             if st.live && p == "devices" && BT.with(|b| b.borrow().is_empty()) && st.toggle_on("bt") {
                 bt_job(ui, || None);
             }
+            if st.live && p == "apn" && APNS.with(|a| a.borrow().is_none()) {
+                apn_job(ui, None, false);
+            }
             let (title, rows) = build(ui, st, &p);
             g.set_title(crate::system::dev_text(&crate::i18n::tr(&title)).into());
             g.set_rows(model(rows));
@@ -1265,6 +1423,11 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         let w = ui.as_weak();
         move |t| {
             let Some(ui) = w.upgrade() else { return };
+            let key = ui.global::<Settings>().get_name_key().to_string();
+            if key.starts_with("act:apn:") {
+                apn_typed(&ui, &key, &t);
+                return;
+            }
             let Some(st) = shared() else { return };
             let name = clean_name(&t);
             if name.is_empty() {
@@ -1419,6 +1582,10 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     s.on_row_clicked(with!(ui, st, |ui, s, key| {
         let key = key.to_string();
         if let Some(p) = key.strip_prefix("nav:") {
+            if p == "apn" && s.live {
+                // read again at every visit: the SIM may be another one
+                APNS.with(|a| *a.borrow_mut() = None);
+            }
             push_page(&ui, &s, p);
         } else if let Some(i) = key.strip_prefix("fps:") {
             // Settings > Display > Frame rate (index into the choices shown)
@@ -1456,10 +1623,9 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 g.set_choice_open(true);
             }
         } else if key == "act:devname" {
-            let g = ui.global::<Settings>();
-            g.set_name_title(crate::i18n::tr("Device name").into());
-            g.set_name_text(device_name(&s).into());
-            g.set_name_open(true);
+            ask_text(&ui, "", &crate::i18n::tr("Device name"), &device_name(&s), "", false, false);
+        } else if key.starts_with("apn:") || key.starts_with("act:apn:") {
+            apn_tap(&ui, &s, &key);
         } else if key == "act:build" {
             let n = BUILD_TAPS.with(|b| {
                 b.set(b.get() + 1);
