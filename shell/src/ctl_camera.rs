@@ -31,6 +31,30 @@ struct St {
     retry_at: Option<Instant>,
     rec_path: Option<PathBuf>,
     rec_audio: bool,
+    /// When the touch-focus ring + EV slider should auto-fade
+    focus_until: Option<Instant>,
+    /// Current exposure compensation in stops (-2.0..=+2.0)
+    ev: f32,
+}
+
+fn format_ev(ev: f32) -> String {
+    let q = (ev * 10.0).round() / 10.0;
+    if q.abs() < 0.05 {
+        String::new()
+    } else {
+        format!("{q:+.1}")
+    }
+}
+
+fn reset_focus_ui(ui: &AppWindow, s: &mut St) {
+    s.focus_until = None;
+    s.ev = 0.0;
+    crate::camera_raw::reset_controls();
+    let c = ui.global::<Cam>();
+    c.set_focus_show(false);
+    c.set_focus_state(0);
+    c.set_ev(0.0);
+    c.set_ev_label("".into());
 }
 
 thread_local! {
@@ -92,6 +116,7 @@ fn stop_all(ui: &AppWindow, s: &mut St) {
     }
     stop_preview(s);
     camera::set_torch(false);
+    reset_focus_ui(ui, s);
     ui.global::<Cam>().set_live(false);
 }
 
@@ -330,6 +355,20 @@ fn tick() {
                 // the phone turned: the picture turns with it
                 stop_preview(&mut s);
             }
+            // Update touch-focus lock state and auto-fade timer
+            if c.get_focus_show() {
+                if c.get_focus_state() == 1 {
+                    let locked = s.preview.as_ref().and_then(|p| p.focus_locked()).unwrap_or(true);
+                    if locked {
+                        c.set_focus_state(2);
+                        s.focus_until = Some(Instant::now() + Duration::from_millis(2600));
+                    }
+                }
+                if s.focus_until.is_some_and(|t| Instant::now() >= t) {
+                    c.set_focus_show(false);
+                    s.focus_until = None;
+                }
+            }
             return;
         }
         if CAPTURING.load(Ordering::Acquire) || s.retry_at.is_some_and(|t| Instant::now() < t) {
@@ -347,6 +386,7 @@ fn switch_to(ui: &AppWindow, idx: usize) {
         }
         stop_preview(&mut s);
         camera::set_torch(false);
+        reset_focus_ui(ui, &mut s);
         s.idx = idx;
         if !s.cams[idx].front {
             s.rear = idx;
@@ -514,6 +554,62 @@ pub fn wire(ui: &AppWindow, live: bool) {
         if let Some(ui) = ui_handle() {
             ui.global::<Cam>().set_review(false);
         }
+    });
+    c.on_tap_focus(|vx, vy| {
+        let Some(ui) = ui_handle() else { return };
+        ST.with(|st| {
+            let mut s = st.borrow_mut();
+            let Some(cam) = s.cams.get(s.idx).cloned() else { return };
+            let c = ui.global::<Cam>();
+            let rot = total_rot(&cam, s.ui_rot);
+            let wide = c.get_aspect() == 1;
+            let (sx, sy) = crate::camera_raw::view_to_sensor(vx, vy, rot, cam.front, wide);
+            s.ev = 0.0;
+            crate::camera_raw::set_ev(0.0);
+            if let Some(ref p) = s.preview {
+                p.set_ev(0.0);
+                p.set_focus_point(sx, sy);
+            }
+            c.set_focus_x(vx.clamp(0.06, 0.94));
+            c.set_focus_y(vy.clamp(0.06, 0.94));
+            c.set_focus_state(1);
+            c.set_focus_show(true);
+            c.set_ev(0.0);
+            c.set_ev_label("".into());
+            s.focus_until = Some(Instant::now() + Duration::from_secs(5));
+        });
+    });
+    c.on_set_ev(|ev| {
+        let Some(ui) = ui_handle() else { return };
+        ST.with(|st| {
+            let mut s = st.borrow_mut();
+            let q = ((ev.clamp(-2.0, 2.0) * 10.0).round() / 10.0).clamp(-2.0, 2.0);
+            let q = if q.abs() < 0.05 { 0.0 } else { q };
+            s.ev = q;
+            crate::camera_raw::set_ev(q);
+            if let Some(ref p) = s.preview {
+                p.set_ev(q);
+            }
+            let c = ui.global::<Cam>();
+            c.set_ev(q);
+            c.set_ev_label(format_ev(q).into());
+            c.set_focus_show(true);
+            s.focus_until = Some(Instant::now() + Duration::from_secs(3));
+        });
+    });
+    c.on_reset_ev(|| {
+        let Some(ui) = ui_handle() else { return };
+        ST.with(|st| {
+            let mut s = st.borrow_mut();
+            s.ev = 0.0;
+            crate::camera_raw::set_ev(0.0);
+            if let Some(ref p) = s.preview {
+                p.set_ev(0.0);
+            }
+            let c = ui.global::<Cam>();
+            c.set_ev(0.0);
+            c.set_ev_label("".into());
+        });
     });
 
     if live {

@@ -623,6 +623,110 @@ export component CameraApp inherits Rectangle {
             opacity: Cam.busy ? 0.7 : 0;
             animate opacity { duration: 140ms; }
         }
+        // touch-to-focus & vertical drag EV exposure compensation
+        fta := TouchArea {
+            enabled: Cam.live && !Cam.busy;
+            property <bool> ev-drag: false;
+            property <float> ev-start: 0.0;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    self.ev-drag = false;
+                    self.ev-start = Cam.ev;
+                }
+                if (e.kind == PointerEventKind.up) {
+                    if (!self.ev-drag && abs(self.mouse-x - self.pressed-x) < 16px && abs(self.mouse-y - self.pressed-y) < 16px && pic.width > 1px && pic.height > 1px) {
+                        Shell.haptic();
+                        Cam.tap-focus(
+                            clamp(self.mouse-x / pic.width, 0.06, 0.94),
+                            clamp(self.mouse-y / pic.height, 0.06, 0.94),
+                        );
+                    }
+                    self.ev-drag = false;
+                }
+                if (e.kind == PointerEventKind.cancel) {
+                    self.ev-drag = false;
+                }
+            }
+            moved => {
+                if (self.pressed && Cam.focus-show && (self.ev-drag || abs(self.mouse-y - self.pressed-y) > 12px)) {
+                    self.ev-drag = true;
+                    Cam.set-ev(clamp(self.ev-start + (self.pressed-y - self.mouse-y) / 90px, -2.0, 2.0));
+                }
+            }
+        }
+        // focus ring (snaps to tap point; white while hunting, accent when locked)
+        Rectangle {
+            property <length> sz: Cam.focus-state == 2 ? 60px : 72px;
+            property <length> fx: clamp(Cam.focus-x * parent.width, self.sz / 2 + 4px, max(self.sz / 2 + 4px, parent.width - self.sz / 2 - 4px));
+            property <length> fy: clamp(Cam.focus-y * parent.height, self.sz / 2 + 4px, max(self.sz / 2 + 4px, parent.height - self.sz / 2 - 4px));
+            x: self.fx - self.sz / 2; y: self.fy - self.sz / 2;
+            width: self.sz; height: self.sz;
+            border-radius: self.sz / 2;
+            border-width: 2px;
+            border-color: Cam.focus-state == 2 ? Theme.primary : #ffffffe6;
+            opacity: Cam.focus-show ? 1 : 0;
+            animate opacity { duration: 220ms; }
+            animate sz { duration: 180ms; easing: Theme.ease; }
+            Rectangle {
+                width: 6px; height: 6px; border-radius: 3px;
+                background: Cam.focus-state == 2 ? Theme.primary : #ffffffc0;
+            }
+        }
+        // inline EV slider beside the focus ring (flips left near the right edge)
+        Rectangle {
+            property <bool> on-left: Cam.focus-x > 0.72;
+            property <length> rx: clamp(Cam.focus-x * parent.width, 36px, max(36px, parent.width - 36px));
+            property <length> ry: clamp(Cam.focus-y * parent.height, 74px, max(74px, parent.height - 74px));
+            x: self.on-left ? max(6px, self.rx - 36px - 34px) : min(parent.width - 34px, self.rx + 36px + 6px);
+            y: self.ry - 62px;
+            width: 28px; height: 124px;
+            opacity: Cam.focus-show ? 1 : 0;
+            animate opacity { duration: 220ms; }
+            // vertical track line
+            Rectangle {
+                x: (parent.width - 2px) / 2; y: 12px; width: 2px; height: 100px; border-radius: 1px;
+                background: #ffffff66;
+            }
+            // centre zero tick
+            Rectangle {
+                x: (parent.width - 8px) / 2; y: 61px; width: 8px; height: 2px; border-radius: 1px;
+                background: #ffffff99;
+            }
+            // sun indicator moving from bottom (-2 EV) to top (+2 EV)
+            Rectangle {
+                property <float> t: clamp(0.5 - Cam.ev / 4.0, 0.0, 1.0);
+                x: (parent.width - 22px) / 2;
+                y: 12px + self.t * 100px - 11px;
+                width: 22px; height: 22px; border-radius: 11px;
+                background: #00000090;
+                Icon {
+                    d: Icons.sun-f; size: 16px;
+                    tint: Cam.ev-label != "" ? Theme.primary : #ffffff;
+                }
+            }
+            if Cam.ev-label != "": Text {
+                x: -8px; y: -16px; width: 44px;
+                text: Cam.ev-label;
+                color: Theme.primary; font-family: Theme.body; font-size: 11px; font-weight: 700;
+                horizontal-alignment: center;
+            }
+        }
+        // persistent EV pill when ring has faded out (tap to reset EV to 0)
+        if !Cam.focus-show && Cam.ev-label != "" && !Cam.recording: Rectangle {
+            x: (parent.width - self.width) / 2; y: 12px;
+            width: 72px; height: 26px; border-radius: 13px;
+            background: #00000090;
+            HorizontalLayout {
+                alignment: center; spacing: 4px;
+                Icon { d: Icons.sun-f; size: 14px; tint: Theme.primary; }
+                Text {
+                    text: Cam.ev-label; color: Theme.primary;
+                    font-family: Theme.body; font-size: 12px; font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea { clicked => { Shell.haptic(); Cam.reset-ev(); } }
+        }
         // lens pills: every lens on this side, the one in use lit
         if Cam.lenses.length > 1 && !Cam.recording: Rectangle {
             x: (parent.width - self.width) / 2; y: parent.height - 16px - 44px;

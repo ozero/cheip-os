@@ -334,18 +334,27 @@ impl Ae {
     /// The next exposure and gain for a frame's `stats`: exposure first up to
     /// `max_lines`, then software gain; WB gently follows grey-world / factory locus.
     pub fn update_max_cal(&mut self, st: &Stats, max_lines: i32, nvm: Option<&NvmCal>) {
+        self.update_max_cal_ev(st, max_lines, nvm, 0.0);
+    }
+
+    /// Like `update_max_cal`, with exposure compensation `ev` in stops (`-2.0..=+2.0`).
+    pub fn update_max_cal_ev(&mut self, st: &Stats, max_lines: i32, nvm: Option<&NvmCal>, ev: f32) {
+        let ev = ev.clamp(-2.0, 2.0);
+        let target = (TARGET * 2.0f32.powf(ev)).clamp(0.03, 0.48);
         let max_exp = (max_lines - 8).max(1) as f32;
         let total = self.exposure as f32 * self.gain;
-        let mut ratio = if st.g > 0.0005 { TARGET / st.g } else { 4.0 };
-        if st.clipped > 0.02 {
+        let mut ratio = if st.g > 0.0005 { target / st.g } else { 4.0 };
+        let clip_lim = if ev > 0.0 { 0.02 + 0.08 * ev } else { 0.02 };
+        if st.clipped > clip_lim {
             ratio = ratio.min(0.7);
         }
         // a step at most twice up or half down, a little damped
         let ratio = ratio.clamp(0.5, 2.0).powf(0.8);
-        let want = (total * ratio).clamp(1.0, max_exp * MAX_SOFT_GAIN);
+        let max_gain = (MAX_SOFT_GAIN * 2.0f32.powf(ev.max(0.0))).min(12.0);
+        let want = (total * ratio).clamp(1.0, max_exp * max_gain);
         let exp = want.min(max_exp).max(1.0);
         self.exposure = exp.round() as i32;
-        self.gain = (want / exp).clamp(1.0, MAX_SOFT_GAIN);
+        self.gain = (want / exp).clamp(1.0, max_gain);
         if st.r > 0.002 && st.b > 0.002 && st.g > 0.002 {
             let raw_wb = [(st.g / st.r).clamp(0.6, 4.0), (st.g / st.b).clamp(0.6, 4.0)];
             let tgt = match nvm {
@@ -355,6 +364,20 @@ impl Ae {
             self.wb[0] += (tgt[0] - self.wb[0]) * 0.25;
             self.wb[1] += (tgt[1] - self.wb[1]) * 0.25;
         }
+    }
+
+    /// Immediately apply a change in EV (`delta_ev` stops) to exposure/gain so
+    /// dragging the EV slider updates preview brightness on the very next frame.
+    pub fn apply_ev_delta(&mut self, delta_ev: f32, max_lines: i32) {
+        if delta_ev.abs() < 1e-4 {
+            return;
+        }
+        let max_exp = (max_lines - 8).max(1) as f32;
+        let max_gain = (MAX_SOFT_GAIN * 2.0f32.powf(delta_ev.max(0.0))).min(12.0);
+        let want = (self.exposure as f32 * self.gain * 2.0f32.powf(delta_ev)).clamp(1.0, max_exp * max_gain);
+        let exp = want.min(max_exp).max(1.0);
+        self.exposure = exp.round() as i32;
+        self.gain = (want / exp).clamp(1.0, max_gain);
     }
 
     /// Convert exposure between modes with different line times (e.g. 2x2
@@ -502,17 +525,29 @@ pub fn stats_cal(raw: &[u8], w: usize, h: usize, bpl: usize, lsc_q8: Option<&[[u
 }
 
 /// Noise-robust locally-normalized Tenengrad contrast focus score in the centre
-/// 36% of a GRBG RAW10 frame. Scales differentiation stride with resolution
-/// (2 px binned, 4 px full-res) so both modes measure identical spatial scale.
+/// 36% of a GRBG RAW10 frame.
 pub fn focus_score(raw: &[u8], w: usize, h: usize, bpl: usize) -> f32 {
+    focus_score_roi(raw, w, h, bpl, (0.5, 0.5))
+}
+
+/// Locally-normalized Tenengrad contrast focus score around normalized sensor
+/// coordinates `roi = (cx, cy)` in `0.0..=1.0` (32% x 32% window, edge-clamped).
+/// Scales differentiation stride with resolution (2 px binned, 4 px full-res)
+/// so both modes measure identical spatial scale.
+pub fn focus_score_roi(raw: &[u8], w: usize, h: usize, bpl: usize, roi: (f32, f32)) -> f32 {
     if w < 16 || h < 16 {
         return 0.0;
     }
     let d = if w > 1600 { 4 } else { 2 };
-    let x0 = ((w * 32 / 100) & !1).max(2);
-    let x1 = ((w * 68 / 100) & !1).min(w.saturating_sub(d + 2));
-    let y0 = ((h * 32 / 100) & !1).max(2);
-    let y1 = ((h * 68 / 100) & !1).min(h.saturating_sub(d + 2));
+    let cx = roi.0.clamp(0.16, 0.84);
+    let cy = roi.1.clamp(0.16, 0.84);
+    let x0 = (((w as f32 * (cx - 0.16)) as usize) & !1).max(2);
+    let x1 = (((w as f32 * (cx + 0.16)) as usize) & !1).min(w.saturating_sub(d + 2));
+    let y0 = (((h as f32 * (cy - 0.16)) as usize) & !1).max(2);
+    let y1 = (((h as f32 * (cy + 0.16)) as usize) & !1).min(h.saturating_sub(d + 2));
+    if x1 <= x0 || y1 <= y0 {
+        return 0.0;
+    }
     let (mut grad2, mut sum, mut n) = (0.0f64, 0.0f64, 0u32);
     for y in (y0..y1).step_by(d) {
         let r0 = &raw[y * bpl..];
@@ -731,9 +766,55 @@ impl Af {
         }
     }
 
+    /// Immediately start a fresh coarse->fine->parabolic sweep (e.g. on touch-focus).
+    /// Returns the first lens position to move to.
+    pub fn retrigger(&mut self) -> i32 {
+        let steps = 6usize;
+        let coarse: Vec<i32> = (0..steps)
+            .map(|i| self.min_pos + (self.max_pos - self.min_pos) * i as i32 / (steps as i32 - 1))
+            .collect();
+        let next = coarse[0];
+        self.phase = AfPhase::Coarse(coarse, 0);
+        self.best_score = -1.0;
+        self.fine_samples.clear();
+        self.pos = next;
+        self.wait = AF_SETTLE;
+        self.hold = 0;
+        next
+    }
+
     pub fn is_locked(&self) -> bool {
         self.phase == AfPhase::Locked
     }
+}
+
+/// Map normalized viewfinder tap coordinates `(vx, vy)` in `0.0..=1.0` back to
+/// normalized sensor coordinates `(sx, sy)` in `0.0..=1.0`, accounting for
+/// `rot` clockwise, horizontal `mirror`, and `wide` (16:9 / 9:16 cover crop).
+pub fn view_to_sensor(vx: f32, vy: f32, rot: u32, mirror: bool, wide: bool) -> (f32, f32) {
+    let vx = vx.clamp(0.0, 1.0);
+    let vy = vy.clamp(0.0, 1.0);
+    let (mut ox, oy) = if wide {
+        if rot % 180 == 90 {
+            // Portrait 3:4 frame cropped to 9:16 horizontally (3/4 of width visible)
+            (0.125 + 0.75 * vx, vy)
+        } else {
+            // Landscape 4:3 frame cropped to 16:9 vertically (3/4 of height visible)
+            (vx, 0.125 + 0.75 * vy)
+        }
+    } else {
+        (vx, vy)
+    };
+    if mirror {
+        ox = 1.0 - ox;
+    }
+    let (sx, sy) = match rot % 360 {
+        90 => (oy, 1.0 - ox),
+        180 => (1.0 - ox, 1.0 - oy),
+        270 => (1.0 - oy, ox),
+        _ => (ox, oy),
+    };
+    (sx.clamp(0.0, 1.0), sy.clamp(0.0, 1.0))
 }
 
 /// Output dimensions after turning `w` x `h` by `rot` degrees clockwise
@@ -1127,6 +1208,7 @@ fn estimate_still_params(
     nvm: Option<&NvmCal>,
     lsc_luma: Option<&[f32]>,
     fallback: Option<&Ae>,
+    ev: f32,
 ) -> ([f32; 3], f32, f32) {
     let sw = w / 2;
     let sh = h / 2;
@@ -1234,6 +1316,13 @@ fn estimate_still_params(
     // Cap digital amplification so pitch-black scenes stay dark instead of amplifying pure noise
     let max_scale = MAX_SOFT_GAIN / (WHITE - BLACK);
     scale = scale.clamp(0.5 / (WHITE - BLACK), max_scale);
+    // Apply user exposure compensation (stops) on top of auto-normalized scale
+    let ev = ev.clamp(-2.0, 2.0);
+    if ev.abs() > 1e-3 {
+        let ev_mul = 2.0f32.powf(ev);
+        let max_ev_scale = (MAX_SOFT_GAIN * ev_mul.max(1.0)).min(14.0) / (WHITE - BLACK);
+        scale = (scale * ev_mul).clamp(0.15 / (WHITE - BLACK), max_ev_scale);
+    }
 
     // 4. Optical veiling-glare floor (2nd percentile of min(R,G,B) scaled)
     let mut mins: Vec<f32> = (0..rs.len())
@@ -1348,6 +1437,19 @@ fn guided_coeffs(guide: &[f32], p: &[f32], w: usize, h: usize, radius: usize, ep
 /// frame (single or burst-merged). Memory-optimized (~70 MB peak for 5 MP) and
 /// parallelized across 4 CPU threads for fast execution on quad-core ARMv7.
 pub fn develop_still(
+    bayer: Vec<f32>,
+    w: usize,
+    h: usize,
+    nvm: Option<&NvmCal>,
+    n_frames: u32,
+    fallback_ae: Option<&Ae>,
+    use_auto_params: bool,
+) -> Vec<u8> {
+    develop_still_ev(bayer, w, h, nvm, n_frames, fallback_ae, use_auto_params, 0.0)
+}
+
+/// Full-resolution still ISP pipeline with optional exposure compensation `ev` (stops).
+pub fn develop_still_ev(
     mut bayer: Vec<f32>,
     w: usize,
     h: usize,
@@ -1355,6 +1457,7 @@ pub fn develop_still(
     n_frames: u32,
     fallback_ae: Option<&Ae>,
     use_auto_params: bool,
+    ev: f32,
 ) -> Vec<u8> {
     // 1. Hot/cold pixel despike + defect column concealment
     despike_bayer(&mut bayer, w, h);
@@ -1364,7 +1467,7 @@ pub fn develop_still(
 
     // 3. White balance, exposure scaling, and veiling glare
     let (wb, scale, glare) = if use_auto_params {
-        estimate_still_params(&bayer, w, h, nvm, lsc_luma.as_deref(), fallback_ae)
+        estimate_still_params(&bayer, w, h, nvm, lsc_luma.as_deref(), fallback_ae, ev)
     } else {
         let ae = fallback_ae.cloned().unwrap_or_default();
         ([ae.wb[0], 1.0, ae.wb[1]], ae.gain / (WHITE - BLACK), 0.008)
@@ -1744,7 +1847,7 @@ pub fn csiphy_of(print: &str, entity: &str) -> Option<String> {
 }
 
 #[cfg(feature = "native")]
-pub use real::{find, Preview, Still};
+pub use real::{find, reset_controls, set_ev, Preview, Still};
 
 #[cfg(feature = "native")]
 mod real {
@@ -1758,7 +1861,7 @@ mod real {
     use std::os::fd::AsRawFd;
     use std::path::Path;
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -1771,6 +1874,8 @@ mod real {
 
     static AE: Mutex<Option<Ae>> = Mutex::new(None);
     static AF_POS: Mutex<Option<i32>> = Mutex::new(None);
+    static AF_ROI: Mutex<(f32, f32)> = Mutex::new((0.5, 0.5));
+    static EV_COMP: Mutex<f32> = Mutex::new(0.0);
 
     fn ae_get() -> Ae {
         AE.lock().ok().and_then(|a| a.clone()).unwrap_or_default()
@@ -1790,6 +1895,39 @@ mod real {
         if let Ok(mut g) = AF_POS.lock() {
             *g = Some(pos);
         }
+    }
+
+    fn af_clear() {
+        if let Ok(mut g) = AF_POS.lock() {
+            *g = None;
+        }
+    }
+
+    fn roi_get() -> (f32, f32) {
+        AF_ROI.lock().ok().map(|g| *g).unwrap_or((0.5, 0.5))
+    }
+
+    fn roi_put(roi: (f32, f32)) {
+        if let Ok(mut g) = AF_ROI.lock() {
+            *g = (roi.0.clamp(0.0, 1.0), roi.1.clamp(0.0, 1.0));
+        }
+    }
+
+    fn ev_get() -> f32 {
+        EV_COMP.lock().ok().map(|g| *g).unwrap_or(0.0)
+    }
+
+    /// Set exposure compensation in stops (`-2.0..=+2.0`) for subsequent captures
+    pub fn set_ev(ev: f32) {
+        if let Ok(mut g) = EV_COMP.lock() {
+            *g = ev.clamp(-2.0, 2.0);
+        }
+    }
+
+    /// Reset touch-focus ROI and EV compensation back to defaults (centre / 0 EV)
+    pub fn reset_controls() {
+        roi_put((0.5, 0.5));
+        set_ev(0.0);
     }
 
     fn load_nvm(nodes: &Nodes) -> Option<NvmCal> {
@@ -2258,12 +2396,20 @@ mod real {
         }
     }
 
+    struct PreviewCtrl {
+        roi: Mutex<(f32, f32)>,
+        focus_seq: AtomicU32,
+        focus_locked: AtomicBool,
+        ev_bits: AtomicU32,
+    }
+
     /// The running preview (and optional recording): a thread with the stream
     pub struct Preview {
         stop: Arc<AtomicBool>,
         th: Option<std::thread::JoinHandle<()>>,
         err: Arc<Mutex<Option<String>>>,
         rec: Option<Arc<Mutex<Recorder>>>,
+        ctrl: Arc<PreviewCtrl>,
     }
 
     impl Preview {
@@ -2293,12 +2439,23 @@ mod real {
             let stream = Stream::open(&nodes.video, w, h)?;
             let stop = Arc::new(AtomicBool::new(false));
             let err = Arc::new(Mutex::new(None));
-            let (stop2, err2) = (stop.clone(), err.clone());
+            let init_ev = ev_get();
+            let init_roi = roi_get();
+            let ctrl = Arc::new(PreviewCtrl {
+                roi: Mutex::new(init_roi),
+                focus_seq: AtomicU32::new(0),
+                focus_locked: AtomicBool::new(af.is_none()),
+                ev_bits: AtomicU32::new(init_ev.to_bits()),
+            });
+            let (stop2, err2, ctrl2) = (stop.clone(), err.clone(), ctrl.clone());
             let rec2 = recorder.clone();
             let skip_left = bin > 1;
             let th = std::thread::spawn(move || {
                 let mut n = 0u32;
                 let mut quiet = Instant::now();
+                let mut cur_ev = init_ev;
+                let mut cur_roi = init_roi;
+                let mut last_focus_seq = 0u32;
                 while !stop2.load(Ordering::Acquire) {
                     let i = match stream.next(200) {
                         Ok(Some(i)) => i,
@@ -2315,6 +2472,29 @@ mod real {
                         }
                     };
                     quiet = Instant::now();
+                    // Apply EV slider changes immediately so viewfinder responds on the next frame
+                    let want_ev = f32::from_bits(ctrl2.ev_bits.load(Ordering::Acquire)).clamp(-2.0, 2.0);
+                    if (want_ev - cur_ev).abs() > 1e-3 {
+                        ae.apply_ev_delta(want_ev - cur_ev, MAX_FRAME_LINES_BIN);
+                        sensor.apply(&ae);
+                        ae_put(&ae);
+                        cur_ev = want_ev;
+                    }
+                    // Handle touch-focus trigger immediately
+                    let seq = ctrl2.focus_seq.load(Ordering::Acquire);
+                    if seq != last_focus_seq {
+                        last_focus_seq = seq;
+                        if let Ok(g) = ctrl2.roi.lock() {
+                            cur_roi = *g;
+                        }
+                        if let Some(ref mut a) = af {
+                            let next_pos = a.retrigger();
+                            sensor.set_focus(next_pos);
+                            ctrl2.focus_locked.store(false, Ordering::Release);
+                        } else {
+                            ctrl2.focus_locked.store(true, Ordering::Release);
+                        }
+                    }
                     let raw = stream.data(i);
                     let bpl = stream.bpl;
                     if raw.len() >= bpl * h as usize {
@@ -2335,18 +2515,20 @@ mod real {
                         // the sensor takes a new exposure two frames later
                         if n % 3 == 0 {
                             let st = stats_cal(raw, w as usize, h as usize, bpl, lsc_ref);
-                            ae.update_max_cal(&st, MAX_FRAME_LINES_BIN, nvm.as_ref());
+                            ae.update_max_cal_ev(&st, MAX_FRAME_LINES_BIN, nvm.as_ref(), cur_ev);
                             sensor.apply(&ae);
                             ae_put(&ae);
                         }
                         // Contrast autofocus (wait 3 frames for initial AE; only save AF_POS once locked!)
                         if n >= 3 {
                             if let Some(ref mut a) = af {
-                                let sc = focus_score(raw, w as usize, h as usize, bpl);
+                                let sc = focus_score_roi(raw, w as usize, h as usize, bpl, cur_roi);
                                 if let Some(next_pos) = a.step(sc) {
                                     sensor.set_focus(next_pos);
                                 }
-                                if a.is_locked() {
+                                let locked = a.is_locked();
+                                ctrl2.focus_locked.store(locked, Ordering::Release);
+                                if locked {
                                     af_put(a.pos);
                                 }
                             }
@@ -2363,7 +2545,31 @@ mod real {
                 }
                 drop(stream);
             });
-            Ok(Preview { stop, th: Some(th), err, rec: recorder })
+            Ok(Preview { stop, th: Some(th), err, rec: recorder, ctrl })
+        }
+
+        /// Retrigger contrast autofocus around normalized sensor coordinates `(sx, sy)`
+        pub fn set_focus_point(&self, sx: f32, sy: f32) {
+            let roi = (sx.clamp(0.0, 1.0), sy.clamp(0.0, 1.0));
+            if let Ok(mut g) = self.ctrl.roi.lock() {
+                *g = roi;
+            }
+            roi_put(roi);
+            af_clear();
+            self.ctrl.focus_locked.store(false, Ordering::Release);
+            self.ctrl.focus_seq.fetch_add(1, Ordering::AcqRel);
+        }
+
+        /// Update live exposure compensation in stops (`-2.0..=+2.0`)
+        pub fn set_ev(&self, ev: f32) {
+            let ev = ev.clamp(-2.0, 2.0);
+            set_ev(ev);
+            self.ctrl.ev_bits.store(ev.to_bits(), Ordering::Release);
+        }
+
+        /// Whether contrast AF is currently locked
+        pub fn focus_locked(&self) -> bool {
+            self.ctrl.focus_locked.load(Ordering::Acquire)
         }
 
         pub fn error(&self) -> Option<String> {
@@ -2439,6 +2645,8 @@ mod real {
                     a
                 })
             };
+            let ev = ev_get();
+            let roi = roi_get();
             // Convert binned preview exposure (2x pixel rate) to full-res lines,
             // converting software gain into real hardware exposure up to 4800 lines (~150 ms)
             let mut ae = ae_get().scaled(0.5, MAX_FRAME_LINES_STILL);
@@ -2458,7 +2666,7 @@ mod real {
                 n += 1;
                 let af_done = if let Some(ref mut a) = af {
                     if n >= 2 && !a.is_locked() {
-                        let sc = focus_score(raw, w as usize, h as usize, bpl);
+                        let sc = focus_score_roi(raw, w as usize, h as usize, bpl, roi);
                         if let Some(next_pos) = a.step(sc) {
                             sensor.set_focus(next_pos);
                         }
@@ -2473,7 +2681,7 @@ mod real {
 
                 if burst.is_none() {
                     if n % 3 == 0 && n <= min_settle {
-                        ae.update_max_cal(&stats(raw, w as usize, h as usize, bpl), MAX_FRAME_LINES_STILL, nvm.as_ref());
+                        ae.update_max_cal_ev(&stats(raw, w as usize, h as usize, bpl), MAX_FRAME_LINES_STILL, nvm.as_ref(), ev);
                         sensor.apply(&ae);
                     }
                     if n > min_settle && af_done {
@@ -2501,12 +2709,15 @@ mod real {
             let n_frames = acc.count;
             let bayer = acc.into_bayer();
             let t_dev0 = Instant::now();
-            let rgba = develop_still(bayer, w as usize, h as usize, nvm.as_ref(), n_frames, Some(&ae), true);
+            let rgba = develop_still_ev(bayer, w as usize, h as usize, nvm.as_ref(), n_frames, Some(&ae), true, ev);
             eprintln!(
-                "camera_raw: still exp={} burst={} af={:?} cap={:.2}s dev={:.2}s",
+                "camera_raw: still exp={} burst={} af={:?} ev={:+.1} roi=({:.2},{:.2}) cap={:.2}s dev={:.2}s",
                 ae.exposure,
                 n_frames,
                 af_get(),
+                ev,
+                roi.0,
+                roi.1,
                 t_cap.as_secs_f32(),
                 t_dev0.elapsed().as_secs_f32()
             );
@@ -2787,9 +2998,77 @@ mod tests {
                 bayer[y * w + x] = 950.0;
             }
         }
-        let (_wb, scale, _glare) = estimate_still_params(&bayer, w, h, None, None, None);
+        let (_wb, scale, _glare) = estimate_still_params(&bayer, w, h, None, None, None, 0.0);
         // Without HDR midtone protection, 0.58/950 = 0.00061; with protection it stays >= 0.002
         assert!(scale > 0.0020, "spotlight crushed midtone scale: {scale}");
+    }
+
+    #[test]
+    fn view_to_sensor_inverts_dst_of() {
+        let (sw, sh) = (100usize, 100usize);
+        for rot in [0u32, 90, 180, 270] {
+            for mirror in [false, true] {
+                let (ow, oh) = turned_size(sw, sh, rot);
+                for &(sx, sy) in &[(10usize, 20usize), (80, 15), (25, 75), (90, 85)] {
+                    let (ox, oy) = dst_of(sx, sy, sw, sh, rot, mirror);
+                    let vx = (ox as f32 + 0.5) / ow as f32;
+                    let vy = (oy as f32 + 0.5) / oh as f32;
+                    let (rsx, rsy) = view_to_sensor(vx, vy, rot, mirror, false);
+                    let exp_x = (sx as f32 + 0.5) / sw as f32;
+                    let exp_y = (sy as f32 + 0.5) / sh as f32;
+                    assert!(
+                        (rsx - exp_x).abs() < 0.02 && (rsy - exp_y).abs() < 0.02,
+                        "rot={rot} mirror={mirror}: got ({rsx:.3},{rsy:.3}) expected ({exp_x:.3},{exp_y:.3})"
+                    );
+                }
+            }
+        }
+        // Wide 9:16 portrait crop maps vx=0..1 to sensor vertical-axis [0.125..0.875]
+        let (sx0, sy0) = view_to_sensor(0.0, 0.5, 270, false, true);
+        let (sx1, sy1) = view_to_sensor(1.0, 0.5, 270, false, true);
+        assert!((sx0 - 0.5).abs() < 0.01 && (sx1 - 0.5).abs() < 0.01);
+        assert!((sy0 - 0.125).abs() < 0.01 && (sy1 - 0.875).abs() < 0.01);
+    }
+
+    #[test]
+    fn touch_roi_focus_and_ev_compensation() {
+        // 1. Focus score ROI distinguishes sharp region on left vs flat right
+        let (w, h) = (64usize, 64usize);
+        let bpl = w * 5 / 4;
+        let mut raw = Vec::new();
+        for y in 0..h {
+            let row: Vec<u16> = (0..w)
+                .map(|x| if x < 24 && ((x / 2 + y / 2) % 2 == 0) { 600 } else { 200 })
+                .collect();
+            raw.extend(pack(&row));
+        }
+        let s_left = focus_score_roi(&raw, w, h, bpl, (0.20, 0.50));
+        let s_right = focus_score_roi(&raw, w, h, bpl, (0.80, 0.50));
+        assert!(s_left > s_right * 5.0 + 0.01, "left={s_left} vs right={s_right}");
+
+        // 2. Af::retrigger restarts locked AF and finds a new peak
+        let mut af = Af::with_range(None, 160, 640);
+        let mut cur = af.pos;
+        for _ in 0..80 {
+            if let Some(next) = af.step(1.0 / (1.0 + ((cur - 300) as f32 / 50.0).powi(2))) { cur = next; }
+            if af.is_locked() { break; }
+        }
+        assert!(af.is_locked() && (af.pos - 300).abs() <= 8);
+        cur = af.retrigger();
+        assert!(!af.is_locked());
+        for _ in 0..80 {
+            if let Some(next) = af.step(1.0 / (1.0 + ((cur - 520) as f32 / 50.0).powi(2))) { cur = next; }
+            if af.is_locked() { break; }
+        }
+        assert!(af.is_locked() && (af.pos - 520).abs() <= 8, "retrigger settled at {}", af.pos);
+
+        // 3. EV compensation scales both still development and AE
+        let bayer = vec![120.0f32; 64 * 64];
+        let (_, sc0, _) = estimate_still_params(&bayer, 64, 64, None, None, None, 0.0);
+        let (_, sc_hi, _) = estimate_still_params(&bayer, 64, 64, None, None, None, 1.0);
+        let (_, sc_lo, _) = estimate_still_params(&bayer, 64, 64, None, None, None, -1.0);
+        assert!((sc_hi / sc0 - 2.0).abs() < 0.05, "ev +1 ratio {}", sc_hi / sc0);
+        assert!((sc_lo / sc0 - 0.5).abs() < 0.05, "ev -1 ratio {}", sc_lo / sc0);
     }
 
     #[test]

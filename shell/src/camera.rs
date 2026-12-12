@@ -399,6 +399,25 @@ mod real {
             None
         }
 
+        /// Retrigger touch autofocus around normalized sensor coordinates `(sx, sy)`
+        pub fn set_focus_point(&self, sx: f32, sy: f32) {
+            if let Some(r) = &self.raw {
+                r.set_focus_point(sx, sy);
+            }
+        }
+
+        /// Update live exposure compensation in stops (`-2.0..=+2.0`)
+        pub fn set_ev(&self, ev: f32) {
+            if let Some(r) = &self.raw {
+                r.set_ev(ev);
+            }
+        }
+
+        /// Whether contrast AF is locked (`None` when managed externally by libcamera)
+        pub fn focus_locked(&self) -> Option<bool> {
+            self.raw.as_ref().map(|r| r.focus_locked())
+        }
+
         /// End the file cleanly (the muxer writes its index on EOS), then stop
         pub fn finish(mut self) {
             if let Some(r) = self.raw.take() {

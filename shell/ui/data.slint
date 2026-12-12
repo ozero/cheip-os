@@ -481,6 +481,17 @@ export global Cam {
     in property <bool> level: false;
     in property <float> roll: 0;
     in property <bool> roll-ok: false;
+    // touch-to-focus ring & inline EV exposure compensation (-2.0..+2.0 stops)
+    in property <bool> focus-show: false;
+    in property <float> focus-x: 0.5;
+    in property <float> focus-y: 0.5;
+    // 0 = idle, 1 = focusing, 2 = locked
+    in property <int> focus-state: 0;
+    in property <float> ev: 0.0;
+    in property <string> ev-label: "";
+    callback tap-focus(float, float);
+    callback set-ev(float);
+    callback reset-ev();
     callback shutter();
     callback flip();
     callback next-lens();
