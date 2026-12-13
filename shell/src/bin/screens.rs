@@ -1187,6 +1187,18 @@ fn main() {
             ctx.advance(400);
             ctx.shot("apps-messages-thread-select");
             ui.global::<cheip_shell::Msg>().invoke_clear_selection();
+            // texts that do not fit on a line: no spaces to break at, a long link
+            for (from, texts) in [
+                ("1417", ["楽天モバイルからのお知らせです。ご利用ありがとうございます。留守番電話の設定はこちらからどうぞ。", "着信あり \n12.14 01:27\n+819012345678\n留守電を設定\nhttps://example.org/ON"]),
+                ("1418", ["https://example.org/a/very/long/address/without/any/space/in/it?and=some&more=parameters_0123456789", "Code_0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]),
+            ] {
+                for text in texts {
+                    cheip_shell::ctl_comm::simulate_message(&ui, &mut st.borrow_mut(), from, text);
+                }
+                ui.global::<cheip_shell::Msg>().invoke_open_thread(from.into());
+                ctx.advance(800);
+                ctx.shot(&format!("apps-messages-long-{from}"));
+            }
             shell.invoke_close_app();
             ctx.advance(600);
         }
