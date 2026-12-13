@@ -177,12 +177,13 @@ pub fn push_threads(ui: &AppWindow, st: &State) {
             .filter(|(number, _, _)| hit(number))
             .map(|(number, last, unread)| {
                 let name = name_or_number(st, &number);
+                let text = one_line(&last.text);
                 let selected = st.msg_sel.iter().any(|n| crate::store::same_number(n, &number));
                 ThreadRow {
                     initial: initial(&name),
                     name: name.into(),
                     number: number.into(),
-                    last: (if last.state == "failed" { format!("Not sent: {}", last.text) } else if last.outgoing { format!("You: {}", last.text) } else { last.text }).into(),
+                    last: (if last.state == "failed" { format!("Not sent: {text}") } else if last.outgoing { format!("You: {text}") } else { text }).into(),
                     when: when(last.ts, now).into(),
                     unread: unread as i32,
                     selected,
@@ -346,16 +347,21 @@ fn end_call(ui: &AppWindow, st: &mut State) {
     push_phone(ui, st);
 }
 
+/// A message on one line, for the list and the notifications
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn store_incoming(ui: &AppWindow, st: &mut State, list: Vec<modem::Sms>) {
     let mut fresh = 0;
     for sms in list {
-        let ts = chrono::DateTime::parse_from_rfc3339(&sms.timestamp).map(|d| d.timestamp()).unwrap_or_else(|_| now_ts());
+        let ts = modem::sms_time(&sms.timestamp).unwrap_or_else(now_ts);
         let is_open = crate::store::same_number(&sms.number, &st.open_thread);
         let added = st.store.add_message(Message { number: sms.number.clone(), text: sms.text.clone(), ts, outgoing: false, read: is_open, ..Default::default() });
         if added {
             fresh += 1;
             let who = name_or_number(st, &sms.number);
-            crate::controller::post(ui, st, "messages", &who, &sms.text, crate::feedback::Sound::Message);
+            crate::controller::post(ui, st, "messages", &who, &one_line(&sms.text), crate::feedback::Sound::Message);
         }
         // Salvato in locale: lo togliamo dalla SIM/modem che ha poco spazio
         modem::delete_sms(&sms.path);
@@ -385,7 +391,7 @@ pub fn simulate_message(ui: &AppWindow, st: &mut State, number: &str, text: &str
     let who = name_or_number(st, number);
     push_threads(ui, st);
     push_conversation(ui, st);
-    crate::controller::post(ui, st, "messages", &who, text, crate::feedback::Sound::Message);
+    crate::controller::post(ui, st, "messages", &who, &one_line(text), crate::feedback::Sound::Message);
 }
 
 /// Country calling codes for the new-contact picker
