@@ -105,15 +105,21 @@ start_pre() {
 	  done ) >/dev/null 2>&1 &
 	# Clock. The Lumia keeps no time for Linux (its RTC can't be written), so
 	# every boot started in 2024 and HTTPS refused every site. The last known
-	# time is restored at boot, set from the network as soon as there is one,
-	# and saved every 5 minutes
+	# time is restored at boot, set from the network as soon as there is one
+	# (it is often not there yet on the first turn; a failed try waits a
+	# minute), then once an hour, and saved every 5 minutes
 	( f=/var/lib/cheip/last-time
 	  [ -s "$f" ] && [ "$(date +%s)" -lt "$(cat "$f")" ] && date -s "@$(cat "$f")"
-	  n=0
+	  n=0; due=0
 	  while :; do
 		# set by hand in Settings > Date & time: the network clock waits
-		if [ ! -e /var/lib/cheip/manual-time ] && { [ "$(date +%Y)" -lt 2026 ] || [ $((n % 360)) -eq 0 ]; }; then
-			ip route 2>/dev/null | grep -q "^default" && timeout 20 busybox ntpd -n -q -p pool.ntp.org && date +%s > "$f"
+		if [ ! -e /var/lib/cheip/manual-time ] && { [ "$(date +%Y)" -lt 2026 ] || [ $n -ge $due ]; } &&
+		   ip route 2>/dev/null | grep -q "^default"; then
+			if timeout 20 busybox ntpd -n -q -p pool.ntp.org; then
+				date +%s > "$f"; due=$((n + 360))
+			else
+				due=$((n + 6))
+			fi
 		fi
 		[ $((n % 30)) -eq 0 ] && [ "$(date +%Y)" -ge 2026 ] && date +%s > "$f"
 		# screen off: once a minute (the saved time is then up to half an
