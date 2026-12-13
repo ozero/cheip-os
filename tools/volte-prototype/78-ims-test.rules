@@ -1,0 +1,4 @@
+# The ims connection's own control channel: not a port for ModemManager.
+# ID_MM_PORT_IGNORE is not enough (the modem is still set up again): the
+# marks from 77-mm-qcom-soc.rules are taken off.
+SUBSYSTEM=="rpmsg", ATTR{name}=="DATA6_CNTL", ENV{ID_MM_CANDIDATE}="", ENV{ID_MM_PHYSDEV_UID}="", ENV{ID_MM_QCOM_SOC}="", ENV{ID_MM_PORT_TYPE_QMI}=""
