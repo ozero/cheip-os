@@ -12,12 +12,48 @@ fn mmcli(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// mmcli -K escapes the values like C strings (g_strescape): every byte
+/// outside ASCII becomes \ooo in octal, a new line \n. This puts them back
+pub fn unescape(s: &str) -> String {
+    if !s.contains('\\') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' || i + 1 == b.len() {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let digits = b[i + 1..].iter().take(3).take_while(|c| (b'0'..=b'7').contains(*c)).count();
+        if digits > 0 {
+            let n = b[i + 1..=i + digits].iter().fold(0u32, |n, c| n * 8 + u32::from(c - b'0'));
+            out.push(n as u8);
+            i += 1 + digits;
+            continue;
+        }
+        out.push(match b[i + 1] {
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'r' => b'\r',
+            b'b' => 8,
+            b'f' => 12,
+            b'v' => 11,
+            c => c,
+        });
+        i += 2;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Output "chiave : valore" di mmcli -K
 pub fn parse_kv(s: &str) -> HashMap<String, String> {
     s.lines()
         .filter_map(|l| {
             let (k, v) = l.split_once(" : ")?;
-            Some((k.trim().to_string(), v.trim().to_string()))
+            Some((k.trim().to_string(), unescape(v.trim())))
         })
         .collect()
 }
@@ -300,6 +336,13 @@ pub fn sms_from(path: &str, kv: &HashMap<String, String>) -> Sms {
     }
 }
 
+/// When an SMS was sent. ModemManager leaves the minutes out of a whole-hour
+/// offset ("+09", "+01"), which RFC 3339 does not allow
+pub fn sms_time(s: &str) -> Option<i64> {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp());
+    parse(s).or_else(|| parse(&format!("{s}:00")))
+}
+
 /// SMS ricevuti completi presenti nel modem
 pub fn received_sms() -> Vec<Sms> {
     let Some(list) = mmcli(&["-m", "any", "--messaging-list-sms"]) else { return vec![] };
@@ -371,11 +414,27 @@ modem.3gpp.operator-name                     : TIM";
     }
 
     #[test]
+    fn sms_time_with_short_offset() {
+        let t = Some(1797179238);
+        assert_eq!(sms_time("2026-12-14T01:27:18+09"), t);
+        assert_eq!(sms_time("2026-12-14T01:27:18+09:00"), t);
+        assert_eq!(sms_time("2026-12-13T21:57:18+05:30"), t);
+        assert_eq!(sms_time("2026-12-13T16:27:18Z"), t);
+        assert_eq!(sms_time("--"), None);
+    }
+
+    #[test]
     fn sms_parse_and_escape() {
         let kv = parse_kv("sms.content.number : +39333\nsms.content.text : Ci vediamo alle 8 : ok\nsms.properties.pdu-type : deliver\nsms.properties.timestamp : 2026-11-25T22:47:00+01:00");
         let s = sms_from("/s", &kv);
         assert_eq!(s.text, "Ci vediamo alle 8 : ok");
         assert!(!s.outgoing);
+        // as mmcli -K printed it on the phone: escaped like a C string
+        let kv = parse_kv(r#"sms.content.text : \347\235\200\344\277\241 a\\b \"q\" \303\211\n\350\241\2142\ttab"#);
+        assert_eq!(sms_from("/s", &kv).text, "着信 a\\b \"q\" É\n行2\ttab");
+        // not escapes: a lone backslash at the end, plain text
+        assert_eq!(unescape("a\\"), "a\\");
+        assert_eq!(unescape("però"), "però");
         assert_eq!(sms_create_arg("+39 333-1", "l'ora"), "--messaging-create-sms=text='l\u{2019}ora',number='+393331'");
     }
 }
