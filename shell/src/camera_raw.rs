@@ -4011,11 +4011,58 @@ mod real {
             let mut min_settle = settle.clamp(2, 2);
             let mut ae_checked = false;
             let max_wait = if af.is_some() { Duration::from_secs(12) } else { Duration::from_secs(6) };
+            let nv12_len = bpl * (h as usize) * 3 / 2;
+
+            enum Captured {
+                Single(Vec<u8>),
+                Burst(Vec<Vec<u8>>),
+                Hdr { normal: Vec<u8>, under: Vec<u8>, ev_ratio: f32 },
+            }
+            let mut captured: Option<Captured> = None;
+            let mut burst_bufs: Vec<Vec<u8>> = Vec::new();
+            let mut want_burst = 0usize;
+            let mut hdr_normal: Option<Vec<u8>> = None;
+            let mut hdr_wait_until = 0u32;
+            let mut hdr_ratio = 1.0f32;
+
+            let gpu_off = std::env::var("CHEIP_CAM_GPU").ok().as_deref() == Some("0");
+            let force_hdr = std::env::var("CHEIP_CAM_HDR").ok().as_deref() == Some("1");
+            let force_burst = std::env::var("CHEIP_CAM_BURST").ok().as_deref() == Some("1");
 
             while t0.elapsed() < max_wait {
                 let Some(i) = stream.next(400)? else { continue };
                 let frame = stream.data(i);
                 n += 1;
+
+                // Collecting HDR underexposed bracket frame
+                if let Some(norm) = hdr_normal.as_ref() {
+                    if n >= hdr_wait_until && frame.len() >= nv12_len {
+                        let under = frame[..nv12_len].to_vec();
+                        let _ = norm;
+                        captured = Some(Captured::Hdr {
+                            normal: hdr_normal.take().unwrap(),
+                            under,
+                            ev_ratio: hdr_ratio,
+                        });
+                        break;
+                    }
+                    stream.queue(i)?;
+                    continue;
+                }
+
+                // Collecting remaining frames of a low-light multi-frame burst
+                if want_burst > 0 {
+                    if frame.len() >= nv12_len {
+                        burst_bufs.push(frame[..nv12_len].to_vec());
+                    }
+                    if burst_bufs.len() >= want_burst {
+                        captured = Some(Captured::Burst(std::mem::take(&mut burst_bufs)));
+                        break;
+                    }
+                    stream.queue(i)?;
+                    continue;
+                }
+
                 let af_done = if let Some(ref mut a) = af {
                     if n >= 2 && !a.is_locked() {
                         let sc = focus_score_nv12_roi(frame, w as usize, h as usize, bpl, roi);
@@ -4046,34 +4093,111 @@ mod real {
                         min_settle = (n + 2).min(5);
                     }
                 }
-                if n >= min_settle && af_done {
-                    let t_conv0 = Instant::now();
-                    let pixels = nv12_to_packed(frame, w as usize, h as usize, bpl, bpp);
-                    let t_conv = t_conv0.elapsed();
-                    let t_cap = t0.elapsed();
-                    drop(stream);
-                    ae_put(&ae.scaled(2.0, MAX_FRAME_LINES_BIN));
-                    eprintln!(
-                        "camera_raw: still-hw exp={} gain={:.2} wb=[{:.2},{:.2}] af={:?} cached={} susp={:.2}s mode={:.2}s open={:.2}s cap={:.2}s conv={:.2}s",
-                        ae.exposure,
-                        ae.gain,
-                        ae.wb[0],
-                        ae.wb[1],
-                        af_get(),
-                        is_cached,
-                        t_susp.as_secs_f32(),
-                        t_mode.as_secs_f32(),
-                        t_open.as_secs_f32(),
-                        t_cap.as_secs_f32(),
-                        t_conv.as_secs_f32()
-                    );
-                    return Ok((w, h, pixels));
+                if n >= min_settle && af_done && frame.len() >= nv12_len {
+                    // Refresh highlight clip check on the settled frame
+                    let st = nv12_stats_and_awb(frame, w as usize, h as usize, bpl);
+                    if !gpu_off && (force_hdr || (st.clipped > 0.015 && ae.exposure >= 30 && ae.gain <= 1.25)) {
+                        let exp_under = ((ae.exposure as f32) / 2.8).round().max(4.0) as i32;
+                        hdr_ratio = (ae.exposure as f32 / exp_under as f32).clamp(1.5, 4.0);
+                        hdr_normal = Some(frame[..nv12_len].to_vec());
+                        let under_ae = Ae { exposure: exp_under, gain: 1.0, wb: ae.wb };
+                        let dig = sensor.apply_with_hw_gain(&under_ae, 1.0);
+                        if let Some(ref mut pc) = pix_ctrl {
+                            pc.apply(dig, ae.wb);
+                        }
+                        hdr_wait_until = n + 3;
+                        stream.queue(i)?;
+                        continue;
+                    }
+                    if !gpu_off && (force_burst || ae.gain > 1.05 || ae.exposure >= 3600) {
+                        burst_bufs.push(frame[..nv12_len].to_vec());
+                        want_burst = 4;
+                        stream.queue(i)?;
+                        continue;
+                    }
+                    captured = Some(Captured::Single(frame[..nv12_len].to_vec()));
+                    break;
                 }
                 stream.queue(i)?;
             }
+
+            let t_cap = t0.elapsed();
             drop(stream);
             ae_put(&ae.scaled(2.0, MAX_FRAME_LINES_BIN));
-            Err("no frame from the camera".into())
+
+            let cap = captured.ok_or("no frame from the camera")?;
+            let t_conv0 = Instant::now();
+            let (mode_tag, pixels) = match cap {
+                Captured::Single(nv12) => {
+                    let gpu_px = if !gpu_off {
+                        crate::camera_gpu::process_still_gpu(crate::camera_gpu::StillGpuJob::SingleSharpen {
+                            nv12: nv12.clone(),
+                            w,
+                            h,
+                            bpl,
+                            bpp,
+                            sharp_amount: 0.68,
+                        })
+                    } else {
+                        None
+                    };
+                    match gpu_px {
+                        Some(p) => ("gpu-sharp", p),
+                        None => ("cpu", nv12_to_packed(&nv12, w as usize, h as usize, bpl, bpp)),
+                    }
+                }
+                Captured::Burst(frames) => {
+                    let nf = frames.len();
+                    let sigma_t = (0.048 + 0.025 * (ae.gain - 1.0).max(0.0)).min(0.11);
+                    let fallback = frames[0].clone();
+                    let gpu_px = crate::camera_gpu::process_still_gpu(crate::camera_gpu::StillGpuJob::BurstNr {
+                        frames,
+                        w,
+                        h,
+                        bpl,
+                        bpp,
+                        sigma_t,
+                        sharp_amount: 0.68,
+                    });
+                    match gpu_px {
+                        Some(p) => (if nf >= 4 { "gpu-nr4" } else { "gpu-nr" }, p),
+                        None => ("cpu-fb", nv12_to_packed(&fallback, w as usize, h as usize, bpl, bpp)),
+                    }
+                }
+                Captured::Hdr { normal, under, ev_ratio } => {
+                    let fallback = normal.clone();
+                    let gpu_px = crate::camera_gpu::process_still_gpu(crate::camera_gpu::StillGpuJob::HdrFusion {
+                        normal,
+                        under,
+                        ev_ratio,
+                        w,
+                        h,
+                        bpl,
+                        bpp,
+                        sharp_amount: 0.60,
+                    });
+                    match gpu_px {
+                        Some(p) => ("gpu-hdr", p),
+                        None => ("cpu-fb", nv12_to_packed(&fallback, w as usize, h as usize, bpl, bpp)),
+                    }
+                }
+            };
+            let t_conv = t_conv0.elapsed();
+            eprintln!(
+                "camera_raw: still-hw[{mode_tag}] exp={} gain={:.2} wb=[{:.2},{:.2}] af={:?} cached={} susp={:.2}s mode={:.2}s open={:.2}s cap={:.2}s conv={:.2}s",
+                ae.exposure,
+                ae.gain,
+                ae.wb[0],
+                ae.wb[1],
+                af_get(),
+                is_cached,
+                t_susp.as_secs_f32(),
+                t_mode.as_secs_f32(),
+                t_open.as_secs_f32(),
+                t_cap.as_secs_f32(),
+                t_conv.as_secs_f32()
+            );
+            Ok((w, h, pixels))
         }
 
         fn grab_rdi_fmt(nodes: &Nodes, settle: u32, bpp: usize) -> Result<(u32, u32, Vec<u8>), String> {
