@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# OpenRC service for the Lumia 636 userspace VoLTE/IMS daemon.
+
+name="Cheip OS phone"
+description="VoLTE/IMS phone daemon for Lumia 636"
+
+# Keep code and data in RAM so slow SD card paging never delays an incoming call
+rc_ulimit="-l unlimited"
+
+supervisor=supervise-daemon
+command="/usr/libexec/cheip/cheip-phone"
+respawn_delay=3
+respawn_max=0
+
+depend() {
+	need localmount
+	after udev modemmanager networkmanager
+}
