@@ -1,0 +1,136 @@
+#!/bin/sh
+# Sleep (s2idle) of the Lumia 636, for the Cheip OS automatic sleep.
+#
+#   cheip-sleep SECONDS      sleep at most SECONDS (0: a day), if nothing
+#                            below needs the phone awake. Run as root
+#
+# Wakes: power key, charger, the clock (RTC), and the modem once cheip_wake
+# is loaded (a call, a packet, a crash). Woken for nothing the screen would
+# show, it sleeps again after AWAKE seconds, until SECONDS are over: the
+# shell would take half a minute to ask again. Wi-Fi leaves the network and
+# comes back about 1.5 s after waking. The cores still only reach WFI (no
+# cpuidle with the parking protocol).
+#
+# /var/lib/cheip/no-sleep       never sleep
+# /var/lib/cheip/sleep-plugged  sleep even with a cable in (testing)
+# /run/cheip-phone.lock         the phone program locks it (flock) during a
+#                               call: no sleep then
+LOG=/var/log/cheip-sleep.txt
+RTC=/sys/class/rtc/rtc0
+CALL=/run/cheip-phone.lock
+# awake after each wake-up, so a key press, a packet or a call is handled
+AWAKE=5
+secs=${1:-}
+case "$secs" in ""|*[!0-9]*) echo "usage: cheip-sleep SECONDS" >&2; exit 2 ;; esac
+[ "$secs" -gt 0 ] || secs=86400
+
+note() {
+	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
+	echo "$(date '+%F %T') $*" >> "$LOG"
+}
+# refused: said once, the shell asks again every half minute
+no() {
+	echo "$*"
+	[ "$(cat /run/cheip-sleep-why 2>/dev/null)" = "$*" ] || { echo "$*" > /run/cheip-sleep-why; note "awake: $*"; }
+	exit 3
+}
+now() { cat "$RTC/since_epoch"; }
+
+# One at a time: two would switch off each other's wake-up alarm
+exec 9> /run/cheip-sleep.lock
+flock -n 9 || { echo "already going to sleep" >&2; exit 3; }
+
+[ ! -e /var/lib/cheip/no-sleep ] || no "switched off (/var/lib/cheip/no-sleep)"
+
+# The boot framebuffer in the display's power domain: the kernel switches the
+# domain off in every sleep and the screen stays black after it. dtb.py takes
+# it out, but a kernel update can bring the 735's tree back
+for fb in /proc/device-tree/chosen/framebuffer@*; do
+	[ ! -e "$fb/power-domains" ] || no "not the 636's device tree, the screen would not come back"
+done
+
+# On the mobile network the modem must be able to wake the phone, or calls
+# are lost and mobile data stops for good (kernel/wake/cheip_wake.c). The
+# module fits one kernel build only: after a kernel update the phone stays
+# awake while the modem is in use
+if command -v mmcli >/dev/null && timeout 5 mmcli -m any -K 2>/dev/null | grep -qE '^modem\.generic\.state +: (registered|connecting|connected|disconnecting)'; then
+	if [ ! -d /sys/module/cheip_wake ]; then
+		err=$(modprobe cheip_wake 2>&1) || no "the modem is in use and cannot wake the phone: ${err:-cheip_wake not loaded}"
+	fi
+fi
+
+# Something that needs the phone awake now: its reason, or nothing
+needed() {
+	[ -e /run/cheip-screen-off ] || { echo "the screen is on"; return; }
+	# On a cable (charger or computer): nothing to save, and USB stays usable
+	if [ ! -e /var/lib/cheip/sleep-plugged ]; then
+		for p in /sys/class/power_supply/*; do
+			[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
+			[ "$(cat "$p/online" 2>/dev/null)" != 1 ] || { echo "plugged in"; return; }
+		done
+	fi
+	# Anything playing or recording, on the phone or on Bluetooth headphones
+	# (their stream never shows in /proc/asound)
+	! grep -qs RUNNING /proc/asound/card*/pcm*/sub*/status || { echo "sound is playing or recording"; return; }
+	for p in $(timeout 5 bluealsactl -q list-pcms 2>/dev/null); do
+		! timeout 5 bluealsactl -q info "$p" 2>/dev/null | grep -q "Running: true" || { echo "Bluetooth sound is playing"; return; }
+	done
+	! pidof apk >/dev/null || { echo "packages are being installed"; return; }
+	# a lock nobody holds is left by a phone program that ended: no call
+	[ ! -e "$CALL" ] || flock -s -n "$CALL" true || echo "a call is on"
+}
+
+# One sleep of at most $1 seconds. 0: slept; 3: a wake-up event came first
+nap() {
+	# Written out now and not by the kernel on the way to sleep: up to 9 s on
+	# a slow card, time for the screen to come back on unseen (12 Dec 2026)
+	sync
+	# A wake-up event from here on makes the write further down fail
+	count=$(timeout 5 cat /sys/power/wakeup_count) || { why="a wake-up event is being handled"; return 3; }
+	# Screen on again since the shell asked (power key just pressed)
+	[ -e /run/cheip-screen-off ] || { why="the screen is on"; return 3; }
+	# The alarm counts on the clock chip itself, so its wrong date does not matter
+	echo 0 > "$RTC/wakealarm" 2>/dev/null
+	echo "+$1" > "$RTC/wakealarm" || { why="cannot set the wake-up alarm"; return 3; }
+	echo "$count" > /sys/power/wakeup_count 2>/dev/null || { echo 0 > "$RTC/wakealarm"; why="a wake-up event just came"; return 3; }
+	before=$(now)
+	echo 0 > /sys/power/sync_on_suspend 2>/dev/null
+	# The screen turned on in the two or three seconds before everything
+	# stops: the alarm is brought forward and calls the sleep off (or ends
+	# it) at once. Without this the phone slept with the screen on and no
+	# answer to touch. One write ("+=-N"), never off and on again: stopped in
+	# between, the phone would sleep with no alarm at all
+	( while [ -e /run/cheip-screen-off ]; do sleep 0.2; done
+	  early=$(($(cat "$RTC/wakealarm") - $(now) - 2))
+	  [ "$early" -le 0 ] || echo "+=-$early" > "$RTC/wakealarm" ) 2>/dev/null 9>&- &
+	watch=$!
+	echo freeze > /sys/power/state
+	status=$?
+	kill "$watch" 2>/dev/null
+	echo 1 > /sys/power/sync_on_suspend 2>/dev/null
+	echo 0 > "$RTC/wakealarm" 2>/dev/null
+	note "awake after $(($(now) - before)) s (status $status)"
+	return 0
+}
+
+end=$(($(now) + secs))
+first=1
+while :; do
+	why=$(needed)
+	[ -z "$why" ] || { [ "$first" = 0 ] || no "$why"; break; }
+	left=$((end - $(now)))
+	[ "$left" -gt "$AWAKE" ] || break
+	if [ "$first" = 1 ]; then
+		rm -f /run/cheip-sleep-why
+		note "sleeping (at most $secs s)"
+	fi
+	if nap "$left"; then
+		first=0
+	elif [ "$first" = 1 ]; then
+		no "$why"
+	fi
+	# awake a moment; the screen turned on ends it at once
+	n=$((AWAKE * 5))
+	while [ "$n" -gt 0 ] && [ -e /run/cheip-screen-off ]; do sleep 0.2; n=$((n - 1)); done
+done
+exit 0
