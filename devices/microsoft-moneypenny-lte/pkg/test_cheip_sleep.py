@@ -35,7 +35,7 @@ class Phone:
         t = self.t
         for d in ("sys/class/rtc/rtc0", "sys/power", "sys/module", "sys/class/power_supply/battery",
                   "sys/class/power_supply/usb", "run", "var/log", "var/lib/cheip", "proc/device-tree/chosen",
-                  "bin"):
+                  "sys/class/udc/ci_hdrc.0", "bin"):
             os.makedirs(os.path.join(t, d))
         self.write("sys/class/rtc/rtc0/since_epoch", "1000\n")
         self.write("sys/class/rtc/rtc0/wakealarm", "0\n")
@@ -45,6 +45,7 @@ class Phone:
         self.write("sys/class/power_supply/usb/type", "USB\n")
         self.write("sys/class/power_supply/usb/online", "0\n")
         self.write("run/cheip-screen-off", "")
+        self.write("sys/class/udc/ci_hdrc.0/state", "not attached\n")
         self.modem("registered")
         self.tool("mmcli", f'echo "modem.generic.state  : $(cat {t}/modem-state)"\n')
         self.tool("modprobe", f'echo "modprobe $*" >> {t}/calls\n'
@@ -168,6 +169,20 @@ class Sleep(unittest.TestCase):
 
     def test_cable_after_waking_ends_it(self):
         self.p.naps(f"100 echo 1 > {self.p.t}/sys/class/power_supply/usb/online")
+        self.p.run()
+        self.assertEqual(self.p.sleeps(), [600])
+
+    def test_computer_on_usb_counts_as_a_cable(self):
+        # the charger driver misses a cable put back in (no usb-valid
+        # interrupt on the 636): the USB controller still sees the computer
+        self.p.write("sys/class/udc/ci_hdrc.0/state", "configured\n")
+        self.p.run()
+        self.assertEqual(self.p.code, 3)
+        self.assertIn("plugged in", self.p.out)
+        self.assertEqual(self.p.sleeps(), [])
+
+    def test_usb_cable_in_after_waking_ends_it(self):
+        self.p.naps(f"100 echo powered > {self.p.t}/sys/class/udc/ci_hdrc.0/state")
         self.p.run()
         self.assertEqual(self.p.sleeps(), [600])
 

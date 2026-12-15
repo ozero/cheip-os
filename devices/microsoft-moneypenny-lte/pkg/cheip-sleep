@@ -68,6 +68,11 @@ needed() {
 			[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
 			[ "$(cat "$p/online" 2>/dev/null)" != 1 ] || { echo "plugged in"; return; }
 		done
+		# The charger driver sees a cable go but not come back (no usb-valid
+		# interrupt on the 636, 12/15): the USB controller sees it
+		for u in /sys/class/udc/*/state; do
+			case "$(cat "$u" 2>/dev/null)" in ""|"not attached") ;; *) echo "plugged in"; return ;; esac
+		done
 	fi
 	# Anything playing or recording, on the phone or on Bluetooth headphones
 	# (their stream never shows in /proc/asound)
