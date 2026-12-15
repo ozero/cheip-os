@@ -2754,6 +2754,10 @@ pub fn nv12_to_packed(nv12: &[u8], w: usize, h: usize, bpl: usize, bpp: usize) -
 pub struct Nodes {
     pub media: PathBuf,
     pub video: PathBuf,
+    /// Optional VFE 4.0 hardware-ISP PIX capture node (`/dev/video3`, NV12)
+    pub pix_video: Option<PathBuf>,
+    /// Optional VFE 4.0 hardware-ISP PIX subdevice (`msm_vfe0_pix`, live WB/gain controls)
+    pub pix_subdev: Option<PathBuf>,
     /// The pixel array subdevice: exposure, blanking and built-in AF
     pub sensor: PathBuf,
     /// Optional sysfs OTP NVM file (`/sys/class/video4linux/<subdev>/device/nvm`)
@@ -2890,14 +2894,23 @@ mod real {
         let mut nvm = None;
         let mut pm_status = None;
         let mut video = None;
+        let mut pix_video = None;
+        let mut pix_subdev = None;
         for e in std::fs::read_dir("/sys/class/video4linux").ok()?.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             let name = sys_name(&e.path());
-            if n.starts_with("video") && name == "msm_vfe0_video0" {
-                video = Some(Path::new("/dev").join(&n));
+            if n.starts_with("video") {
+                if name == "msm_vfe0_video0" {
+                    video = Some(Path::new("/dev").join(&n));
+                } else if name == "msm_vfe0_video3" {
+                    pix_video = Some(Path::new("/dev").join(&n));
+                }
             }
             if !n.starts_with("v4l-subdev") {
                 continue;
+            }
+            if name == "msm_vfe0_pix" {
+                pix_subdev = Some(Path::new("/dev").join(&n));
             }
             if std::fs::canonicalize(e.path().join("device/of_node")).ok().as_ref() != Some(&node) {
                 continue;
@@ -2928,10 +2941,18 @@ mod real {
             let print = String::from_utf8_lossy(&out.stdout);
             if let Some(csiphy) = csiphy_of(&print, &scaler) {
                 let native = native_size(&sensor).unwrap_or((2600, 1948));
-                return Some(Nodes { media, video, sensor, nvm, pm_status, scaler, binner, csiphy, native });
+                return Some(Nodes { media, video, pix_video, pix_subdev, sensor, nvm, pm_status, scaler, binner, csiphy, native });
             }
         }
         None
+    }
+
+    fn use_hw_preview(nodes: &Nodes) -> bool {
+        nodes.pix_video.is_some() && std::env::var("CHEIP_CAM_ISP").as_deref() != Ok("sw")
+    }
+
+    fn use_hw_still(nodes: &Nodes) -> bool {
+        nodes.pix_video.is_some() && !matches!(std::env::var("CHEIP_CAM_ISP").as_deref(), Ok("sw") | Ok("hybrid"))
     }
 
     #[repr(C)]
@@ -2989,7 +3010,10 @@ mod real {
         reserved: [u32; 2],
     }
 
+    const CID_RED_BALANCE: u32 = 0x0098_090e;
+    const CID_BLUE_BALANCE: u32 = 0x0098_090f;
     const CID_EXPOSURE: u32 = 0x0098_0911;
+    const CID_GAIN: u32 = 0x0098_0913;
     const CID_FOCUS_ABSOLUTE: u32 = 0x009a_090a;
     const CID_VBLANK: u32 = 0x009e_0901;
     const CID_ANALOGUE_GAIN: u32 = 0x009e_0903;
@@ -3012,7 +3036,10 @@ mod real {
         f: File,
         pa_height: i32,
         vb_min: i32,
+        gain_min: i32,
+        gain_max: i32,
         applied: (i32, i32),
+        applied_gain: i32,
         focus_max: Option<i32>,
     }
 
@@ -3020,12 +3047,21 @@ mod real {
         fn open(nodes: &Nodes) -> Result<Self, String> {
             let f = std::fs::OpenOptions::new().read(true).write(true).open(&nodes.sensor).map_err(|e| format!("{}: {e}", nodes.sensor.display()))?;
             let _ = set_ctrl(&f, CID_TEST_PATTERN, 0);
-            let gmin = query(&f, CID_ANALOGUE_GAIN).map(|q| q.0).unwrap_or(66);
+            let (gmin, gmax) = query(&f, CID_ANALOGUE_GAIN).unwrap_or((66, 528));
             let _ = set_ctrl(&f, CID_ANALOGUE_GAIN, gmin);
             let _ = set_ctrl(&f, CID_DIGITAL_GAIN, 256);
             let vb_min = query(&f, CID_VBLANK).map(|q| q.0).unwrap_or(28);
             let focus_max = query(&f, CID_FOCUS_ABSOLUTE).map(|q| q.1);
-            Ok(Sensor { f, pa_height: nodes.native.1 as i32, vb_min, applied: (-1, -1), focus_max })
+            Ok(Sensor {
+                f,
+                pa_height: nodes.native.1 as i32,
+                vb_min,
+                gain_min: gmin,
+                gain_max: gmax,
+                applied: (-1, -1),
+                applied_gain: gmin,
+                focus_max,
+            })
         }
 
         fn apply(&mut self, ae: &Ae) {
@@ -3044,10 +3080,64 @@ mod real {
             self.applied = (ae.exposure, vb);
         }
 
+        /// Apply exposure + optional modest sensor analogue gain (up to `max_analog_mult`),
+        /// returning the remaining gain multiplier to apply digitally in the VFE 4.0 HW WB block.
+        fn apply_with_hw_gain(&mut self, ae: &Ae, max_analog_mult: f32) -> f32 {
+            self.apply(ae);
+            let g_want = ae.gain.max(1.0);
+            let analog_mult = g_want.min(max_analog_mult.max(1.0));
+            let raw_ag = ((self.gain_min as f32 * analog_mult).round() as i32).clamp(self.gain_min, self.gain_max);
+            if raw_ag != self.applied_gain {
+                let _ = set_ctrl(&self.f, CID_ANALOGUE_GAIN, raw_ag);
+                self.applied_gain = raw_ag;
+            }
+            let actual_analog = raw_ag as f32 / self.gain_min.max(1) as f32;
+            (g_want / actual_analog).clamp(1.0, 3.9)
+        }
+
         fn set_focus(&self, pos: i32) {
             if let Some(max) = self.focus_max {
                 let _ = set_ctrl(&self.f, CID_FOCUS_ABSOLUTE, pos.clamp(0, max));
             }
+        }
+    }
+
+    /// Live VFE 4.0 hardware-ISP white balance & digital gain control handle (`msm_vfe0_pix`)
+    struct PixCtrl {
+        f: File,
+        applied: (i32, i32, i32),
+    }
+
+    impl PixCtrl {
+        fn open(nodes: &Nodes) -> Option<Self> {
+            let p = nodes.pix_subdev.as_ref()?;
+            let f = std::fs::OpenOptions::new().read(true).write(true).open(p).ok()?;
+            Some(PixCtrl { f, applied: (-1, -1, -1) })
+        }
+
+        fn apply(&mut self, dig_gain: f32, wb: [f32; 2]) {
+            // Q7 fixed point (128 = 1.0x, hardware max 511 = 3.99x).
+            // Clamp digital gain so R/G/B never saturate their 9-bit Q7 WB multipliers.
+            let wb_r = wb[0].clamp(0.75, 2.8);
+            let wb_b = wb[1].clamp(0.75, 2.9);
+            let max_ch = wb_r.max(wb_b).max(1.0);
+            let g_eff = dig_gain.clamp(1.0, 3.95 / max_ch);
+            let gg = (g_eff * 128.0).round().clamp(32.0, 511.0) as i32;
+            let rg = (g_eff * wb_r * 128.0).round().clamp(32.0, 511.0) as i32;
+            let bg = (g_eff * wb_b * 128.0).round().clamp(32.0, 511.0) as i32;
+            if (rg, gg, bg) == self.applied {
+                return;
+            }
+            if rg != self.applied.0 {
+                let _ = set_ctrl(&self.f, CID_RED_BALANCE, rg);
+            }
+            if bg != self.applied.2 {
+                let _ = set_ctrl(&self.f, CID_BLUE_BALANCE, bg);
+            }
+            if gg != self.applied.1 {
+                let _ = set_ctrl(&self.f, CID_GAIN, gg);
+            }
+            self.applied = (rg, gg, bg);
         }
     }
 
@@ -3060,7 +3150,7 @@ mod real {
         }
     }
 
-    /// Links and formats for `w` x `h` with the sensor binning `bin` x `bin`
+    /// Links and formats for `w` x `h` on RDI0 (raw Bayer) with `bin` x `bin` sensor binning
     fn set_mode(nodes: &Nodes, w: u32, h: u32, bin: u32) -> Result<(), String> {
         let (nw, nh) = nodes.native;
         let links = format!(
@@ -3072,6 +3162,26 @@ mod real {
         let fmt = format!("fmt:SGRBG10_1X10/{w}x{h} field:none");
         let pads = format!(
             "\"{}\":0[compose:(0,0)/{bw}x{bh}],\"{}\":1[fmt:SGRBG10_1X10/{bw}x{bh}],\"{}\":0[crop:({l},{t})/{w}x{h}],\"{}\":0[{fmt}],\"msm_csid0\":0[{fmt}],\"msm_ispif0\":0[{fmt}],\"msm_vfe0_rdi0\":0[{fmt}]",
+            nodes.binner, nodes.binner, nodes.scaler, nodes.csiphy
+        );
+        media_ctl(nodes, &["-r", "-l", &links, "-V", &pads])
+    }
+
+    /// Links and formats for VFE 4.0 hardware-ISP PIX path (`SGRBG10_1X10` -> `NV12`),
+    /// with optional hardware downscale (`compose`) and left-edge crop (`crop_left`) to
+    /// remove the Toshiba 0x0c-563a sensor's stuck binned column in hardware.
+    fn set_mode_pix(nodes: &Nodes, w: u32, h: u32, bin: u32, out_w: u32, out_h: u32, crop_left: u32) -> Result<(), String> {
+        let (nw, nh) = nodes.native;
+        let links = format!(
+            "\"{}\":1->\"msm_csid0\":0[1],\"msm_csid0\":1->\"msm_ispif0\":0[1],\"msm_ispif0\":1->\"msm_vfe0_pix\":0[1]",
+            nodes.csiphy
+        );
+        let (bw, bh) = (nw / bin, nh / bin);
+        let (l, t) = ((bw - w) / 4 * 2, (bh - h) / 4 * 2);
+        let comp_w = out_w + crop_left;
+        let fmt = format!("fmt:SGRBG10_1X10/{w}x{h} field:none");
+        let pads = format!(
+            "\"{}\":0[compose:(0,0)/{bw}x{bh}],\"{}\":1[fmt:SGRBG10_1X10/{bw}x{bh}],\"{}\":0[crop:({l},{t})/{w}x{h}],\"{}\":0[{fmt}],\"msm_csid0\":0[{fmt}],\"msm_ispif0\":0[{fmt}],\"msm_vfe0_pix\":0[{fmt} compose:(0,0)/{comp_w}x{out_h}],\"msm_vfe0_pix\":1[fmt:YUYV8_1_5X8/{out_w}x{out_h} field:none crop:({crop_left},0)/{out_w}x{out_h}]",
             nodes.binner, nodes.binner, nodes.scaler, nodes.csiphy
         );
         media_ctl(nodes, &["-r", "-l", &links, "-V", &pads])
@@ -3130,13 +3240,21 @@ mod real {
 
     impl Stream {
         fn open(video: &Path, w: u32, h: u32) -> Result<Self, String> {
+            Self::open_fourcc(video, w, h, *b"pgAA", 3)
+        }
+
+        fn open_nv12(video: &Path, w: u32, h: u32, count: u32) -> Result<Self, String> {
+            Self::open_fourcc(video, w, h, *b"NV12", count)
+        }
+
+        fn open_fourcc(video: &Path, w: u32, h: u32, fourcc: [u8; 4], count: u32) -> Result<Self, String> {
             let f = std::fs::OpenOptions::new().read(true).write(true).custom_flags_nonblock().open(video).map_err(|e| format!("{}: {e}", video.display()))?;
             let mut fmt = [0u8; 204];
             let put = |b: &mut [u8; 204], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_ne_bytes());
             put(&mut fmt, 0, MPLANE);
             put(&mut fmt, 4, w);
             put(&mut fmt, 8, h);
-            put(&mut fmt, 12, u32::from_le_bytes(*b"pgAA"));
+            put(&mut fmt, 12, u32::from_le_bytes(fourcc));
             put(&mut fmt, 16, 1); // V4L2_FIELD_NONE
             fmt[184] = 1; // num_planes
             ioctl(&f, iowr(5, 204), &mut fmt).map_err(|e| format!("set format: {e}"))?;
@@ -3147,7 +3265,7 @@ mod real {
             }
             let bpl = u32::from_ne_bytes(fmt[28..32].try_into().unwrap()) as usize;
             const V4L2_MEMORY_FLAG_NON_COHERENT: u8 = 1;
-            let mut rb = ReqBufs { count: 3, typ: MPLANE, memory: MMAP, caps: 0, flags: V4L2_MEMORY_FLAG_NON_COHERENT, reserved: [0; 3] };
+            let mut rb = ReqBufs { count, typ: MPLANE, memory: MMAP, caps: 0, flags: V4L2_MEMORY_FLAG_NON_COHERENT, reserved: [0; 3] };
             ioctl(&f, iowr(8, std::mem::size_of::<ReqBufs>()), &mut rb).map_err(|e| format!("buffers: {e}"))?;
             let cached = (rb.flags & V4L2_MEMORY_FLAG_NON_COHERENT) != 0;
             let mut s = Stream { f, maps: Vec::new(), bpl, on: false, cached };
@@ -3360,6 +3478,161 @@ mod real {
 
     impl Preview {
         pub fn start<F>(nodes: &Nodes, rot: u32, mirror: bool, rec: Option<Rec>, on_frame: F) -> Result<Self, String>
+        where
+            F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
+        {
+            if use_hw_preview(nodes) {
+                return Self::start_pix(nodes, rot, mirror, rec, on_frame);
+            }
+            Self::start_rdi(nodes, rot, mirror, rec, on_frame)
+        }
+
+        /// VFE 4.0 hardware-ISP preview: 1280x960 Bayer10 -> HW demosaic/WB/CCM/gamma/BT.601
+        /// + HW downscale + left-column crop -> 640x480 NV12 at up to 31.25 fps.
+        fn start_pix<F>(nodes: &Nodes, rot: u32, mirror: bool, rec: Option<Rec>, on_frame: F) -> Result<Self, String>
+        where
+            F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
+        {
+            let (w, h, bin) = PREVIEW;
+            let (out_w, out_h) = (w / 2, h / 2); // 640x480
+            let crop_left = if bin > 1 { 16 } else { 0 };
+            let recorder = match &rec {
+                Some(r) => Some(Arc::new(Mutex::new(Recorder::start(r, out_w as usize, out_h as usize)?))),
+                None => None,
+            };
+            let nvm = load_nvm(nodes);
+            set_mode_pix(nodes, w, h, bin, out_w, out_h, crop_left)?;
+            let mut sensor = Sensor::open(nodes)?;
+            let mut pix_ctrl = PixCtrl::open(nodes);
+            let mut ae = ae_get();
+            let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+            if let Some(ref mut pc) = pix_ctrl {
+                pc.apply(dig, ae.wb);
+            }
+            let mut af = sensor.focus_max.map(|mx| {
+                let (lo, hi) = nvm.as_ref().and_then(|c| c.af_range).unwrap_or((150, 640));
+                let a = Af::with_range(af_get(), lo.saturating_sub(20), hi.min(mx));
+                sensor.set_focus(a.pos);
+                a
+            });
+            let pix_dev = nodes.pix_video.as_ref().ok_or("no VFE PIX video node")?;
+            let stream = Stream::open_nv12(pix_dev, out_w, out_h, 4)?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let err = Arc::new(Mutex::new(None));
+            let init_ev = ev_get();
+            let init_roi = roi_get();
+            let ctrl = Arc::new(PreviewCtrl {
+                roi: Mutex::new(init_roi),
+                focus_seq: AtomicU32::new(0),
+                focus_locked: AtomicBool::new(af.is_none()),
+                ev_bits: AtomicU32::new(init_ev.to_bits()),
+            });
+            let (stop2, err2, ctrl2) = (stop.clone(), err.clone(), ctrl.clone());
+            let rec2 = recorder.clone();
+            let (ow_u, oh_u) = (out_w as usize, out_h as usize);
+            let th = std::thread::spawn(move || {
+                let mut n = 0u32;
+                let mut quiet = Instant::now();
+                let mut cur_ev = init_ev;
+                let mut cur_roi = init_roi;
+                let mut last_focus_seq = 0u32;
+                while !stop2.load(Ordering::Acquire) {
+                    let i = match stream.next(200) {
+                        Ok(Some(i)) => i,
+                        Ok(None) => {
+                            if quiet.elapsed() > Duration::from_secs(3) {
+                                *err2.lock().unwrap() = Some("no frames from the camera".into());
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(e) => {
+                            *err2.lock().unwrap() = Some(e);
+                            break;
+                        }
+                    };
+                    quiet = Instant::now();
+                    let want_ev = f32::from_bits(ctrl2.ev_bits.load(Ordering::Acquire)).clamp(-2.0, 2.0);
+                    if (want_ev - cur_ev).abs() > 1e-3 {
+                        ae.apply_ev_delta(want_ev - cur_ev, MAX_FRAME_LINES_BIN);
+                        let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+                        if let Some(ref mut pc) = pix_ctrl {
+                            pc.apply(dig, ae.wb);
+                        }
+                        ae_put(&ae);
+                        cur_ev = want_ev;
+                    }
+                    let seq = ctrl2.focus_seq.load(Ordering::Acquire);
+                    if seq != last_focus_seq {
+                        last_focus_seq = seq;
+                        if let Ok(g) = ctrl2.roi.lock() {
+                            cur_roi = *g;
+                        }
+                        if let Some(ref mut a) = af {
+                            let next_pos = a.retrigger();
+                            sensor.set_focus(next_pos);
+                            ctrl2.focus_locked.store(false, Ordering::Release);
+                        } else {
+                            ctrl2.focus_locked.store(true, Ordering::Release);
+                        }
+                    }
+                    let nv12 = stream.data(i);
+                    let bpl = stream.bpl;
+                    if nv12.len() >= bpl * oh_u * 3 / 2 {
+                        let (ow, oh, rgba) = nv12_to_rgba_rot(nv12, ow_u, oh_u, bpl, rot, mirror);
+                        if let Some(ref r_arc) = rec2 {
+                            if let Ok(r) = r_arc.lock() {
+                                if !mirror && r.rot == rot {
+                                    r.push(rgba.clone());
+                                } else {
+                                    let (_, _, rec_rgba) = nv12_to_rgba_rot(nv12, ow_u, oh_u, bpl, r.rot, false);
+                                    r.push(rec_rgba);
+                                }
+                            }
+                        }
+                        n += 1;
+                        // AE + live VSYNC-latched hardware AWB every 3 frames
+                        if n % 3 == 0 {
+                            let st = nv12_stats_and_awb(nv12, ow_u, oh_u, bpl);
+                            ae.update_nv12_ev(&st, MAX_FRAME_LINES_BIN, nvm.as_ref(), cur_ev);
+                            let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+                            if let Some(ref mut pc) = pix_ctrl {
+                                pc.apply(dig, ae.wb);
+                            }
+                            ae_put(&ae);
+                        }
+                        // Contrast AF directly on hardware-demosaiced Y plane
+                        if n >= 3 {
+                            if let Some(ref mut a) = af {
+                                let sc = focus_score_nv12_roi(nv12, ow_u, oh_u, bpl, cur_roi);
+                                if let Some(next_pos) = a.step(sc) {
+                                    sensor.set_focus(next_pos);
+                                }
+                                let locked = a.is_locked();
+                                ctrl2.focus_locked.store(locked, Ordering::Release);
+                                if locked {
+                                    af_put(a.pos);
+                                }
+                            }
+                        }
+                        on_frame(ow, oh, rgba);
+                    }
+                    let _ = stream.queue(i);
+                }
+                ae_put(&ae);
+                if let Some(ref a) = af {
+                    if a.is_locked() {
+                        af_put(a.pos);
+                    } else if let Some(best) = a.best_hint() {
+                        af_put(best);
+                    }
+                }
+                drop(stream);
+            });
+            Ok(Preview { stop, th: Some(th), err, rec: recorder, ctrl })
+        }
+
+        fn start_rdi<F>(nodes: &Nodes, rot: u32, mirror: bool, rec: Option<Rec>, on_frame: F) -> Result<Self, String>
         where
             F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
         {
@@ -3586,6 +3859,118 @@ mod real {
         }
 
         fn grab_fmt(nodes: &Nodes, settle: u32, bpp: usize) -> Result<(u32, u32, Vec<u8>), String> {
+            if use_hw_still(nodes) {
+                return Self::grab_pix_fmt(nodes, settle, bpp);
+            }
+            Self::grab_rdi_fmt(nodes, settle, bpp)
+        }
+
+        /// Full-resolution 5MP (2592x1944) hardware-ISP still capture via VFE 4.0 PIX NV12.
+        fn grab_pix_fmt(nodes: &Nodes, settle: u32, bpp: usize) -> Result<(u32, u32, Vec<u8>), String> {
+            let t_all = Instant::now();
+            wait_sensor_suspend(nodes);
+            let t_susp = t_all.elapsed();
+            let nvm = load_nvm(nodes);
+            let (w, h, bin) = PHOTO;
+            let t_mode0 = Instant::now();
+            set_mode_pix(nodes, w, h, bin, w, h, 0)?;
+            let t_mode = t_mode0.elapsed();
+            let mut sensor = Sensor::open(nodes)?;
+            let mut pix_ctrl = PixCtrl::open(nodes);
+            let mut af = if let Some(pos) = af_get() {
+                sensor.set_focus(pos);
+                None
+            } else {
+                sensor.focus_max.map(|mx| {
+                    let (lo, hi) = nvm.as_ref().and_then(|c| c.af_range).unwrap_or((150, 640));
+                    let a = Af::with_range(None, lo.saturating_sub(20), hi.min(mx));
+                    sensor.set_focus(a.pos);
+                    a
+                })
+            };
+            let ev = ev_get();
+            let roi = roi_get();
+            let mut ae = ae_get().scaled(0.5, MAX_FRAME_LINES_STILL);
+            let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+            if let Some(ref mut pc) = pix_ctrl {
+                pc.apply(dig, ae.wb);
+            }
+            let pix_dev = nodes.pix_video.as_ref().ok_or("no VFE PIX video node")?;
+            let stream = Stream::open_nv12(pix_dev, w, h, 3)?;
+            let is_cached = stream.cached;
+            let bpl = stream.bpl;
+            let t_open = t_all.elapsed();
+            let t0 = Instant::now();
+            let mut n = 0u32;
+            let mut min_settle = settle.clamp(2, 2);
+            let mut ae_checked = false;
+            let max_wait = if af.is_some() { Duration::from_secs(12) } else { Duration::from_secs(6) };
+
+            while t0.elapsed() < max_wait {
+                let Some(i) = stream.next(400)? else { continue };
+                let frame = stream.data(i);
+                n += 1;
+                let af_done = if let Some(ref mut a) = af {
+                    if n >= 2 && !a.is_locked() {
+                        let sc = focus_score_nv12_roi(frame, w as usize, h as usize, bpl, roi);
+                        if let Some(next_pos) = a.step(sc) {
+                            sensor.set_focus(next_pos);
+                        }
+                        if a.is_locked() {
+                            af_put(a.pos);
+                        }
+                    }
+                    a.is_locked()
+                } else {
+                    true
+                };
+                if !ae_checked && n >= 2 {
+                    ae_checked = true;
+                    let prev_exp = ae.exposure;
+                    let prev_gain = ae.gain;
+                    let st = nv12_stats_and_awb(frame, w as usize, h as usize, bpl);
+                    ae.update_nv12_ev(&st, MAX_FRAME_LINES_STILL, nvm.as_ref(), ev);
+                    let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+                    if let Some(ref mut pc) = pix_ctrl {
+                        pc.apply(dig, ae.wb);
+                    }
+                    let exp_delta = (ae.exposure - prev_exp).abs();
+                    let gain_changed = (ae.gain - prev_gain).abs() > prev_gain * 0.15;
+                    if exp_delta * 7 > prev_exp.max(1) || gain_changed {
+                        min_settle = (n + 2).min(5);
+                    }
+                }
+                if n >= min_settle && af_done {
+                    let t_conv0 = Instant::now();
+                    let pixels = nv12_to_packed(frame, w as usize, h as usize, bpl, bpp);
+                    let t_conv = t_conv0.elapsed();
+                    let t_cap = t0.elapsed();
+                    drop(stream);
+                    ae_put(&ae.scaled(2.0, MAX_FRAME_LINES_BIN));
+                    eprintln!(
+                        "camera_raw: still-hw exp={} gain={:.2} wb=[{:.2},{:.2}] af={:?} cached={} susp={:.2}s mode={:.2}s open={:.2}s cap={:.2}s conv={:.2}s",
+                        ae.exposure,
+                        ae.gain,
+                        ae.wb[0],
+                        ae.wb[1],
+                        af_get(),
+                        is_cached,
+                        t_susp.as_secs_f32(),
+                        t_mode.as_secs_f32(),
+                        t_open.as_secs_f32(),
+                        t_cap.as_secs_f32(),
+                        t_conv.as_secs_f32()
+                    );
+                    return Ok((w, h, pixels));
+                }
+                stream.queue(i)?;
+            }
+            drop(stream);
+            ae_put(&ae.scaled(2.0, MAX_FRAME_LINES_BIN));
+            Err("no frame from the camera".into())
+        }
+
+        fn grab_rdi_fmt(nodes: &Nodes, settle: u32, bpp: usize) -> Result<(u32, u32, Vec<u8>), String> {
             let t_all = Instant::now();
             wait_sensor_suspend(nodes);
             let t_susp = t_all.elapsed();
@@ -4090,7 +4475,6 @@ mod tests {
         assert_eq!(csiphy_of(p, "smiapp binner 2-0010"), None);
         assert!(is_raw("smia") && !is_raw("imx519"));
     }
-}
 
     #[test]
     fn nv12_convert_stats_and_focus() {
@@ -4144,3 +4528,4 @@ mod tests {
         let sharp_sc = focus_score_nv12_roi(&grey, w, h, w, (0.5, 0.5));
         assert!(sharp_sc > flat_sc + 1.0, "flat={flat_sc} sharp={sharp_sc}");
     }
+}
