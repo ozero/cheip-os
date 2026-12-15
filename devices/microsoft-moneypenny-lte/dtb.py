@@ -24,7 +24,7 @@ from the moneypenny DTB that linux-postmarketos-qcom-msm8226 ships:
 6. BLSP1 QUP4 removed: nothing on that bus on the 636, and the boot I2C
    scan hung on it.
 7. Boot framebuffer without its power domain, so a suspend leaves the
-   display pipe running (cheip-sleepd only sleeps with it gone).
+   display pipe running (cheip-sleep only sleeps with it gone).
 8. Backlight: the PMIC WLED, with the settings the UEFI left in it (needs
    the qcom-wled module).
 9. Rear camera: SMIA/CCS 5 MP sensor on CCI bus 0 (0x10) with l19/l4/lvs1
