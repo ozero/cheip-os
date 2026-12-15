@@ -11,7 +11,7 @@ only the device tree is its own. Status: **port**, tested on 0.6.35.
 | Touch (Synaptics, I2C5) | Proximity (the touchscreen's, no Linux driver) |
 | Four cores | Bluetooth call audio (HFP/SCO), call hold / second call |
 | Auto-rotate (KX022 accelerometer) | VoLTE checked only on Rakuten Mobile (`440-11`, Japan); other carriers untested |
-| Rear camera (5 MP SMIA + AF, photos & video) | Automatic brightness (no light sensor) |
+| Rear camera (5 MP SMIA + AF, photos & video; optional VFE 4.0 HW ISP + Adreno 305B GPU preview/NR/HDR) | Automatic brightness (no light sensor) |
 | Charging; battery level from the voltage, as on the 735 | |
 | Speaker, earpiece, microphone (the 735's sound card) | |
 | Vibration (LDO28) | |
@@ -85,9 +85,17 @@ default" on the install page.
 ## Building the full 636 stack (`rm1027-phone`)
 
 The branch `rm1027-phone` stacks the sleep, XTRA, and userspace VoLTE changes
-on top of the shared 636 fixes. (Optional: merge branch `japanese-input` before
-building the shell if you also want the Japanese romaji IME; place the five Igo
-dictionary files in `/usr/share/cheip/ime/ja/` on the phone.)
+on top of the shared 636 fixes. Optional feature branches you can merge before
+building `cheip-shell`:
+
+- `japanese-input`: Japanese romaji IME (place the five Igo dictionary files in
+  `/usr/share/cheip/ime/ja/` on the phone).
+- `lumia-vfe40-hw-isp` (stacks `lumia-camera-speed` + `lumia-vfe40-isp-kernel`):
+  VFE 4.0 Bayer-to-NV12 hardware ISP preview & 5 MP stills, zero-copy GBM DMABUF
+  Adreno 305B preview, 5 MP GLES 3.0 burst NR / HDR / edge-aware sharpening,
+  `libjpeg-turbo` save, and flicker-free high-contrast AE. (Use
+  `lumia-camera-speed` alone if you want faster software RAW capture without
+  replacing `qcom-camss.ko`.)
 
 ### 1. Cross-compile `cheip-shell` (armv7)
 
@@ -150,7 +158,44 @@ doas install -Dm644 cheip_wake.ko "/lib/modules/<kver>/extra/cheip/cheip_wake.ko
 doas depmod -a
 ```
 
-### 4. Install device helpers and system scripts
+### 4. Optional: build VFE 4.0 HW ISP camera modules (`lumia-vfe40-isp-kernel`)
+
+To use the MSM8926 VFE 4.0 hardware Bayer-to-NV12 ISP (`msm_vfe0_pix` /
+`/dev/video3`) and fast sensor power-cycling with `lumia-vfe40-hw-isp`, apply
+the two patches from `lumia-vfe40-isp-kernel` to the phone's Linux tree
+(`6.16.12-r6039`):
+
+- `kernel/0016-media-camss-cache-hints-and-ccs-fast-autosuspend.patch`
+- `kernel/0017-media-qcom-camss-vfe40-bayer-pix-isp.patch`
+
+Build and strip both modules:
+
+```sh
+make -C <path/to/phone-linux-tree> M=drivers/media/platform/qcom/camss ARCH=arm LLVM=1 modules
+make -C <path/to/phone-linux-tree> M=drivers/media/i2c/ccs ARCH=arm LLVM=1 modules
+llvm-strip --strip-debug -R .BTF -R .BTF.ext -R .BTF.base \
+  <path/to/phone-linux-tree>/drivers/media/platform/qcom/camss/qcom-camss.ko \
+  <path/to/phone-linux-tree>/drivers/media/i2c/ccs/ccs.ko
+```
+
+On the phone (replace `<kver>` with `uname -r`), install under `extra/cheip/`
+so `depmod` overrides the stock modules, then reboot (or reload `qcom-camss`
+and `ccs` while `cheip-shell` is stopped):
+
+```sh
+doas install -Dm644 qcom-camss.ko "/lib/modules/<kver>/extra/cheip/qcom-camss.ko"
+doas install -Dm644 ccs.ko "/lib/modules/<kver>/extra/cheip/ccs.ko"
+doas depmod -a
+```
+
+Runtime overrides for `cheip-shell` (optional):
+- `CHEIP_CAM_ISP=sw` (force software RAW ISP on RDI0) or `hybrid` (HW preview + SW still)
+- `CHEIP_CAM_GPU=0` (disable Adreno 305B GPU preview / burst NR / HDR)
+- `CHEIP_CAM_BURST=1` / `CHEIP_CAM_HDR=1` (force 5 MP GPU burst NR or 2-EV HDR fusion)
+- `qcom-camss` module parameters: `bayer_lsc_enable`, `bayer_black_level`,
+  `bayer_r_gain`, `bayer_g_gain`, `bayer_b_gain`.
+
+### 5. Install device helpers and system scripts
 
 Install the scripts from `devices/microsoft-moneypenny-lte/pkg/` (same paths as
 `pkg/APKBUILD`) and the updated `system/cheip-helper` / `system/cheip-firmware`
@@ -161,7 +206,7 @@ doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra /usr/libexec/cheip
 doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 ```
 
-### 5. Host tests
+### 6. Host tests
 
 ```sh
 (cd phone && cargo test)
@@ -239,4 +284,9 @@ python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
   `focus_change` at reg `0x0d80`). Supplies: `vana` L19 (2.85 V), `vcore`
   and CSI `vdda` L4 (1.2 V), `vio` LVS1 (1.8 V); MCLK0 on GPIO 26 (19.2 MHz);
   2 data lanes on CSIPHY0 (clock lane 1, data lanes 0 and 2). No front camera
-  or flash LED.
+  or flash LED. SoC ISP is VFE 4.0 (`VFE_0_HW_VERSION` `0x20010014` =
+  `VFE40_8x26V2`); with `0017-media-qcom-camss-vfe40-bayer-pix-isp.patch`,
+  `msm_vfe0_pix` (`/dev/video3`) runs hardware Bayer-to-NV12 (black level,
+  13×10 Mesh Roll-Off LSC calibrated from OTP NVM, demosaic, live VSYNC-latched
+  WB, CCM, sRGB gamma, BT.601 YCbCr), keeping sensor analogue gain at 1× to
+  avoid column FPN.
