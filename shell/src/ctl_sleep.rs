@@ -98,10 +98,14 @@ pub fn timer(ui: &AppWindow, st: &Shared) -> slint::Timer {
             quiet.set(None);
         }
         // the GPS and the signal back as soon as the screen is on
-        let (screen_off, gps) = st.try_borrow().map(|s| (s.screen_off, s.toggle_on("gps"))).unwrap_or((true, false));
+        let (screen_off, gps, xtra) = st.try_borrow().map(|s| (s.screen_off, s.toggle_on("gps"), s.xtra_on())).unwrap_or((true, false, false));
         if quiet_change(QUIET.load(Ordering::SeqCst), screen_off, false) == Some(false) {
             QUIET.store(false, Ordering::SeqCst);
             std::thread::spawn(move || crate::modem::set_quiet(false, gps));
+            // a phone that slept for days: the satellite data may be old
+            if gps {
+                crate::modem::xtra_refresh(xtra);
+            }
         }
         if busy(&ui, &st) {
             quiet.set(None);

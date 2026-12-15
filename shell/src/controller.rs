@@ -352,6 +352,12 @@ impl State {
         self.toggles.iter().find(|t| t.id == id).map(|t| t.on).unwrap_or(false)
     }
 
+    /// Satellite data from Qualcomm for the GPS (Settings > Location): on
+    /// unless switched off
+    pub fn xtra_on(&self) -> bool {
+        self.store.data.prefs.get("xtra").is_none_or(|v| v != "0")
+    }
+
     /// Aggiunge una notifica all'elenco, senza suoni né banner
     pub fn notify(&mut self, app_id: &str, title: &str, text: &str) -> NotifItem {
         let now = Local::now();
@@ -3292,6 +3298,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             set_saver(&ui, on);
             return;
         }
+        let xtra = s.xtra_on();
         if let Some(t) = s.toggles.iter_mut().find(|t| t.id == id.as_str()) {
             t.on = !t.on;
             if live {
@@ -3315,6 +3322,9 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                         std::thread::spawn(move || {
                             crate::modem::set_location(on);
                         });
+                        if on {
+                            crate::modem::xtra_refresh(xtra);
+                        }
                     }
                     _ => {}
                 }
@@ -4339,6 +4349,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             .filter_map(|t| s.store.data.prefs.get(&format!("t_{t}")).map(|v| (t.to_string(), v == "1")))
             .collect();
         let live = s.live;
+        let xtra = s.xtra_on();
         drop(s);
         if let Ok(mut s) = st.try_borrow_mut() {
             for (id, on) in &saved {
@@ -4358,10 +4369,13 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                         sys::radio("all", false)
                     }
                     "gps" if on => {
-                        std::thread::spawn(|| {
+                        std::thread::spawn(move || {
                             // the modem comes up a while after the shell
                             for _ in 0..20 {
                                 if crate::modem::set_location(true) {
+                                    // the satellite data once it answers
+                                    // (no network yet: again in 5 minutes)
+                                    crate::modem::xtra_refresh(xtra);
                                     break;
                                 }
                                 std::thread::sleep(std::time::Duration::from_secs(15));

@@ -917,11 +917,16 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             h("Notifications"),
             val("opt:lockscreen", "On the lock screen", &opt(st, "lockscreen")),
         ]),
-        "location" => ("Location".into(), vec![
+        "location" => {
             // the same switch as the Location tile in quick settings
-            sw("t:gps", "Use location", if hw().gps { "GPS of the modem" } else { "Works once the modem starts" }, t("gps")),
-            note("Weather finds places by name, without location"),
-        ]),
+            let mut v = vec![sw("t:gps", "Use location", if hw().gps { "GPS of the modem" } else { "Works once the modem starts" }, t("gps"))];
+            // satellite predictions: only phones whose device ships the helper
+            if crate::modem::xtra_available() {
+                v.push(sw("x:xtra", "Satellite data from Qualcomm", "Finds your position faster. About 25 KB from Qualcomm every few days", pb(st, "xtra", true)));
+            }
+            v.push(note("Weather finds places by name, without location"));
+            ("Location".into(), v)
+        }
         "system" => {
             let sysg = ui.global::<Sys>();
             let (zu, zt, fu, ft) = if st.live { sys::swap_parts() } else { (65, 512, 0, 0) };
@@ -1817,6 +1822,15 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                     busy_while("x:deepsleep", move || { crate::system::helper(&["deepsleep", if on { "on" } else { "off" }]); });
                 }
                 toast(&ui, if on { "Deep sleep on from the next restart" } else { "Deep sleep off from the next restart" });
+            }
+        } else if key == "x:xtra" {
+            if let Some(st) = shared() {
+                let mut s = st.borrow_mut();
+                s.store.data.prefs.insert("xtra".into(), if on { "1" } else { "0" }.into());
+                s.store.save();
+                if on && s.live && s.toggle_on("gps") {
+                    crate::modem::xtra_refresh(true);
+                }
             }
         } else if key == "x:autosleep" {
             if let Some(st) = shared() {

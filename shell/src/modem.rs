@@ -195,6 +195,49 @@ pub fn set_quiet(quiet: bool, gps: bool) {
     }
 }
 
+/// Satellite predictions for the GPS (Qualcomm XTRA): only phones whose
+/// device ships the helper (the Lumia 636's modem, which ModemManager does
+/// not feed). A first position outdoors in about 30 s instead of 1 min 45
+const XTRA: &str = "/usr/libexec/cheip/cheip-xtra";
+
+pub fn xtra_available() -> bool {
+    std::path::Path::new(XTRA).exists()
+}
+
+/// Time to ask the helper: the switch is on and the last try allows it
+/// (`next`: when, in seconds of the wall clock: it goes on in sleep)
+pub fn xtra_due(on: bool, next: Option<i64>, now: i64) -> bool {
+    on && next.is_none_or(|t| now >= t)
+}
+
+/// The next try: an hour after it worked (the helper downloads at most once
+/// a day itself), 5 minutes after it did not (no network yet at start)
+pub fn xtra_next(now: i64, ok: bool) -> i64 {
+    now + if ok { 3600 } else { 300 }
+}
+
+/// The modem's predictions topped up if they run out within a day, in the
+/// background. `on`: the switch in Settings > Location
+pub fn xtra_refresh(on: bool) {
+    static NEXT: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+    if !xtra_available() {
+        return;
+    }
+    let now = chrono::Utc::now().timestamp();
+    {
+        let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+        if !xtra_due(on, *next, now) {
+            return;
+        }
+        // nobody else starts one while this runs
+        *next = Some(now + 600);
+    }
+    std::thread::spawn(move || {
+        let ok = crate::system::helper(&["modem", "xtra"]);
+        *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(xtra_next(chrono::Utc::now().timestamp(), ok));
+    });
+}
+
 /// The last fix, if the GPS has one: (latitude, longitude). Through
 /// ModemManager when it runs the modem; without a SIM it gives up on the
 /// modem, and the GPS is asked directly (cheip-helper modem gps-on)
@@ -441,6 +484,18 @@ modem.3gpp.operator-name                     : TIM";
         let all: Vec<&str> = vec!["-m", "any", "--signal-setup-thresholds=rssi-threshold=0"];
         assert_eq!(quiet_args(false, true), vec![gps_on, all.clone()]);
         assert_eq!(quiet_args(false, false), vec![all]);
+    }
+
+    #[test]
+    fn satellite_data_at_most_once_an_hour_and_only_with_the_switch_on() {
+        let now = 1_797_300_000;
+        assert!(xtra_due(true, None, now));
+        assert!(!xtra_due(false, None, now));
+        assert!(!xtra_due(true, Some(now + 10), now));
+        assert!(xtra_due(true, Some(now), now));
+        // after it worked an hour, after a failure (no network yet) 5 minutes
+        assert_eq!(xtra_next(now, true), now + 3600);
+        assert_eq!(xtra_next(now, false), now + 300);
     }
 
     #[test]

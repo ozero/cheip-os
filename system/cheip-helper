@@ -763,7 +763,13 @@ case "${1:-}" in
 				) </dev/null >/dev/null 2>&1 &
 				echo $! > "$D/pid"
 				;;
-			*) echo "uso: modem reprobe|gps-on" >&2; exit 2 ;;
+			# xtra: satellite predictions for the GPS (modem.rs xtra_refresh),
+			# only devices that ship the helper (the Lumia 636)
+			xtra)
+				[ -x /usr/libexec/cheip/cheip-xtra ] || exit 1
+				exec timeout 300 /usr/libexec/cheip/cheip-xtra
+				;;
+			*) echo "uso: modem reprobe|gps-on|xtra" >&2; exit 2 ;;
 		esac
 		;;
 	airplane)
