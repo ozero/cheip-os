@@ -75,6 +75,8 @@ impl TextInputHandle {
         inner.instances.push(Instance {
             instance: instance.clone(),
             serial: 0,
+            enables: 0,
+            purpose: ContentPurpose::Normal,
             pending_state: Default::default(),
         });
     }
@@ -162,6 +164,19 @@ impl TextInputHandle {
         inner.with_active_text_input(|ti, surface, _| {
             f(ti, surface);
         });
+    }
+
+    /// Cheip OS: what the active text input is for (a password, a number...),
+    /// with a number that changes every time the app enables it
+    pub fn active_field(&self) -> Option<(u32, ContentPurpose)> {
+        let inner = self.inner.lock().unwrap();
+        let id = inner.active_text_input_id.as_ref()?;
+        let focus = inner.focus.as_ref().filter(|s| s.is_alive())?;
+        inner
+            .instances
+            .iter()
+            .find(|i| i.instance.id() == *id && i.instance.id().same_client_as(&focus.id()))
+            .map(|i| (i.enables, i.purpose))
     }
 
     /// Call the callback with the serial of the active text_input or with the passed
@@ -259,6 +274,17 @@ where
             zwp_text_input_v3::Request::Commit => {
                 let mut new_state = mem::take(pending_state);
                 let _ = pending_state;
+                // Cheip OS: kept for `active_field`. An enable starts from a
+                // clean state, so without a content type it is a normal field
+                if let Some(i) = guard.instances.iter_mut().find(|i| i.instance == *resource) {
+                    let purpose = new_state.content_type.as_ref().map(|c| c.1);
+                    if new_state.enable == Some(true) {
+                        i.enables = i.enables.wrapping_add(1);
+                        i.purpose = purpose.unwrap_or(ContentPurpose::Normal);
+                    } else if let Some(p) = purpose {
+                        i.purpose = p;
+                    }
+                }
                 let active_text_input_id = &mut guard.active_text_input_id;
 
                 if active_text_input_id.is_some() && *active_text_input_id != Some(resource.id()) {
@@ -355,6 +381,8 @@ where
 struct Instance {
     instance: ZwpTextInputV3,
     serial: u32,
+    enables: u32,
+    purpose: ContentPurpose,
     pending_state: TextInputState,
 }
 
