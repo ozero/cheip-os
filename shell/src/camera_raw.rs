@@ -2797,7 +2797,7 @@ pub fn csiphy_of(print: &str, entity: &str) -> Option<String> {
 }
 
 #[cfg(feature = "native")]
-pub use real::{find, reset_controls, set_ev, Preview, Still};
+pub use real::{find, reset_controls, set_ev, set_gpu_preview_sink, Preview, Still};
 
 #[cfg(feature = "native")]
 mod real {
@@ -2878,6 +2878,21 @@ mod real {
     pub fn reset_controls() {
         roi_put((0.5, 0.5));
         set_ev(0.0);
+    }
+
+    type GpuPreviewSink = Arc<dyn Fn(crate::camera_gpu::GpuPreviewFrame) + Send + Sync>;
+    static GPU_PREVIEW_SINK: Mutex<Option<GpuPreviewSink>> = Mutex::new(None);
+
+    /// Register a zero-copy GPU preview sink (called by `ctl_camera` when the
+    /// shell is running on the Adreno GLES renderer).
+    pub fn set_gpu_preview_sink(sink: Option<GpuPreviewSink>) {
+        if let Ok(mut g) = GPU_PREVIEW_SINK.lock() {
+            *g = sink;
+        }
+    }
+
+    fn gpu_preview_sink_get() -> Option<GpuPreviewSink> {
+        GPU_PREVIEW_SINK.lock().ok().and_then(|g| g.clone())
     }
 
     fn load_nvm(nodes: &Nodes) -> Option<NvmCal> {
@@ -3231,11 +3246,14 @@ mod real {
 
     const MPLANE: u32 = 9;
     const MMAP: u32 = 1;
+    const DMABUF: u32 = 4;
 
-    /// Frames from the video node, memory mapped
+    /// Frames from the video node, memory mapped or zero-copy GBM DMABUF
     struct Stream {
         f: File,
         maps: Vec<(*mut libc::c_void, usize)>,
+        dmabuf: Option<Arc<crate::camera_gpu::GbmNv12Pool>>,
+        memory: u32,
         bpl: usize,
         on: bool,
         cached: bool,
@@ -3248,6 +3266,41 @@ mod real {
 
         fn open_nv12(video: &Path, w: u32, h: u32, count: u32) -> Result<Self, String> {
             Self::open_fourcc(video, w, h, *b"NV12", count)
+        }
+
+        /// Zero-copy NV12 V4L2 stream backed by physically contiguous linear GBM
+        /// buffer objects: VFE 4.0 DMA-writes directly into Adreno 305B VRAM.
+        fn open_nv12_dmabuf(video: &Path, w: u32, h: u32, pool: Arc<crate::camera_gpu::GbmNv12Pool>) -> Result<Self, String> {
+            let f = std::fs::OpenOptions::new().read(true).write(true).custom_flags_nonblock().open(video).map_err(|e| format!("{}: {e}", video.display()))?;
+            let mut fmt = [0u8; 204];
+            let put = |b: &mut [u8; 204], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_ne_bytes());
+            put(&mut fmt, 0, MPLANE);
+            put(&mut fmt, 4, w);
+            put(&mut fmt, 8, h);
+            put(&mut fmt, 12, u32::from_le_bytes(*b"NV12"));
+            put(&mut fmt, 16, 1); // V4L2_FIELD_NONE
+            fmt[184] = 1; // num_planes
+            ioctl(&f, iowr(5, 204), &mut fmt).map_err(|e| format!("set format: {e}"))?;
+            let got_w = u32::from_ne_bytes(fmt[4..8].try_into().unwrap());
+            let got_h = u32::from_ne_bytes(fmt[8..12].try_into().unwrap());
+            let bpl = u32::from_ne_bytes(fmt[28..32].try_into().unwrap()) as usize;
+            if (got_w, got_h) != (w, h) || bpl != pool.stride as usize {
+                return Err(format!("dmabuf format {got_w}x{got_h} bpl={bpl}, pool {}x{} stride={}", pool.w, pool.h, pool.stride));
+            }
+            let count = pool.len() as u32;
+            let mut rb = ReqBufs { count, typ: MPLANE, memory: DMABUF, caps: 0, flags: 0, reserved: [0; 3] };
+            ioctl(&f, iowr(8, std::mem::size_of::<ReqBufs>()), &mut rb).map_err(|e| format!("dmabuf reqbufs: {e}"))?;
+            if rb.count < 3 {
+                return Err(format!("dmabuf reqbufs gave only {}", rb.count));
+            }
+            let mut s = Stream { f, maps: Vec::new(), dmabuf: Some(pool), memory: DMABUF, bpl, on: false, cached: true };
+            for i in 0..rb.count {
+                s.queue(i)?;
+            }
+            let mut t = MPLANE as i32;
+            ioctl(&s.f, iow(18, 4), &mut t).map_err(|e| format!("stream on: {e}"))?;
+            s.on = true;
+            Ok(s)
         }
 
         fn open_fourcc(video: &Path, w: u32, h: u32, fourcc: [u8; 4], count: u32) -> Result<Self, String> {
@@ -3271,7 +3324,7 @@ mod real {
             let mut rb = ReqBufs { count, typ: MPLANE, memory: MMAP, caps: 0, flags: V4L2_MEMORY_FLAG_NON_COHERENT, reserved: [0; 3] };
             ioctl(&f, iowr(8, std::mem::size_of::<ReqBufs>()), &mut rb).map_err(|e| format!("buffers: {e}"))?;
             let cached = (rb.flags & V4L2_MEMORY_FLAG_NON_COHERENT) != 0;
-            let mut s = Stream { f, maps: Vec::new(), bpl, on: false, cached };
+            let mut s = Stream { f, maps: Vec::new(), dmabuf: None, memory: MMAP, bpl, on: false, cached };
             for i in 0..rb.count {
                 let mut pl = [Plane { bytesused: 0, length: 0, mem_offset: 0, data_offset: 0, reserved: [0; 11] }];
                 let mut b = s.buf(i, &mut pl);
@@ -3301,7 +3354,7 @@ mod real {
                 timestamp: [0; 2],
                 timecode: [0; 4],
                 sequence: 0,
-                memory: MMAP,
+                memory: self.memory,
                 planes: pl.as_mut_ptr(),
                 length: 1,
                 reserved2: 0,
@@ -3310,7 +3363,12 @@ mod real {
         }
 
         fn queue(&self, i: u32) -> Result<(), String> {
-            let mut pl = [Plane { bytesused: 0, length: 0, mem_offset: 0, data_offset: 0, reserved: [0; 11] }];
+            let (len, fd_or_off) = if let Some(ref pool) = self.dmabuf {
+                (pool.byte_len(i as usize) as u32, pool.fd(i as usize) as u32)
+            } else {
+                (0, 0)
+            };
+            let mut pl = [Plane { bytesused: 0, length: len, mem_offset: fd_or_off, data_offset: 0, reserved: [0; 11] }];
             let mut b = self.buf(i, &mut pl);
             ioctl(&self.f, iowr(15, std::mem::size_of::<Buffer>()), &mut b).map_err(|e| format!("queue: {e}"))
         }
@@ -3330,6 +3388,9 @@ mod real {
         }
 
         fn data(&self, i: u32) -> &[u8] {
+            if let Some(ref pool) = self.dmabuf {
+                return pool.data(i as usize);
+            }
             let (p, len) = self.maps[i as usize];
             // SAFETY: the mapping lives as long as the stream, read only
             unsafe { std::slice::from_raw_parts(p as *const u8, len) }
@@ -3350,7 +3411,7 @@ mod real {
                 // SAFETY: unmaps what open() mapped
                 unsafe { libc::munmap(p, len) };
             }
-            let mut rb = ReqBufs { count: 0, typ: MPLANE, memory: MMAP, caps: 0, flags: 0, reserved: [0; 3] };
+            let mut rb = ReqBufs { count: 0, typ: MPLANE, memory: self.memory, caps: 0, flags: 0, reserved: [0; 3] };
             let _ = ioctl(&self.f, iowr(8, std::mem::size_of::<ReqBufs>()), &mut rb);
         }
     }
@@ -3519,7 +3580,25 @@ mod real {
                 a
             });
             let pix_dev = nodes.pix_video.as_ref().ok_or("no VFE PIX video node")?;
-            let stream = Stream::open_nv12(pix_dev, out_w, out_h, 4)?;
+            let gpu_sink = if recorder.is_none() { gpu_preview_sink_get() } else { None };
+            let (stream, gpu_pool) = if gpu_sink.is_some() {
+                if let Some(pool) = crate::camera_gpu::GbmNv12Pool::new(out_w, out_h, 4).map(Arc::new) {
+                    match Stream::open_nv12_dmabuf(pix_dev, out_w, out_h, pool.clone()) {
+                        Ok(s) => {
+                            eprintln!("camera_raw: preview zero-copy VFE->Adreno GBM DMABUF ({out_w}x{out_h} stride={})", pool.stride);
+                            (s, Some(pool))
+                        }
+                        Err(e) => {
+                            eprintln!("camera_raw: dmabuf preview unavailable ({e}), falling back to mmap");
+                            (Stream::open_nv12(pix_dev, out_w, out_h, 4)?, None)
+                        }
+                    }
+                } else {
+                    (Stream::open_nv12(pix_dev, out_w, out_h, 4)?, None)
+                }
+            } else {
+                (Stream::open_nv12(pix_dev, out_w, out_h, 4)?, None)
+            };
             let stop = Arc::new(AtomicBool::new(false));
             let err = Arc::new(Mutex::new(None));
             let init_ev = ev_get();
@@ -3539,7 +3618,13 @@ mod real {
                 let mut cur_ev = init_ev;
                 let mut cur_roi = init_roi;
                 let mut last_focus_seq = 0u32;
+                let (rel_tx, rel_rx) = std::sync::mpsc::channel::<usize>();
+                let mut in_flight = 0usize;
                 while !stop2.load(Ordering::Acquire) {
+                    while let Ok(done_idx) = rel_rx.try_recv() {
+                        in_flight = in_flight.saturating_sub(1);
+                        let _ = stream.queue(done_idx as u32);
+                    }
                     let i = match stream.next(200) {
                         Ok(Some(i)) => i,
                         Ok(None) => {
@@ -3581,18 +3666,8 @@ mod real {
                     }
                     let nv12 = stream.data(i);
                     let bpl = stream.bpl;
+                    let mut handed_to_gpu = false;
                     if nv12.len() >= bpl * oh_u * 3 / 2 {
-                        let (ow, oh, rgba) = nv12_to_rgba_rot(nv12, ow_u, oh_u, bpl, rot, mirror);
-                        if let Some(ref r_arc) = rec2 {
-                            if let Ok(r) = r_arc.lock() {
-                                if !mirror && r.rot == rot {
-                                    r.push(rgba.clone());
-                                } else {
-                                    let (_, _, rec_rgba) = nv12_to_rgba_rot(nv12, ow_u, oh_u, bpl, r.rot, false);
-                                    r.push(rec_rgba);
-                                }
-                            }
-                        }
                         n += 1;
                         // AE + live VSYNC-latched hardware AWB every 3 frames
                         if n % 3 == 0 {
@@ -3618,9 +3693,37 @@ mod real {
                                 }
                             }
                         }
-                        on_frame(ow, oh, rgba);
+                        if let (Some(ref pool), Some(ref sink)) = (&gpu_pool, &gpu_sink) {
+                            // Keep at least 2 buffers queued to VFE at all times
+                            if in_flight < 2 {
+                                in_flight += 1;
+                                handed_to_gpu = true;
+                                sink(crate::camera_gpu::GpuPreviewFrame {
+                                    pool: pool.clone(),
+                                    buf_idx: i as usize,
+                                    rot,
+                                    mirror,
+                                    release: Some(rel_tx.clone()),
+                                });
+                            }
+                        } else {
+                            let (ow, oh, rgba) = nv12_to_rgba_rot(nv12, ow_u, oh_u, bpl, rot, mirror);
+                            if let Some(ref r_arc) = rec2 {
+                                if let Ok(r) = r_arc.lock() {
+                                    if !mirror && r.rot == rot {
+                                        r.push(rgba.clone());
+                                    } else {
+                                        let (_, _, rec_rgba) = nv12_to_rgba_rot(nv12, ow_u, oh_u, bpl, r.rot, false);
+                                        r.push(rec_rgba);
+                                    }
+                                }
+                            }
+                            on_frame(ow, oh, rgba);
+                        }
                     }
-                    let _ = stream.queue(i);
+                    if !handed_to_gpu {
+                        let _ = stream.queue(i);
+                    }
                 }
                 ae_put(&ae);
                 if let Some(ref a) = af {

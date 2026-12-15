@@ -80,6 +80,29 @@ fn on_frame(w: u32, h: u32, data: Vec<u8>) {
     });
 }
 
+fn on_gpu_frame(frame: crate::camera_gpu::GpuPreviewFrame) {
+    if PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        PENDING.store(false, Ordering::Release);
+        if let Some(ui) = ui_handle() {
+            if let Some((tex, ow, oh)) = crate::camera_gpu::render_preview_frame(frame) {
+                // SAFETY: `tex` is a live GL_TEXTURE_2D RGBA8 texture created on
+                // the UI thread's current EGL context and kept alive in PREVIEW_GPU.
+                let img = unsafe {
+                    slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(tex, (ow, oh).into())
+                        .origin(slint::BorrowedOpenGLTextureOrigin::TopLeft)
+                        .build()
+                };
+                let c = ui.global::<Cam>();
+                c.set_frame(img);
+                c.set_live(true);
+            }
+        }
+    });
+}
+
 /// Clockwise degrees for photos and videos: the sensor's turn, less the
 /// screen's when the phone is held on its side
 fn total_rot(cam: &CamInfo, ui_rot: u32) -> u32 {
@@ -104,9 +127,11 @@ fn push_labels(ui: &AppWindow, s: &St) {
 }
 
 fn stop_preview(s: &mut St) {
+    crate::camera_gpu::release_preview_gpu();
     if let Some(p) = s.preview.take() {
         p.finish();
     }
+    crate::camera_gpu::release_preview_gpu();
 }
 
 /// Leaving the app or switching camera: a recording ends and is kept
@@ -619,6 +644,9 @@ pub fn wire(ui: &AppWindow, live: bool) {
     });
 
     if live {
+        if crate::camera_gpu::preview_gpu_available() {
+            crate::camera_raw::set_gpu_preview_sink(Some(std::sync::Arc::new(on_gpu_frame)));
+        }
         let t = slint::Timer::default();
         t.start(slint::TimerMode::Repeated, Duration::from_millis(250), tick);
         TIMER.with(|x| *x.borrow_mut() = Some(t));
