@@ -378,8 +378,9 @@ impl Ae {
 
     /// Update exposure, gain, and WB from VFE 4.0 hardware-ISP NV12 statistics
     pub fn update_nv12_ev(&mut self, st: &Nv12Stats, max_lines: i32, nvm: Option<&NvmCal>, ev: f32) {
+        const NV12_TARGET: f32 = 0.30;
         let ev = ev.clamp(-2.0, 2.0);
-        let target = (TARGET * 2.0f32.powf(ev)).clamp(0.03, 0.48);
+        let target = (NV12_TARGET * 2.0f32.powf(ev)).clamp(0.03, 0.56);
         let max_exp = (max_lines - 8).max(1) as f32;
         let total = self.exposure as f32 * self.gain;
         let mut ratio = if st.lin_luma > 0.0005 { target / st.lin_luma } else { 4.0 };
@@ -394,9 +395,11 @@ impl Ae {
         self.exposure = exp.round() as i32;
         self.gain = (want / exp).clamp(1.0, max_gain);
         if st.neutral_n >= 32 {
-            // Closed-loop hardware AWB from neutral-midtone Cb/Cr error
-            let r_mul = (1.0 - st.cr_err / 180.0).clamp(0.88, 1.12);
-            let b_mul = (1.0 - st.cb_err / 180.0).clamp(0.88, 1.12);
+            // Closed-loop hardware AWB from neutral-midtone Cb/Cr error,
+            // targeting a subtle natural warm-neutral point (Cb=-1.8, Cr=+1.0)
+            // so indoor lighting keeps pleasant warmth while whites stay clean.
+            let r_mul = (1.0 - (st.cr_err - 1.0) / 180.0).clamp(0.88, 1.12);
+            let b_mul = (1.0 - (st.cb_err + 1.8) / 180.0).clamp(0.88, 1.12);
             let raw_wb = [(self.wb[0] * r_mul).clamp(0.85, 2.8), (self.wb[1] * b_mul).clamp(0.85, 2.9)];
             let tgt = match nvm {
                 Some(c) => c.constrain_wb(raw_wb),
@@ -2562,11 +2565,11 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
                 clip += 1;
             }
             n += 1;
-            if (28..=232).contains(&yv) {
+            if (40..=236).contains(&yv) {
                 let uxi = x & !1;
                 let cb = uv_row[uxi] as i32 - 128;
                 let cr = uv_row[uxi + 1] as i32 - 128;
-                if cb.abs() + cr.abs() < 48 {
+                if cb.abs() + cr.abs() < 34 {
                     cb_sum += cb as f64;
                     cr_sum += cr as f64;
                     nn += 1;
@@ -3935,8 +3938,8 @@ mod real {
                         pc.apply(dig, ae.wb);
                     }
                     let exp_delta = (ae.exposure - prev_exp).abs();
-                    let gain_changed = (ae.gain - prev_gain).abs() > prev_gain * 0.15;
-                    if exp_delta * 7 > prev_exp.max(1) || gain_changed {
+                    let gain_changed = (ae.gain - prev_gain).abs() > prev_gain * 0.12;
+                    if exp_delta * 10 > prev_exp.max(1) || gain_changed {
                         min_settle = (n + 2).min(5);
                     }
                 }
