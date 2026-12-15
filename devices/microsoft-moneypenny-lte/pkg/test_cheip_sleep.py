@@ -181,6 +181,14 @@ class Sleep(unittest.TestCase):
         self.assertIn("plugged in", self.p.out)
         self.assertEqual(self.p.sleeps(), [])
 
+    def test_unplugged_usb_controller_lets_it_sleep(self):
+        # with the cable out the 636's controller says "suspended", never
+        # "not attached" (it is not told that the cable went, 12/15)
+        self.p.write("sys/class/udc/ci_hdrc.0/state", "suspended\n")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps()[:1], [600])
+
     def test_usb_cable_in_after_waking_ends_it(self):
         self.p.naps(f"100 echo powered > {self.p.t}/sys/class/udc/ci_hdrc.0/state")
         self.p.run()
