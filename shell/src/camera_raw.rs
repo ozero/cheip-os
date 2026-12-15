@@ -354,12 +354,21 @@ impl Ae {
         let max_exp = (max_lines - 8).max(1) as f32;
         let total = self.exposure as f32 * self.gain;
         let mut ratio = if st.g > 0.0005 { target / st.g } else { 4.0 };
-        let clip_lim = if ev > 0.0 { 0.02 + 0.08 * ev } else { 0.02 };
-        if st.clipped > clip_lim {
-            ratio = ratio.min(0.7);
+        // Smooth hysteretic highlight ceiling: stop brightening above clip_lo,
+        // only gently back off above clip_hi (eliminates bang-bang oscillation).
+        let clip_lo = if ev > 0.0 { 0.015 + 0.06 * ev } else { 0.015 };
+        let clip_hi = clip_lo * 2.0;
+        if st.clipped > clip_hi {
+            let back = (1.0 - (st.clipped - clip_hi) * 2.0).clamp(0.75, 1.0);
+            ratio = ratio.min(back);
+        } else if st.clipped > clip_lo {
+            ratio = ratio.min(1.0);
         }
-        // a step at most twice up or half down, a little damped
-        let ratio = ratio.clamp(0.5, 2.0).powf(0.8);
+        if (ratio - 1.0).abs() < 0.055 {
+            ratio = 1.0;
+        }
+        // Critically damped step for 2-frame sensor exposure latency
+        let ratio = ratio.clamp(0.65, 1.65).powf(0.5);
         let max_gain = (MAX_SOFT_GAIN * 2.0f32.powf(ev.max(0.0))).min(12.0);
         let want = (total * ratio).clamp(1.0, max_exp * max_gain);
         let exp = want.min(max_exp).max(1.0);
@@ -384,11 +393,30 @@ impl Ae {
         let max_exp = (max_lines - 8).max(1) as f32;
         let total = self.exposure as f32 * self.gain;
         let mut ratio = if st.lin_luma > 0.0005 { target / st.lin_luma } else { 4.0 };
-        let clip_lim = if ev > 0.0 { 0.02 + 0.08 * ev } else { 0.02 };
-        if st.clipped > clip_lim {
-            ratio = ratio.min(0.7);
+        // Continuous highlight ceiling based on 96th-percentile linear luma:
+        // smoothly caps exposure as large bright areas approach Y~242 (lin~0.89),
+        // giving a unique flicker-free fixed point even when large black areas
+        // pull mean lin_luma well below NV12_TARGET.
+        let p96_cap = (0.89 + 0.05 * ev.max(0.0)).min(0.99);
+        if st.p96_luma > 0.02 {
+            let hi_ratio = p96_cap / st.p96_luma;
+            ratio = ratio.min(hi_ratio);
         }
-        let ratio = ratio.clamp(0.5, 2.0).powf(0.8);
+        // Smooth proportional backoff only if significant area is already clipped
+        let clip_lo = if ev > 0.0 { 0.02 + 0.08 * ev } else { 0.02 };
+        let clip_hi = clip_lo * 2.0;
+        if st.clipped > clip_hi {
+            let back = (1.0 - (st.clipped - clip_hi) * 1.8).clamp(0.76, 1.0);
+            ratio = ratio.min(back);
+        } else if st.clipped > clip_lo {
+            ratio = ratio.min(1.0);
+        }
+        // ±5.5% deadband prevents sensor quantization or 1-LSB noise ripple
+        if (ratio - 1.0).abs() < 0.055 {
+            ratio = 1.0;
+        }
+        // Smoothly damped loop gain (critically damped with 2-frame sensor latency)
+        let ratio = ratio.clamp(0.65, 1.65).powf(0.45);
         let max_gain = (MAX_SOFT_GAIN * 2.0f32.powf(ev.max(0.0))).min(8.0);
         let want = (total * ratio).clamp(1.0, max_exp * max_gain);
         let exp = want.min(max_exp).max(1.0);
@@ -2523,6 +2551,7 @@ pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Nv12Stats {
     pub lin_luma: f32,
+    pub p96_luma: f32,
     pub clipped: f32,
     pub cb_err: f32,
     pub cr_err: f32,
@@ -2555,11 +2584,13 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
     let y1 = (h - y0) & !1;
     let (mut lin_sum, mut clip, mut n) = (0.0f64, 0u32, 0u32);
     let (mut cb_sum, mut cr_sum, mut nn) = (0.0f64, 0.0f64, 0u32);
+    let mut hist = [0u32; 256];
     for y in (y0..y1).step_by(step) {
         let y_row = &nv12[y * bpl..];
         let uv_row = &nv12[uv_off + (y >> 1) * bpl..];
         for x in (x0..x1).step_by(step) {
             let yv = y_row[x];
+            hist[yv as usize] += 1;
             lin_sum += lut[yv as usize] as f64;
             if yv >= 248 {
                 clip += 1;
@@ -2579,8 +2610,19 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
     }
     let n_f = n.max(1) as f64;
     let nn_f = nn.max(1) as f64;
+    let p96_target = ((n as u64 * 96) / 100) as u32;
+    let mut acc = 0u32;
+    let mut p96_bin = 255usize;
+    for (v, &c) in hist.iter().enumerate() {
+        acc += c;
+        if acc >= p96_target {
+            p96_bin = v;
+            break;
+        }
+    }
     Nv12Stats {
         lin_luma: (lin_sum / n_f) as f32,
+        p96_luma: lut[p96_bin],
         clipped: clip as f32 / n_f as f32,
         cb_err: if nn > 0 { (cb_sum / nn_f) as f32 } else { 0.0 },
         cr_err: if nn > 0 { (cr_sum / nn_f) as f32 } else { 0.0 },
@@ -4757,5 +4799,46 @@ mod tests {
         }
         let sharp_sc = focus_score_nv12_roi(&grey, w, h, w, (0.5, 0.5));
         assert!(sharp_sc > flat_sc + 1.0, "flat={flat_sc} sharp={sharp_sc}");
+    }
+
+    #[test]
+    fn ae_nv12_stable_on_high_contrast_scene() {
+        // High-contrast scene with both large black (35%) and bright white (7%)
+        // areas + 2-frame sensor exposure latency must converge with zero flicker.
+        let srgb_u8 = |x: f32| -> u8 {
+            let x = x.clamp(0.0, 1.0);
+            let y = if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+            (y * 255.0).round() as u8
+        };
+        let lut = inv_srgb_lut();
+        let mut ae = Ae { exposure: 1000, gain: 1.0, wb: [1.2, 1.35] };
+        let mut pipe = [1000.0f32, 1000.0f32];
+        let mut tail = Vec::new();
+        for f in 0..90 {
+            let cur = pipe[0];
+            pipe[0] = pipe[1];
+            let s = cur / 1000.0;
+            let yd = srgb_u8(0.02 * s);
+            let ym = srgb_u8(0.14 * s);
+            let yw = srgb_u8(0.95 * s);
+            let st = Nv12Stats {
+                lin_luma: 0.35 * lut[yd as usize] + 0.58 * lut[ym as usize] + 0.07 * lut[yw as usize],
+                p96_luma: lut[yw as usize],
+                clipped: if yw >= 248 { 0.07 } else { 0.0 },
+                cb_err: 0.0,
+                cr_err: 0.0,
+                neutral_n: 0,
+            };
+            if f >= 45 {
+                tail.push(cur);
+            }
+            if f % 3 == 0 {
+                ae.update_nv12_ev(&st, MAX_FRAME_LINES_BIN, None, 0.0);
+            }
+            pipe[1] = ae.exposure as f32 * ae.gain;
+        }
+        let min_e = tail.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_e = tail.iter().copied().fold(0.0f32, f32::max);
+        assert!(max_e - min_e < max_e * 0.02, "AE oscillated: min={min_e} max={max_e}");
     }
 }
