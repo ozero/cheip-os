@@ -3,30 +3,8 @@
 // window through Kbd.key, handled in Rust with dispatch_event.
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "components.slint";
-
-export global Kbd {
-    callback key(string);
-    // Edit actions on the focused field: "a" select all, "x" cut, "c" copy, "v" paste
-    callback edit(string);
-    // Every tap: haptic tick (Rust, if enabled in Settings)
-    callback click();
-    in-out property <bool> shift: false;
-    in-out property <bool> symbols: false;
-    // the second page of symbols ($ [ ] { } \ | ~ ^ % < >)
-    in-out property <bool> sym2: false;
-    // width of the keyboard: a held key's variants stay on screen
-    in-out property <length> kw: 400px;
-    // Settings > Keyboard
-    in-out property <bool> preview: true;
-    // the last texts copied, newest first (at most 5)
-    in property <[string]> clips;
-    // after Select all: Copy and Cut show until the next key
-    in-out property <bool> selecting: false;
-    // the list of copied texts in place of the keys
-    in-out property <bool> clip-open: false;
-    // a copied text tapped in the list: typed into the field
-    callback paste-clip(string);
-}
+import { Kbd } from "kbd.slint";
+export { Kbd }
 
 // An action of the edit bar: an icon, only there when it can do something
 component EditKey inherits Rectangle {
@@ -127,7 +105,7 @@ component KeyCap inherits Rectangle {
         triggered => { root.armed = true; root.tap(); }
     }
     // Letter preview above the finger while pressed
-    if Kbd.preview && ta.pressed && !root.holding && root.icon == "" && root.label.character-count == 1: Rectangle {
+    if Kbd.preview && ta.pressed && !root.holding && root.icon == "" && !root.accent && root.label.character-count == 1: Rectangle {
         y: -62px; width: max(root.width + 8px, 46px); height: 58px;
         border-radius: 18px;
         background: Theme.primary;
@@ -178,11 +156,35 @@ component Row inherits HorizontalLayout {
     spacing: 5px;
     for k in root.keys: KeyCap {
         label: Kbd.shift && !Kbd.symbols ? k.to-uppercase() : k;
-        alts: Kbd.shift && !Kbd.symbols ? Alts.up(k) : Alts.of(k);
+        alts: Kbd.ja-on && !Kbd.symbols ? [] : (Kbd.shift && !Kbd.symbols ? Alts.up(k) : Alts.of(k));
         tap => {
             Kbd.key(self.label);
             Kbd.shift = false;
             Kbd.selecting = false;
+        }
+    }
+}
+
+// What the typed kana can become: tap one, or the space bar for the first
+component Candidates inherits Flickable {
+    in property <string> reading: Kbd.reading;
+    changed reading => { self.content-x = 0px; }
+    content-width: max(self.width, row.preferred-width);
+    content-height: self.height;
+    row := HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+        for c[i] in Kbd.cands: Rectangle {
+            width: max(44px, ct.preferred-width + 28px);
+            border-radius: self.height / 2;
+            background: touch.pressed ? Theme.primary : (i == 0 ? Theme.primary-container : Theme.container-high);
+            ct := Text {
+                text: c;
+                color: touch.pressed ? Theme.on-primary : (i == 0 ? Theme.on-primary-container : Theme.on-surface);
+                font-family: Theme.body; font-size: 17px; font-weight: 500;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            touch := TouchArea { clicked => { Kbd.click(); Kbd.pick(i); } }
         }
     }
 }
@@ -193,22 +195,58 @@ export component Keyboard inherits Rectangle {
     // a turned phone (360 px tall): shorter keys so the field and the page
     // above stay in view
     in property <bool> compact: false;
+    // the field takes plain letters only: no Japanese typing
+    in property <bool> latin: false;
+    property <bool> ja-here: Kbd.ja-able && !root.latin && Kbd.latin-fields <= 0;
+    property <bool> ja-now: root.ja-here && Kbd.ja;
+    changed ja-now => { Kbd.ja-on = root.ja-now; }
+    property <bool> typing: Kbd.ja-on && Kbd.reading != "";
+    // the kana being typed have a line of their own, always there in
+    // Japanese so the page above does not jump; a turned phone has no room
+    // for it and shows them at the start of the bar
+    property <length> read-h: Kbd.ja-on && !root.compact ? 24px : 0px;
     property <length> bar-h: root.compact ? 32px : 40px;
     property <length> key-h: root.compact ? 34px : 50px;
     property <length> gap: root.compact ? 5px : 8px;
     background: Theme.container;
-    init => { Kbd.kw = root.width; }
+    init => { Kbd.kw = root.width; Kbd.ja-on = root.ja-now; }
     changed width => { Kbd.kw = root.width; }
-    height: root.bar-h + 4 * root.key-h + 4 * root.gap + (root.compact ? 14px : 26px);
+    height: (root.read-h > 0px ? root.read-h + root.gap : 0px) + root.bar-h + 4 * root.key-h + 4 * root.gap + (root.compact ? 14px : 26px);
 
     VerticalLayout {
         padding: root.compact ? 4px : 6px;
         padding-bottom: root.compact ? 10px : 20px;
         spacing: root.gap;
 
+        if root.read-h > 0px: Rectangle {
+            height: root.read-h;
+            clip: true;
+            // the end of a long text stays in view
+            Text {
+                x: min(10px, parent.width - 10px - self.preferred-width); width: self.preferred-width;
+                text: Kbd.reading;
+                color: Theme.primary; font-family: Theme.body; font-size: 17px; font-weight: 500; vertical-alignment: center;
+            }
+        }
+
+        if root.typing: HorizontalLayout {
+            height: root.bar-h;
+            spacing: 8px;
+            if root.compact: Rectangle {
+                width: min(parent.width * 0.35, short.preferred-width + 10px);
+                clip: true;
+                short := Text {
+                    x: min(6px, parent.width - 4px - self.preferred-width); width: self.preferred-width;
+                    text: Kbd.reading;
+                    color: Theme.primary; font-family: Theme.body; font-size: 16px; font-weight: 500; vertical-alignment: center;
+                }
+            }
+            Candidates { horizontal-stretch: 1; }
+        }
+
         // Edit bar, like Gboard's: icons only when they can act. Select all,
         // then Cut and Copy; Paste and the clipboard once something is copied
-        HorizontalLayout {
+        if !root.typing: HorizontalLayout {
             height: root.bar-h;
             spacing: 4px;
             EditKey { icon: Icons.text; label: @tr("Select all"); on: Kbd.selecting; tap => { Kbd.edit("a"); Kbd.selecting = true; Kbd.clip-open = false; } }
@@ -240,7 +278,7 @@ export component Keyboard inherits Rectangle {
         }
 
         if !Kbd.clip-open: Row { keys: Kbd.symbols ? (Kbd.sym2 ? ["~","`","|","\\","^","%","$","£","¥","°"] : ["1","2","3","4","5","6","7","8","9","0"]) : ["q","w","e","r","t","y","u","i","o","p"]; }
-        if !Kbd.clip-open: Row { inset: Kbd.symbols ? 0px : 16px; keys: Kbd.symbols ? (Kbd.sym2 ? ["<",">","[","]","{","}","¢","§","©","¶"] : ["@","#","€","_","&","-","+","(",")","/"]) : ["a","s","d","f","g","h","j","k","l"]; }
+        if !Kbd.clip-open: Row { inset: Kbd.symbols || Kbd.ja-on ? 0px : 16px; keys: Kbd.symbols ? (Kbd.sym2 ? ["<",">","[","]","{","}","¢","§","©","¶"] : ["@","#","€","_","&","-","+","(",")","/"]) : (Kbd.ja-on ? ["a","s","d","f","g","h","j","k","l","ー"] : ["a","s","d","f","g","h","j","k","l"]); }
         if !Kbd.clip-open: HorizontalLayout {
             spacing: 5px;
             KeyCap {
@@ -260,10 +298,13 @@ export component Keyboard inherits Rectangle {
         if !Kbd.clip-open: HorizontalLayout {
             spacing: 5px;
             KeyCap { horizontal-stretch: 1.5; label: Kbd.symbols ? @tr("ABC") : "?123"; accent: true; tap => { Kbd.symbols = !Kbd.symbols; Kbd.sym2 = false; Kbd.shift = false; } }
-            KeyCap { horizontal-stretch: 1; label: ","; tap => { Kbd.key(","); } }
-            KeyCap { horizontal-stretch: 5; label: @tr("space"); tap => { Kbd.key(" "); } }
-            KeyCap { horizontal-stretch: 1; label: "."; tap => { Kbd.key("."); } }
-            KeyCap { horizontal-stretch: 1.5; icon: Icons.check; accent: true; tap => { Kbd.key(Key.Return); root.done(); } }
+            // Japanese or plain letters: lit while Japanese is on
+            if root.ja-here: KeyCap { horizontal-stretch: 1.2; label: "あ"; accent: true; active: Kbd.ja-on; tap => { Kbd.set-ja(!Kbd.ja); Kbd.shift = false; } }
+            KeyCap { horizontal-stretch: 1; label: Kbd.ja-on && !Kbd.symbols ? "、" : ","; tap => { Kbd.key(self.label); } }
+            KeyCap { horizontal-stretch: root.ja-here ? 3.8 : 5; label: Kbd.ja-on ? (root.typing ? "変換" : "空白") : @tr("space"); tap => { Kbd.key(" "); } }
+            KeyCap { horizontal-stretch: 1; label: Kbd.ja-on && !Kbd.symbols ? "。" : "."; tap => { Kbd.key(self.label); } }
+            // while a Japanese word is being typed it only ends the word
+            KeyCap { horizontal-stretch: 1.5; icon: Icons.check; accent: true; tap => { if (root.typing) { Kbd.key(Key.Return); } else { Kbd.key(Key.Return); root.done(); } } }
         }
     }
 }

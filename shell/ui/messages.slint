@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
 import { Msg, Phone, Shell, ThreadRow } from "data.slint";
+import { Kbd } from "kbd.slint";
 import { Icon, Icons, StatusBar, RoundButton, Title, Avatar, Field, Fab, EmptyState, AppGear, PillButton } from "components.slint";
 
 // One conversation in the list: avatar, name (bold when unread), last text, count.
@@ -131,6 +132,7 @@ export component MessagesApp inherits Rectangle {
                 text: @tr("Search conversations"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
             }
             sq := TextInput {
+                changed has-focus => { Kbd.reset(); }
                 x: 56px; width: parent.width - 108px; height: parent.height;
                 vertical-alignment: center; single-line: true;
                 color: Theme.on-surface; font-family: Theme.body; font-size: 16px;
@@ -407,6 +409,7 @@ export component MessagesApp inherits Rectangle {
                 text: @tr("Message"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
             }
             ci := TextInput {
+                changed has-focus => { Kbd.reset(); }
                 init => { if (Msg.draft != "") { self.text = Msg.draft; Msg.draft = ""; } }
                 x: 18px; y: 14px; width: comp.width - 36px; height: comp.height - 28px;
                 single-line: false; wrap: word-wrap;

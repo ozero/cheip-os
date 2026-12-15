@@ -2799,6 +2799,7 @@ fn set_pref_ui(ui: &AppWindow, k: &str, v: i32) {
         "touchvib" => s.set_touch_vib(v != 0),
         "vibrate_ring" => s.set_vibrate_on_ring(v != 0),
         "kbd_preview" => ui.global::<Kbd>().set_preview(v != 0),
+        "kbd_ja" => ui.global::<Kbd>().set_ja(v != 0),
         "boost" => s.set_boost(v != 0),
         "saver_auto" => s.set_saver_auto(v),
         "standby_clean" => s.set_standby_clean(v != 0),
@@ -3174,15 +3175,16 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         let w = ui.as_weak();
         ui.global::<Kbd>().on_key(move |t| {
             if let Some(ui) = w.upgrade() {
+                // Japanese typing takes the letters until a word is chosen
                 #[cfg(feature = "native")]
-                if crate::ctl_wl::key(&ui, t.as_str()) {
+                if crate::ctl_ime::key(&ui, t.as_str()) {
                     return;
                 }
-                use slint::platform::WindowEvent;
-                ui.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
-                ui.window().dispatch_event(WindowEvent::KeyReleased { text: t });
+                send_key(&ui, t);
             }
         });
+        #[cfg(feature = "native")]
+        crate::ctl_ime::wire(ui, live);
     }
     {
         let s = ui.global::<Sys>();
@@ -4507,6 +4509,17 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
 
 thread_local! {
     static CLIPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A key or a text from the shell keyboard, to the field being typed into
+pub fn send_key(ui: &AppWindow, t: slint::SharedString) {
+    #[cfg(feature = "native")]
+    if crate::ctl_wl::key(ui, t.as_str()) {
+        return;
+    }
+    use slint::platform::WindowEvent;
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: t });
 }
 
 /// The newest text of the keyboard's clipboard

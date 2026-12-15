@@ -27,6 +27,8 @@ pub mod ctl_battery;
 #[cfg(feature = "native")]
 pub mod ime;
 #[cfg(feature = "native")]
+pub mod ctl_ime;
+#[cfg(feature = "native")]
 pub mod ctl_wl;
 #[cfg(feature = "native")]
 pub mod ctl_browser;

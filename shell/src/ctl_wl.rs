@@ -354,6 +354,7 @@ pub fn start(ui: &AppWindow) {
     g.on_wl_touch(|kind, slot, x, y| {
         if kind == 2 {
             LAST_TAP.with(|t| t.set(Some(std::time::Instant::now())));
+            crate::ctl_ime::app_touched();
             // a field that already had the focus before the tap (a terminal
             // like Console: its text input is on from the start): the tap
             // opens the keyboard (05/12)
@@ -591,6 +592,10 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
         // Only after a tap in the app: a page that puts the cursor in a field
         // by itself (YouTube, search pages) opened the keyboard over half the
         // screen as soon as the browser opened (04/12)
+        ToUi::Field { latin } => {
+            g.set_wl_latin(latin);
+            crate::ctl_ime::field_changed(&ui);
+        }
         ToUi::Keyboard(on) => {
             KB_WANT.with(|k| k.set(on));
             let tapped = LAST_TAP.with(|t| t.get().map(|t| t.elapsed() < std::time::Duration::from_millis(3000)).unwrap_or(false));

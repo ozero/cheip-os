@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
 import { Sys, Shell, Settings, AppEntry, RecentItem, ScreenId, NotifItem, Style, Clock, Weather, Audio, Cal, Notes, DetoxG } from "data.slint";
+import { Kbd } from "kbd.slint";
 import { Icon, Icons, StatusBar, Badge, AppIcon, Dot, RoundButton, PillButton, Card, Title, Slider, Segmented, BottomSheet, Switch } from "components.slint";
 
 // Sfondo con velo leggero per la leggibilita
@@ -1882,6 +1883,7 @@ export component HomeScreen inherits Rectangle {
             border-width: 1px; border-color: Style.wp-ink.with-alpha(0.08);
             TouchArea { }
             fname := TextInput {
+                changed has-focus => { Kbd.reset(); }
                 x: 24px; y: 22px; width: parent.width - 48px; height: 40px;
                 opacity: root.fin;
                 text: Shell.folder-name;
