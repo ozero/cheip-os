@@ -1,0 +1,850 @@
+From: ozero <139508+ozero@users.noreply.github.com>
+Subject: [PATCH] media: qcom: camss: enable VFE 4.0 PIX line and Bayer-to-NV12 HW ISP
+
+Enable the VFE0 PIX interface (msm_vfe0_pix / /dev/video3) on MSM8226/MSM8916
+(vfe_res_8x16 .line_num = 4, fixing the missing VFE_LINE_PIX = 3 line), log
+the VFE HW version at info level (confirmed 0x20010014 = VFE40_8x26V2_VERSION
+on Lumia 636 / MSM8926), and implement the hardware Bayer RAW -> NV12/NV21
+ISP pipeline in camss-vfe-4-1.c:
+
+- Accept 8/10/12-bit Bayer formats (RGGB/GRBG/BGGR/GBRG) on VFE_LINE_PIX sink
+  and map VFE_LINE_PIX src pad to YUV420/YUV422 (leaving RDI lines untouched).
+- Configure VFE_0_CORE_CFG Bayer pixel pattern, VFE_0_BUS_IO_FORMAT_CFG input
+  bit depth, single-sample-per-clock CAMIF frame/window widths, and Bayer 2x2
+  DEMUX patterns.
+- Program VFE 4.0 hardware ISP blocks with CGC override:
+  * Linearization / Black Level Subtraction (0x37c..0x3bc + DMI bank 0)
+  * Demosaic 4.0 (0x440, 0x518..0x56c, 18-entry classifier + G-interp)
+  * White Balance 4.0 (0x580, GBR order, Q7)
+  * Color Correction Matrix 4.0 (0x5d0..0x600, GBR order, Q7)
+  * RGB Gamma LUT 4.0 (0x638 + DMI 3x64-entry piecewise-linear sRGB table)
+  * Chroma Enhance / ITU-R BT.601 RGB->YCbCr 4.0 (0x640..0x660)
+- Expose live V4L2 controls on msm_vfe0_pix (V4L2_CID_RED_BALANCE,
+  V4L2_CID_BLUE_BALANCE, V4L2_CID_GAIN in Q7) with VSYNC-latched REG_UPDATE
+  for flicker-free real-time hardware AWB/gain updates without stream restart,
+  plus module parameters for default black level and WB gains.
+
+Verified on Lumia 636 (RM-1027, MSM8926, Toshiba 5MP SGRBG10_1X10 sensor):
+- 1280x960 NV12 at 31.25 fps (<1% CPU), 640x480 HW downscale + crop,
+  2592x1944 5MP NV12 at 15.63 fps (<2% CPU), live WB updates, zero VFE
+  violations/overflows, RDI0 intact.
+
+diff -ruN /tmp/camss_orig/drivers/media/platform/qcom/camss/camss-vfe-4-1.c /tmp/camss_new/drivers/media/platform/qcom/camss/camss-vfe-4-1.c
+--- a/drivers/media/platform/qcom/camss/camss-vfe-4-1.c	2026-12-15 22:02:59.179254120 +0900
++++ b/drivers/media/platform/qcom/camss/camss-vfe-4-1.c	2026-12-15 22:02:59.182254141 +0900
+@@ -11,6 +11,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
++#include <linux/moduleparam.h>
+ 
+ #include "camss.h"
+ #include "camss-vfe.h"
+@@ -29,13 +30,26 @@
+ #define VFE_0_GLOBAL_RESET_CMD_BUS_MISR	BIT(7)
+ #define VFE_0_GLOBAL_RESET_CMD_TESTGEN	BIT(8)
+ 
++#define VFE_0_CGC_OVERRIDE_0		0x014
++#define VFE_0_CGC_OVERRIDE_0_ALL	0x3fffffff
++
+ #define VFE_0_MODULE_CFG		0x018
++#define VFE_0_MODULE_CFG_BLACK_LEVEL		BIT(0)
+ #define VFE_0_MODULE_CFG_DEMUX			BIT(2)
+ #define VFE_0_MODULE_CFG_CHROMA_UPSAMPLE	BIT(3)
++#define VFE_0_MODULE_CFG_DEMOSAIC		BIT(4)
++#define VFE_0_MODULE_CFG_WHITE_BALANCE		BIT(11)
++#define VFE_0_MODULE_CFG_COLOR_CORRECT		BIT(13)
++#define VFE_0_MODULE_CFG_RGB_LUT		BIT(14)
++#define VFE_0_MODULE_CFG_CHROMA_ENHANCE		BIT(17)
+ #define VFE_0_MODULE_CFG_SCALE_ENC		BIT(23)
+ #define VFE_0_MODULE_CFG_CROP_ENC		BIT(27)
+ 
+ #define VFE_0_CORE_CFG			0x01c
++#define VFE_0_CORE_CFG_PIXEL_PATTERN_RGRGRG	0x0
++#define VFE_0_CORE_CFG_PIXEL_PATTERN_GRGRGR	0x1
++#define VFE_0_CORE_CFG_PIXEL_PATTERN_BGBGBG	0x2
++#define VFE_0_CORE_CFG_PIXEL_PATTERN_GBGBGB	0x3
+ #define VFE_0_CORE_CFG_PIXEL_PATTERN_YCBYCR	0x4
+ #define VFE_0_CORE_CFG_PIXEL_PATTERN_YCRYCB	0x5
+ #define VFE_0_CORE_CFG_PIXEL_PATTERN_CBYCRY	0x6
+@@ -83,6 +97,9 @@
+ #define VFE_0_BUS_CMD_Mx_RLD_CMD(x)	BIT(x)
+ 
+ #define VFE_0_BUS_CFG			0x050
++#define VFE_0_BUS_IO_FORMAT_CFG		0x054
++#define VFE_0_BUS_IO_FORMAT_CFG_PIX_BPP_SHIFT	12
++#define VFE_0_BUS_IO_FORMAT_CFG_PIX_BPP_MASK	(0x3 << 12)
+ 
+ #define VFE_0_BUS_XBAR_CFG_x(x)		(0x58 + 0x4 * ((x) / 2))
+ #define VFE_0_BUS_XBAR_CFG_x_M_PAIR_STREAM_EN			BIT(1)
+@@ -157,8 +174,12 @@
+ #define VFE_0_REG_UPDATE_line_n(n)		\
+ 			((n) == VFE_LINE_PIX ? 1 : VFE_0_REG_UPDATE_RDIn(n))
+ 
++#define VFE_0_LINEARIZATION_CFG			0x37c
++#define VFE_0_LINEARIZATION_CH_OFF(ch, k)	(0x380 + 0x10 * (ch) + 0x4 * (k))
++
+ #define VFE_0_DEMUX_CFG				0x424
+ #define VFE_0_DEMUX_CFG_PERIOD			0x3
++#define VFE_0_DEMUX_CFG_PERIOD_BAYER		0x1
+ #define VFE_0_DEMUX_GAIN_0			0x428
+ #define VFE_0_DEMUX_GAIN_0_CH0_EVEN		(0x80 << 0)
+ #define VFE_0_DEMUX_GAIN_0_CH0_ODD		(0x80 << 16)
+@@ -170,11 +191,45 @@
+ #define VFE_0_DEMUX_EVEN_CFG_PATTERN_YVYU	0xac9c
+ #define VFE_0_DEMUX_EVEN_CFG_PATTERN_UYVY	0xc9ca
+ #define VFE_0_DEMUX_EVEN_CFG_PATTERN_VYUY	0xcac9
++#define VFE_0_DEMUX_EVEN_CFG_PATTERN_RGRG	0xc9
++#define VFE_0_DEMUX_EVEN_CFG_PATTERN_GRGR	0x9c
++#define VFE_0_DEMUX_EVEN_CFG_PATTERN_BGBG	0xca
++#define VFE_0_DEMUX_EVEN_CFG_PATTERN_GBGB	0xac
+ #define VFE_0_DEMUX_ODD_CFG			0x43c
+ #define VFE_0_DEMUX_ODD_CFG_PATTERN_YUYV	0x9cac
+ #define VFE_0_DEMUX_ODD_CFG_PATTERN_YVYU	0xac9c
+ #define VFE_0_DEMUX_ODD_CFG_PATTERN_UYVY	0xc9ca
+ #define VFE_0_DEMUX_ODD_CFG_PATTERN_VYUY	0xcac9
++#define VFE_0_DEMUX_ODD_CFG_PATTERN_RGRG	0xac
++#define VFE_0_DEMUX_ODD_CFG_PATTERN_GRGR	0xca
++#define VFE_0_DEMUX_ODD_CFG_PATTERN_BGBG	0x9c
++#define VFE_0_DEMUX_ODD_CFG_PATTERN_GBGB	0xc9
++
++#define VFE_0_DEMOSAIC_MIX_CFG			0x440
++#define VFE_0_DEMOSAIC_WB_GAIN_0		0x518
++#define VFE_0_DEMOSAIC_WB_GAIN_1		0x51c
++#define VFE_0_DEMOSAIC_CLASSIFIER(n)		(0x520 + 0x4 * (n))
++#define VFE_0_DEMOSAIC_CLASSIFIER_CNT		18
++#define VFE_0_DEMOSAIC_INTERP_G_0		0x568
++#define VFE_0_DEMOSAIC_INTERP_G_1		0x56c
++
++#define VFE_0_WB_CFG				0x580
++
++#define VFE_0_COLOR_COR_C(n)			(0x5d0 + 0x4 * (n))
++#define VFE_0_COLOR_COR_K(n)			(0x5f4 + 0x4 * (n))
++#define VFE_0_COLOR_COR_COEF_Q			0x600
++
++#define VFE_0_RGB_LUT_BANK_SEL			0x638
++
++#define VFE_0_CHROMA_ENHAN_V0			0x640
++#define VFE_0_CHROMA_ENHAN_V1			0x644
++#define VFE_0_CHROMA_ENHAN_V2			0x648
++#define VFE_0_CHROMA_ENHAN_OFFSET		0x64c
++#define VFE_0_CHROMA_ENHAN_A			0x650
++#define VFE_0_CHROMA_ENHAN_B			0x654
++#define VFE_0_CHROMA_ENHAN_C			0x658
++#define VFE_0_CHROMA_ENHAN_D			0x65c
++#define VFE_0_CHROMA_ENHAN_K			0x660
+ 
+ #define VFE_0_SCALE_ENC_Y_CFG			0x75c
+ #define VFE_0_SCALE_ENC_Y_H_IMAGE_SIZE		0x760
+@@ -201,6 +256,17 @@
+ #define VFE_0_CLAMP_ENC_MIN_CFG_CH1		(0x0 << 8)
+ #define VFE_0_CLAMP_ENC_MIN_CFG_CH2		(0x0 << 16)
+ 
++#define VFE_0_DMI_CFG				0x910
++#define VFE_0_DMI_CFG_AUTO_INC			0x100
++#define VFE_0_DMI_ADDR				0x914
++#define VFE_0_DMI_DATA_HI			0x918
++#define VFE_0_DMI_DATA_LO			0x91c
++#define VFE_0_DMI_NO_MEM_SELECTED		0x0
++#define VFE_0_DMI_BLACK_LUT_RAM_BANK0		0x1
++#define VFE_0_DMI_RGBLUT_RAM_CH0_BANK0		0x9
++#define VFE_0_DMI_RGBLUT_RAM_CH1_BANK0		0xb
++#define VFE_0_DMI_RGBLUT_RAM_CH2_BANK0		0xd
++
+ #define VFE_0_CGC_OVERRIDE_1			0x974
+ #define VFE_0_CGC_OVERRIDE_1_IMAGE_Mx_CGC_OVERRIDE(x)	BIT(x)
+ 
+@@ -592,11 +658,308 @@
+ 	vfe_reg_set(vfe, VFE_0_IRQ_MASK_1, irq_en1);
+ }
+ 
++static bool vfe_is_bayer_fmt(u32 code)
++{
++	switch (code) {
++	case MEDIA_BUS_FMT_SBGGR8_1X8:
++	case MEDIA_BUS_FMT_SGBRG8_1X8:
++	case MEDIA_BUS_FMT_SGRBG8_1X8:
++	case MEDIA_BUS_FMT_SRGGB8_1X8:
++	case MEDIA_BUS_FMT_SBGGR10_1X10:
++	case MEDIA_BUS_FMT_SGBRG10_1X10:
++	case MEDIA_BUS_FMT_SGRBG10_1X10:
++	case MEDIA_BUS_FMT_SRGGB10_1X10:
++	case MEDIA_BUS_FMT_SBGGR12_1X12:
++	case MEDIA_BUS_FMT_SGBRG12_1X12:
++	case MEDIA_BUS_FMT_SGRBG12_1X12:
++	case MEDIA_BUS_FMT_SRGGB12_1X12:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static u32 vfe_bayer_bpp_reg(u32 code)
++{
++	switch (code) {
++	case MEDIA_BUS_FMT_SBGGR10_1X10:
++	case MEDIA_BUS_FMT_SGBRG10_1X10:
++	case MEDIA_BUS_FMT_SGRBG10_1X10:
++	case MEDIA_BUS_FMT_SRGGB10_1X10:
++		return 1;
++	case MEDIA_BUS_FMT_SBGGR12_1X12:
++	case MEDIA_BUS_FMT_SGBRG12_1X12:
++	case MEDIA_BUS_FMT_SGRBG12_1X12:
++	case MEDIA_BUS_FMT_SRGGB12_1X12:
++		return 2;
++	default:
++		return 0;
++	}
++}
++
++static void vfe_write_gamma_dmi_channel(struct vfe_device *vfe, u32 dmi_ch,
++					const u8 *tbl)
++{
++	unsigned int i;
++
++	writel_relaxed(VFE_0_DMI_CFG_AUTO_INC | dmi_ch,
++		       vfe->base + VFE_0_DMI_CFG);
++	writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
++	wmb();
++
++	for (i = 0; i < 64; i++) {
++		u32 cur = tbl[i];
++		u32 nxt = (i < 63) ? tbl[i + 1] : 256;
++		u32 delta = (nxt > cur) ? (nxt - cur) : 0;
++		u32 entry = ((delta & 0xff) << 8) | (cur & 0xff);
++
++		writel_relaxed(entry, vfe->base + VFE_0_DMI_DATA_LO);
++	}
++
++	wmb();
++	writel_relaxed(VFE_0_DMI_CFG_AUTO_INC | VFE_0_DMI_NO_MEM_SELECTED,
++		       vfe->base + VFE_0_DMI_CFG);
++	writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
++}
++
++/*
++ * Runtime-tunable VFE 4.0 Bayer ISP parameters (applied at stream-on):
++ *   bayer_black_level: sensor black pedestal in input-bit units (default 64 for 10-bit)
++ *   bayer_{r,g,b}_gain: white-balance channel gains in Q7 (128 = 1.0x, range 1..511)
++ */
++static unsigned int bayer_black_level = 64;
++module_param(bayer_black_level, uint, 0644);
++MODULE_PARM_DESC(bayer_black_level, "VFE 4.0 Bayer black level pedestal (0=bypass, default 64)");
++
++static unsigned int bayer_r_gain = 186;
++module_param(bayer_r_gain, uint, 0644);
++MODULE_PARM_DESC(bayer_r_gain, "VFE 4.0 Bayer red WB gain in Q7 (128=1.0, default 186)");
++
++static unsigned int bayer_g_gain = 128;
++module_param(bayer_g_gain, uint, 0644);
++MODULE_PARM_DESC(bayer_g_gain, "VFE 4.0 Bayer green WB gain in Q7 (128=1.0, default 128)");
++
++static unsigned int bayer_b_gain = 198;
++module_param(bayer_b_gain, uint, 0644);
++MODULE_PARM_DESC(bayer_b_gain, "VFE 4.0 Bayer blue WB gain in Q7 (128=1.0, default 198)");
++
++static DEFINE_SPINLOCK(bayer_wb_lock);
++static struct vfe_device *active_bayer_vfe;
++
++static void vfe_write_bayer_wb_regs(struct vfe_device *vfe,
++				    u32 rg, u32 gg, u32 bg)
++{
++	u32 rg_ratio = clamp_t(u32, (rg * 128) / gg, 1, 511);
++	u32 bg_ratio = clamp_t(u32, (bg * 128) / gg, 1, 511);
++	u32 gr_ratio = clamp_t(u32, (gg * 128) / rg, 1, 511);
++	u32 gb_ratio = clamp_t(u32, (gg * 128) / bg, 1, 511);
++	u32 val;
++
++	/* Demosaic WB gain ratios in Q7 (bgWbGain at bit 15, rgWbGain at bit 0) */
++	writel_relaxed((bg_ratio << 15) | rg_ratio,
++		       vfe->base + VFE_0_DEMOSAIC_WB_GAIN_0);
++	writel_relaxed((gb_ratio << 15) | gr_ratio,
++		       vfe->base + VFE_0_DEMOSAIC_WB_GAIN_1);
++
++	/* White Balance 4.0 (GBR order, Q7: 128 = 1.0) */
++	val = (gg & 0x1ff) | ((bg & 0x1ff) << 9) | ((rg & 0x1ff) << 18);
++	writel_relaxed(val, vfe->base + VFE_0_WB_CFG);
++}
++
++static void vfe_update_bayer_wb(struct vfe_device *vfe, struct vfe_line *line)
++{
++	unsigned long flags;
++	u32 rg, gg, bg;
++
++	rg = clamp_t(u32, line->wb_r ? line->wb_r : bayer_r_gain, 1, 511);
++	gg = clamp_t(u32, line->wb_g ? line->wb_g : bayer_g_gain, 1, 511);
++	bg = clamp_t(u32, line->wb_b ? line->wb_b : bayer_b_gain, 1, 511);
++
++	spin_lock_irqsave(&bayer_wb_lock, flags);
++	if (active_bayer_vfe == vfe) {
++		vfe_write_bayer_wb_regs(vfe, rg, gg, bg);
++		wmb();
++		writel_relaxed(VFE_0_REG_UPDATE_line_n(VFE_LINE_PIX),
++			       vfe->base + VFE_0_REG_UPDATE);
++		wmb();
++	}
++	spin_unlock_irqrestore(&bayer_wb_lock, flags);
++}
++
++static void vfe_set_linearization_cfg(struct vfe_device *vfe, u32 code)
++{
++	u32 bl12, span, slope_q9;
++	u32 p[8], base[9], slope[9];
++	unsigned int i, ch;
++
++	if (!bayer_black_level)
++		return;
++
++	/* CAMIF scales 8/10/12-bit Bayer into VFE's internal 12-bit (0..4095) range */
++	switch (vfe_bayer_bpp_reg(code)) {
++	case 0:
++		bl12 = bayer_black_level << 4;
++		break;
++	case 1:
++		bl12 = bayer_black_level << 2;
++		break;
++	default:
++		bl12 = bayer_black_level;
++		break;
++	}
++	if (bl12 >= 4095)
++		bl12 = 4094;
++
++	span = 4095 - bl12;
++	slope_q9 = (4095 * 512 + span / 2) / span;
++
++	base[0] = 0;
++	slope[0] = 0;
++	for (i = 0; i < 8; i++) {
++		p[i] = bl12 + (i * span) / 8;
++		base[i + 1] = ((p[i] - bl12) * 4095) / span;
++		slope[i + 1] = slope_q9;
++	}
++
++	/* Write 9 segments x 4 channels (R, Gr, Gb, B) to DMI BLACK_LUT_RAM_BANK0 */
++	writel_relaxed(VFE_0_DMI_CFG_AUTO_INC | VFE_0_DMI_BLACK_LUT_RAM_BANK0,
++		       vfe->base + VFE_0_DMI_CFG);
++	writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
++	wmb();
++
++	for (i = 0; i < 9; i++) {
++		u32 word = (base[i] & 0xfff) | ((slope[i] & 0x3ffff) << 12);
++
++		for (ch = 0; ch < 4; ch++)
++			writel_relaxed(word, vfe->base + VFE_0_DMI_DATA_LO);
++	}
++
++	wmb();
++	writel_relaxed(VFE_0_DMI_CFG_AUTO_INC | VFE_0_DMI_NO_MEM_SELECTED,
++		       vfe->base + VFE_0_DMI_CFG);
++	writel_relaxed(0, vfe->base + VFE_0_DMI_ADDR);
++
++	/* Select bank 0 and program knee points P0..P7 for all 4 Bayer channels */
++	writel_relaxed(0x0, vfe->base + VFE_0_LINEARIZATION_CFG);
++	for (ch = 0; ch < 4; ch++) {
++		for (i = 0; i < 4; i++) {
++			u32 reg = ((p[2 * i] & 0xfff) << 16) |
++				  (p[2 * i + 1] & 0xfff);
++
++			writel_relaxed(reg,
++				       vfe->base + VFE_0_LINEARIZATION_CH_OFF(ch, i));
++		}
++	}
++}
++
++static void vfe_set_bayer_isp_cfg(struct vfe_device *vfe, struct vfe_line *line)
++{
++	/* Standard 64-entry sRGB-like gamma curve (Q0 0..255) */
++	static const u8 gamma_tbl[64] = {
++		  0,   5,  14,  25,  37,  48,  58,  69,
++		 78,  87,  96, 103, 110, 117, 123, 129,
++		134, 139, 144, 148, 153, 156, 160, 164,
++		167, 170, 173, 176, 179, 182, 184, 187,
++		189, 192, 195, 197, 200, 202, 205, 207,
++		209, 212, 214, 216, 219, 221, 223, 225,
++		227, 229, 231, 233, 235, 236, 238, 240,
++		242, 243, 245, 247, 248, 250, 252, 253,
++	};
++	/* VFE 4.0 CCM in GBR order (Q7: 128 = 1.0) for Toshiba 0x0c-563a */
++	static const s16 ccm_gbr[9] = {
++		 189,  -17,  -45,  /* G out =  1.48*G - 0.13*B - 0.35*R */
++		 -96,  239,  -15,  /* B out = -0.75*G + 1.87*B - 0.12*R */
++		 -72,  -46,  246,  /* R out = -0.56*G - 0.36*B + 1.92*R */
++	};
++	u32 code = line->fmt[MSM_VFE_PAD_SINK].code;
++	u32 rg = clamp_t(u32, line->wb_r ? line->wb_r : bayer_r_gain, 1, 511);
++	u32 gg = clamp_t(u32, line->wb_g ? line->wb_g : bayer_g_gain, 1, 511);
++	u32 bg = clamp_t(u32, line->wb_b ? line->wb_b : bayer_b_gain, 1, 511);
++	unsigned int i;
++	u32 val;
++
++	/*
++	 * 0. Linearization / Black Level Subtraction 4.0 (0x37c..0x3bc + DMI)
++	 */
++	vfe_set_linearization_cfg(vfe, code);
++
++	/*
++	 * 1. Demosaic 4.0 (0x440, 0x518..0x56c) & White Balance 4.0 (0x580)
++	 * Canonical VFE 4.0 classifier table: wk=0.10 (102 in Q10), bk=1,
++	 * lk={0..8, 0..8}, Tk={3*9, -2*9}, bL=0.0, aG=0.4.
++	 */
++	writel_relaxed(0x0, vfe->base + VFE_0_DEMOSAIC_MIX_CFG);
++	vfe_write_bayer_wb_regs(vfe, rg, gg, bg);
++
++	for (i = 0; i < VFE_0_DEMOSAIC_CLASSIFIER_CNT; i++) {
++		u32 w_n = 102;
++		u32 l_n = i % 9;
++		s32 t_n = (i < 9) ? 3 : -2;
++		u32 b_n = 1;
++
++		val = (w_n & 0x3ff) |
++		      (((u32)t_n & 0x3ff) << 12) |
++		      ((l_n & 0x1f) << 24) |
++		      (b_n << 31);
++		writel_relaxed(val, vfe->base + VFE_0_DEMOSAIC_CLASSIFIER(i));
++	}
++
++	/* bl = 0, bu = 255 (bL = 0.0) */
++	writel_relaxed((255 << 8) | 0, vfe->base + VFE_0_DEMOSAIC_INTERP_G_0);
++	/* dblu = 32 (1.0 in Q5), a = 26 (0.4 in Q6) */
++	writel_relaxed((26 << 12) | 32, vfe->base + VFE_0_DEMOSAIC_INTERP_G_1);
++
++	/*
++	 * 3. Color Correction Matrix 4.0 (0x5d0..0x600)
++	 */
++	for (i = 0; i < 9; i++)
++		writel_relaxed((u32)ccm_gbr[i] & 0xfff,
++			       vfe->base + VFE_0_COLOR_COR_C(i));
++	for (i = 0; i < 3; i++)
++		writel_relaxed(0, vfe->base + VFE_0_COLOR_COR_K(i));
++	writel_relaxed(0, vfe->base + VFE_0_COLOR_COR_COEF_Q); /* Q7 */
++
++	/*
++	 * 4. RGB Gamma LUT 4.0 via DMI (0x910..0x91c, 0x638)
++	 */
++	vfe_write_gamma_dmi_channel(vfe, VFE_0_DMI_RGBLUT_RAM_CH0_BANK0, gamma_tbl);
++	vfe_write_gamma_dmi_channel(vfe, VFE_0_DMI_RGBLUT_RAM_CH1_BANK0, gamma_tbl);
++	vfe_write_gamma_dmi_channel(vfe, VFE_0_DMI_RGBLUT_RAM_CH2_BANK0, gamma_tbl);
++	writel_relaxed(0x0, vfe->base + VFE_0_RGB_LUT_BANK_SEL);
++
++	/*
++	 * 5. Chroma Enhance / RGB-to-YCbCr 4.0 (0x640..0x660)
++	 * ITU-R BT.601 full-range (Q8):
++	 *   Y  = 0.299*R + 0.587*G + 0.114*B + 0
++	 *   Cb = 0.500*((B - G) - 0.3375*(R - G)) + 128
++	 *   Cr = 0.500*((R - G) - 0.1626*(B - G)) + 128
++	 */
++	writel_relaxed(77 & 0xfff, vfe->base + VFE_0_CHROMA_ENHAN_V0);
++	writel_relaxed(150 & 0xfff, vfe->base + VFE_0_CHROMA_ENHAN_V1);
++	writel_relaxed(29 & 0xfff, vfe->base + VFE_0_CHROMA_ENHAN_V2);
++	writel_relaxed(0, vfe->base + VFE_0_CHROMA_ENHAN_OFFSET);
++	writel_relaxed(((128 & 0xfff) << 16) | (128 & 0xfff),
++		       vfe->base + VFE_0_CHROMA_ENHAN_A);
++	writel_relaxed((((u32)(-86) & 0xfff) << 16) | ((u32)(-86) & 0xfff),
++		       vfe->base + VFE_0_CHROMA_ENHAN_B);
++	writel_relaxed(((128 & 0xfff) << 16) | (128 & 0xfff),
++		       vfe->base + VFE_0_CHROMA_ENHAN_C);
++	writel_relaxed((((u32)(-42) & 0xfff) << 16) | ((u32)(-42) & 0xfff),
++		       vfe->base + VFE_0_CHROMA_ENHAN_D);
++	writel_relaxed((128 << 16) | 128, vfe->base + VFE_0_CHROMA_ENHAN_K);
++}
++
+ static void vfe_set_demux_cfg(struct vfe_device *vfe, struct vfe_line *line)
+ {
++	u32 code = line->fmt[MSM_VFE_PAD_SINK].code;
+ 	u32 val, even_cfg, odd_cfg;
+ 
+-	writel_relaxed(VFE_0_DEMUX_CFG_PERIOD, vfe->base + VFE_0_DEMUX_CFG);
++	if (vfe_is_bayer_fmt(code))
++		writel_relaxed(VFE_0_DEMUX_CFG_PERIOD_BAYER,
++			       vfe->base + VFE_0_DEMUX_CFG);
++	else
++		writel_relaxed(VFE_0_DEMUX_CFG_PERIOD,
++			       vfe->base + VFE_0_DEMUX_CFG);
+ 
+ 	val = VFE_0_DEMUX_GAIN_0_CH0_EVEN | VFE_0_DEMUX_GAIN_0_CH0_ODD;
+ 	writel_relaxed(val, vfe->base + VFE_0_DEMUX_GAIN_0);
+@@ -604,7 +967,31 @@
+ 	val = VFE_0_DEMUX_GAIN_1_CH1 | VFE_0_DEMUX_GAIN_1_CH2;
+ 	writel_relaxed(val, vfe->base + VFE_0_DEMUX_GAIN_1);
+ 
+-	switch (line->fmt[MSM_VFE_PAD_SINK].code) {
++	switch (code) {
++	case MEDIA_BUS_FMT_SRGGB8_1X8:
++	case MEDIA_BUS_FMT_SRGGB10_1X10:
++	case MEDIA_BUS_FMT_SRGGB12_1X12:
++		even_cfg = VFE_0_DEMUX_EVEN_CFG_PATTERN_RGRG;
++		odd_cfg = VFE_0_DEMUX_ODD_CFG_PATTERN_RGRG;
++		break;
++	case MEDIA_BUS_FMT_SGRBG8_1X8:
++	case MEDIA_BUS_FMT_SGRBG10_1X10:
++	case MEDIA_BUS_FMT_SGRBG12_1X12:
++		even_cfg = VFE_0_DEMUX_EVEN_CFG_PATTERN_GRGR;
++		odd_cfg = VFE_0_DEMUX_ODD_CFG_PATTERN_GRGR;
++		break;
++	case MEDIA_BUS_FMT_SBGGR8_1X8:
++	case MEDIA_BUS_FMT_SBGGR10_1X10:
++	case MEDIA_BUS_FMT_SBGGR12_1X12:
++		even_cfg = VFE_0_DEMUX_EVEN_CFG_PATTERN_BGBG;
++		odd_cfg = VFE_0_DEMUX_ODD_CFG_PATTERN_BGBG;
++		break;
++	case MEDIA_BUS_FMT_SGBRG8_1X8:
++	case MEDIA_BUS_FMT_SGBRG10_1X10:
++	case MEDIA_BUS_FMT_SGBRG12_1X12:
++		even_cfg = VFE_0_DEMUX_EVEN_CFG_PATTERN_GBGB;
++		odd_cfg = VFE_0_DEMUX_ODD_CFG_PATTERN_GBGB;
++		break;
+ 	case MEDIA_BUS_FMT_YUYV8_1X16:
+ 		even_cfg = VFE_0_DEMUX_EVEN_CFG_PATTERN_YUYV;
+ 		odd_cfg = VFE_0_DEMUX_ODD_CFG_PATTERN_YUYV;
+@@ -626,6 +1013,9 @@
+ 
+ 	writel_relaxed(even_cfg, vfe->base + VFE_0_DEMUX_EVEN_CFG);
+ 	writel_relaxed(odd_cfg, vfe->base + VFE_0_DEMUX_ODD_CFG);
++
++	if (vfe_is_bayer_fmt(code))
++		vfe_set_bayer_isp_cfg(vfe, line);
+ }
+ 
+ static void vfe_set_scale_cfg(struct vfe_device *vfe, struct vfe_line *line)
+@@ -763,9 +1153,32 @@
+ 
+ static void vfe_set_camif_cfg(struct vfe_device *vfe, struct vfe_line *line)
+ {
++	u32 code = line->fmt[MSM_VFE_PAD_SINK].code;
++	bool is_bayer = vfe_is_bayer_fmt(code);
++	u32 pixels_per_line;
+ 	u32 val;
+ 
+-	switch (line->fmt[MSM_VFE_PAD_SINK].code) {
++	switch (code) {
++	case MEDIA_BUS_FMT_SRGGB8_1X8:
++	case MEDIA_BUS_FMT_SRGGB10_1X10:
++	case MEDIA_BUS_FMT_SRGGB12_1X12:
++		val = VFE_0_CORE_CFG_PIXEL_PATTERN_RGRGRG;
++		break;
++	case MEDIA_BUS_FMT_SGRBG8_1X8:
++	case MEDIA_BUS_FMT_SGRBG10_1X10:
++	case MEDIA_BUS_FMT_SGRBG12_1X12:
++		val = VFE_0_CORE_CFG_PIXEL_PATTERN_GRGRGR;
++		break;
++	case MEDIA_BUS_FMT_SBGGR8_1X8:
++	case MEDIA_BUS_FMT_SBGGR10_1X10:
++	case MEDIA_BUS_FMT_SBGGR12_1X12:
++		val = VFE_0_CORE_CFG_PIXEL_PATTERN_BGBGBG;
++		break;
++	case MEDIA_BUS_FMT_SGBRG8_1X8:
++	case MEDIA_BUS_FMT_SGBRG10_1X10:
++	case MEDIA_BUS_FMT_SGBRG12_1X12:
++		val = VFE_0_CORE_CFG_PIXEL_PATTERN_GBGBGB;
++		break;
+ 	case MEDIA_BUS_FMT_YUYV8_1X16:
+ 		val = VFE_0_CORE_CFG_PIXEL_PATTERN_YCBYCR;
+ 		break;
+@@ -783,11 +1196,22 @@
+ 
+ 	writel_relaxed(val, vfe->base + VFE_0_CORE_CFG);
+ 
+-	val = line->fmt[MSM_VFE_PAD_SINK].width * 2;
++	/* Configure pixel interface input bit-depth (8/10/12-bit) */
++	val = readl_relaxed(vfe->base + VFE_0_BUS_IO_FORMAT_CFG);
++	val &= ~VFE_0_BUS_IO_FORMAT_CFG_PIX_BPP_MASK;
++	if (is_bayer)
++		val |= vfe_bayer_bpp_reg(code) << VFE_0_BUS_IO_FORMAT_CFG_PIX_BPP_SHIFT;
++	writel_relaxed(val, vfe->base + VFE_0_BUS_IO_FORMAT_CFG);
++
++	pixels_per_line = is_bayer ?
++		line->fmt[MSM_VFE_PAD_SINK].width :
++		line->fmt[MSM_VFE_PAD_SINK].width * 2;
++
++	val = pixels_per_line;
+ 	val |= line->fmt[MSM_VFE_PAD_SINK].height << 16;
+ 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_FRAME_CFG);
+ 
+-	val = line->fmt[MSM_VFE_PAD_SINK].width * 2 - 1;
++	val = pixels_per_line - 1;
+ 	writel_relaxed(val, vfe->base + VFE_0_CAMIF_WINDOW_WIDTH_CFG);
+ 
+ 	val = line->fmt[MSM_VFE_PAD_SINK].height - 1;
+@@ -824,15 +1248,48 @@
+ 
+ static void vfe_set_module_cfg(struct vfe_device *vfe, u8 enable)
+ {
+-	u32 val = VFE_0_MODULE_CFG_DEMUX |
+-		  VFE_0_MODULE_CFG_CHROMA_UPSAMPLE |
+-		  VFE_0_MODULE_CFG_SCALE_ENC |
+-		  VFE_0_MODULE_CFG_CROP_ENC;
++	u32 code = vfe->line[VFE_LINE_PIX].fmt[MSM_VFE_PAD_SINK].code;
++	u32 val;
+ 
+-	if (enable)
++	if (vfe_is_bayer_fmt(code)) {
++		val = VFE_0_MODULE_CFG_DEMUX |
++		      VFE_0_MODULE_CFG_DEMOSAIC |
++		      VFE_0_MODULE_CFG_WHITE_BALANCE |
++		      VFE_0_MODULE_CFG_COLOR_CORRECT |
++		      VFE_0_MODULE_CFG_RGB_LUT |
++		      VFE_0_MODULE_CFG_CHROMA_ENHANCE |
++		      VFE_0_MODULE_CFG_SCALE_ENC |
++		      VFE_0_MODULE_CFG_CROP_ENC;
++		if (bayer_black_level)
++			val |= VFE_0_MODULE_CFG_BLACK_LEVEL;
++	} else {
++		val = VFE_0_MODULE_CFG_DEMUX |
++		      VFE_0_MODULE_CFG_CHROMA_UPSAMPLE |
++		      VFE_0_MODULE_CFG_SCALE_ENC |
++		      VFE_0_MODULE_CFG_CROP_ENC;
++	}
++
++	if (enable) {
++		if (vfe_is_bayer_fmt(code)) {
++			unsigned long flags;
++
++			writel_relaxed(VFE_0_CGC_OVERRIDE_0_ALL,
++				       vfe->base + VFE_0_CGC_OVERRIDE_0);
++			wmb();
++			spin_lock_irqsave(&bayer_wb_lock, flags);
++			active_bayer_vfe = vfe;
++			spin_unlock_irqrestore(&bayer_wb_lock, flags);
++		}
+ 		writel_relaxed(val, vfe->base + VFE_0_MODULE_CFG);
+-	else
++	} else {
++		unsigned long flags;
++
++		spin_lock_irqsave(&bayer_wb_lock, flags);
++		if (active_bayer_vfe == vfe)
++			active_bayer_vfe = NULL;
++		spin_unlock_irqrestore(&bayer_wb_lock, flags);
+ 		writel_relaxed(0x0, vfe->base + VFE_0_MODULE_CFG);
++	}
+ }
+ 
+ static int vfe_camif_wait_for_stop(struct vfe_device *vfe, struct device *dev)
+@@ -894,6 +1351,13 @@
+ 	if (value1 & VFE_0_IRQ_STATUS_1_VIOLATION)
+ 		vfe->res->hw_ops->violation_read(vfe);
+ 
++	if (value1 & VFE_0_IRQ_MASK_1_CAMIF_ERROR)
++		pr_err_ratelimited("VFE: camif error, status=0x%08x\n",
++				   readl_relaxed(vfe->base + VFE_0_CAMIF_STATUS));
++
++	if (value1 & (0x7f << 9))
++		pr_err_ratelimited("VFE: bus overflow, status1=0x%08x\n", value1);
++
+ 	if (value1 & VFE_0_IRQ_STATUS_1_BUS_BDG_HALT_ACK)
+ 		vfe->isr_ops.halt_ack(vfe);
+ 
+@@ -972,6 +1436,7 @@
+ 	.set_realign_cfg = vfe_set_realign_cfg,
+ 	.set_scale_cfg = vfe_set_scale_cfg,
+ 	.set_xbar_cfg = vfe_set_xbar_cfg,
++	.update_bayer_wb = vfe_update_bayer_wb,
+ 	.wm_enable = vfe_wm_enable,
+ 	.wm_frame_based = vfe_wm_frame_based,
+ 	.wm_get_ping_pong_status = vfe_wm_get_ping_pong_status,
+diff -ruN /tmp/camss_orig/drivers/media/platform/qcom/camss/camss-vfe-gen1.h /tmp/camss_new/drivers/media/platform/qcom/camss/camss-vfe-gen1.h
+--- a/drivers/media/platform/qcom/camss/camss-vfe-gen1.h	2026-12-15 22:02:55.929539150 +0900
++++ b/drivers/media/platform/qcom/camss/camss-vfe-gen1.h	2026-12-15 22:02:55.932231024 +0900
+@@ -44,6 +44,7 @@
+ 	void (*set_realign_cfg)(struct vfe_device *vfe, struct vfe_line *line, u8 enable);
+ 	void (*set_qos)(struct vfe_device *vfe);
+ 	void (*set_xbar_cfg)(struct vfe_device *vfe, struct vfe_output *output, u8 enable);
++	void (*update_bayer_wb)(struct vfe_device *vfe, struct vfe_line *line);
+ 	void (*wm_frame_based)(struct vfe_device *vfe, u8 wm, u8 enable);
+ 	void (*wm_line_based)(struct vfe_device *vfe, u32 wm, struct v4l2_pix_format_mplane *pix,
+ 			      u8 plane, u32 enable);
+diff -ruN /tmp/camss_orig/drivers/media/platform/qcom/camss/camss-vfe.c /tmp/camss_new/drivers/media/platform/qcom/camss/camss-vfe.c
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c	2026-12-15 22:02:49.419184697 +0900
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c	2026-12-15 22:02:49.422184719 +0900
+@@ -207,6 +207,31 @@
+ 	  PER_PLANE_DATA(0, 1, 1, 1, 2, 8) },
+ 	{ MEDIA_BUS_FMT_VYUY8_1X16, 8, V4L2_PIX_FMT_NV61, 1,
+ 	  PER_PLANE_DATA(0, 1, 1, 1, 2, 8) },
++	/* Bayer RAW inputs converted to NV12/NV21/NV16/NV61 by VFE 4.0 PIX ISP */
++	{ MEDIA_BUS_FMT_SBGGR8_1X8, 8, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SGBRG8_1X8, 8, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SGRBG8_1X8, 8, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SRGGB8_1X8, 8, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SBGGR10_1X10, 10, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SGBRG10_1X10, 10, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SGRBG10_1X10, 10, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SRGGB10_1X10, 10, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SBGGR12_1X12, 12, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SGBRG12_1X12, 12, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SGRBG12_1X12, 12, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
++	{ MEDIA_BUS_FMT_SRGGB12_1X12, 12, V4L2_PIX_FMT_NV12, 1,
++	  PER_PLANE_DATA(0, 1, 1, 2, 3, 8) },
+ };
+ 
+ static const struct camss_format_info formats_pix_8x96[] = {
+@@ -332,6 +357,32 @@
+ 			return camss_format_find_code(src_code, ARRAY_SIZE(src_code),
+ 						      index, src_req_code);
+ 		}
++		case MEDIA_BUS_FMT_SBGGR8_1X8:
++		case MEDIA_BUS_FMT_SGBRG8_1X8:
++		case MEDIA_BUS_FMT_SGRBG8_1X8:
++		case MEDIA_BUS_FMT_SRGGB8_1X8:
++		case MEDIA_BUS_FMT_SBGGR10_1X10:
++		case MEDIA_BUS_FMT_SGBRG10_1X10:
++		case MEDIA_BUS_FMT_SGRBG10_1X10:
++		case MEDIA_BUS_FMT_SRGGB10_1X10:
++		case MEDIA_BUS_FMT_SBGGR12_1X12:
++		case MEDIA_BUS_FMT_SGBRG12_1X12:
++		case MEDIA_BUS_FMT_SGRBG12_1X12:
++		case MEDIA_BUS_FMT_SRGGB12_1X12:
++			if (line->id == VFE_LINE_PIX) {
++				u32 src_code[] = {
++					MEDIA_BUS_FMT_YUYV8_1_5X8,
++					MEDIA_BUS_FMT_YUYV8_1X16,
++				};
++
++				return camss_format_find_code(src_code,
++							      ARRAY_SIZE(src_code),
++							      index, src_req_code);
++			}
++			if (index > 0)
++				return 0;
++
++			return sink_code;
+ 		default:
+ 			if (index > 0)
+ 				return 0;
+@@ -429,8 +480,8 @@
+ 	u32 rev = (hw_version >> HW_VERSION_REVISION) & 0xFFF;
+ 	u32 step = (hw_version >> HW_VERSION_STEPPING) & 0xFFFF;
+ 
+-	dev_dbg(vfe->camss->dev, "VFE:%d HW Version = %u.%u.%u\n",
+-		vfe->id, gen, rev, step);
++	dev_info(vfe->camss->dev, "VFE:%d HW Version = %u.%u.%u (0x%08x)\n",
++		 vfe->id, gen, rev, step, hw_version);
+ 
+ 	return hw_version;
+ }
+@@ -1949,6 +2000,35 @@
+ 	.set_selection = vfe_set_selection,
+ };
+ 
++static int vfe_s_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct vfe_line *line = container_of(ctrl->handler, struct vfe_line, ctrls);
++	struct vfe_device *vfe = to_vfe(line);
++
++	switch (ctrl->id) {
++	case V4L2_CID_RED_BALANCE:
++		line->wb_r = ctrl->val;
++		break;
++	case V4L2_CID_BLUE_BALANCE:
++		line->wb_b = ctrl->val;
++		break;
++	case V4L2_CID_GAIN:
++		line->wb_g = ctrl->val;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	if (vfe->ops_gen1 && vfe->ops_gen1->update_bayer_wb)
++		vfe->ops_gen1->update_bayer_wb(vfe, line);
++
++	return 0;
++}
++
++static const struct v4l2_ctrl_ops vfe_ctrl_ops = {
++	.s_ctrl = vfe_s_ctrl,
++};
++
+ static const struct v4l2_subdev_ops vfe_v4l2_ops = {
+ 	.core = &vfe_core_ops,
+ 	.video = &vfe_video_ops,
+@@ -2025,6 +2105,32 @@
+ 
+ 		v4l2_set_subdevdata(sd, &vfe->line[i]);
+ 
++		if (i == VFE_LINE_PIX && vfe->ops_gen1 && vfe->ops_gen1->update_bayer_wb) {
++			struct vfe_line *line = &vfe->line[i];
++
++			line->wb_r = 186;
++			line->wb_g = 128;
++			line->wb_b = 198;
++			ret = v4l2_ctrl_handler_init(&line->ctrls, 3);
++			if (ret < 0) {
++				dev_err(dev, "Failed to init vfe ctrl handler: %d\n", ret);
++				goto error_init;
++			}
++			v4l2_ctrl_new_std(&line->ctrls, &vfe_ctrl_ops,
++					  V4L2_CID_RED_BALANCE, 1, 511, 1, line->wb_r);
++			v4l2_ctrl_new_std(&line->ctrls, &vfe_ctrl_ops,
++					  V4L2_CID_BLUE_BALANCE, 1, 511, 1, line->wb_b);
++			v4l2_ctrl_new_std(&line->ctrls, &vfe_ctrl_ops,
++					  V4L2_CID_GAIN, 1, 511, 1, line->wb_g);
++			if (line->ctrls.error) {
++				ret = line->ctrls.error;
++				v4l2_ctrl_handler_free(&line->ctrls);
++				goto error_init;
++			}
++			sd->ctrl_handler = &line->ctrls;
++			line->has_ctrls = true;
++		}
++
+ 		ret = vfe_init_formats(sd, NULL);
+ 		if (ret < 0) {
+ 			dev_err(dev, "Failed to init format: %d\n", ret);
+@@ -2122,6 +2228,10 @@
+ 
+ 		msm_video_unregister(video_out);
+ 		v4l2_device_unregister_subdev(sd);
++		if (vfe->line[i].has_ctrls) {
++			v4l2_ctrl_handler_free(&vfe->line[i].ctrls);
++			vfe->line[i].has_ctrls = false;
++		}
+ 		media_entity_cleanup(&sd->entity);
+ 	}
+ }
+diff -ruN /tmp/camss_orig/drivers/media/platform/qcom/camss/camss-vfe.h /tmp/camss_new/drivers/media/platform/qcom/camss/camss-vfe.h
+--- a/drivers/media/platform/qcom/camss/camss-vfe.h	2026-12-15 22:02:52.675291041 +0900
++++ b/drivers/media/platform/qcom/camss/camss-vfe.h	2026-12-15 22:02:52.678207878 +0900
+@@ -13,6 +13,7 @@
+ #include <linux/clk.h>
+ #include <linux/spinlock_types.h>
+ #include <media/media-entity.h>
++#include <media/v4l2-ctrls.h>
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-subdev.h>
+ 
+@@ -86,6 +87,11 @@
+ struct vfe_line {
+ 	enum vfe_line_id id;
+ 	struct v4l2_subdev subdev;
++	struct v4l2_ctrl_handler ctrls;
++	bool has_ctrls;
++	u32 wb_r;
++	u32 wb_g;
++	u32 wb_b;
+ 	struct media_pad pads[MSM_VFE_PADS_NUM];
+ 	struct v4l2_mbus_framefmt fmt[MSM_VFE_PADS_NUM];
+ 	struct v4l2_rect compose;
+diff -ruN /tmp/camss_orig/drivers/media/platform/qcom/camss/camss.c /tmp/camss_new/drivers/media/platform/qcom/camss/camss.c
+--- a/drivers/media/platform/qcom/camss/camss.c	2026-12-15 22:02:59.193910535 +0900
++++ b/drivers/media/platform/qcom/camss/camss.c	2026-12-15 22:02:46.198161787 +0900
+@@ -146,7 +146,7 @@
+ 		.reg = { "vfe0" },
+ 		.interrupt = { "vfe0" },
+ 		.vfe = {
+-			.line_num = 3,
++			.line_num = 4,
+ 			.hw_ops = &vfe_ops_4_1,
+ 			.formats_rdi = &vfe_formats_rdi_8x16,
+ 			.formats_pix = &vfe_formats_pix_8x16
