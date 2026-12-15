@@ -601,9 +601,9 @@ enum AfPhase {
     Locked,
 }
 
-// Wait 3 frames after moving the VCM so queued V4L2 DMA buffers exposed at the
-// previous focus position drain completely before measuring the new position.
-const AF_SETTLE: u8 = 3;
+// Wait 2 frames after moving the VCM so the exposure in progress at the old
+// focus position drains before measuring the new position.
+const AF_SETTLE: u8 = 2;
 
 impl Af {
     pub fn new(initial_pos: Option<i32>, max_pos: i32) -> Self {
@@ -700,7 +700,7 @@ impl Af {
                     self.wait = AF_SETTLE;
                     Some(first)
                 } else {
-                    self.phase = AfPhase::Settling(3);
+                    self.phase = AfPhase::Settling(2);
                     self.hold = 0;
                     self.pos = self.best_pos;
                     Some(self.best_pos)
@@ -721,7 +721,7 @@ impl Af {
                     Some(next)
                 } else {
                     let peak = self.parabolic_best();
-                    self.phase = AfPhase::Settling(3);
+                    self.phase = AfPhase::Settling(2);
                     self.hold = 0;
                     self.best_pos = peak;
                     self.pos = peak;
@@ -785,6 +785,15 @@ impl Af {
 
     pub fn is_locked(&self) -> bool {
         self.phase == AfPhase::Locked
+    }
+
+    /// Best focus position observed so far (even if a sweep was interrupted by shutter)
+    pub fn best_hint(&self) -> Option<i32> {
+        if self.best_score > 0.0 {
+            Some(self.best_pos)
+        } else {
+            None
+        }
     }
 }
 
@@ -928,6 +937,44 @@ fn unpack_raw10(raw: &[u8], w: usize, h: usize, bpl: usize) -> Vec<u16> {
     out
 }
 
+/// Convert a single packed RAW10 frame directly into black-subtracted linear `f32`
+/// Bayer data (4-way parallel, skips BurstAcc's 40 MB allocation in bright light).
+#[cfg(feature = "native")]
+fn raw10_to_bayer_f32(raw: &[u8], w: usize, h: usize, bpl: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    let n_threads = if h >= 64 { 4 } else { 1 };
+    let rows_per = (h + n_threads - 1) / n_threads;
+    std::thread::scope(|sc| {
+        for (t, chunk) in out.chunks_mut(rows_per * w).enumerate() {
+            let y0 = t * rows_per;
+            let n_rows = chunk.len() / w;
+            sc.spawn(move || {
+                for dy in 0..n_rows {
+                    let row = &raw[(y0 + dy) * bpl..];
+                    let dst = &mut chunk[dy * w..(dy + 1) * w];
+                    for bx in 0..w / 4 {
+                        let p = bx * 5;
+                        let lo = row[p + 4] as u16;
+                        let x = bx * 4;
+                        let v0 = (((row[p] as u16) << 2) | (lo & 3)) as f32 - BLACK;
+                        let v1 = (((row[p + 1] as u16) << 2) | ((lo >> 2) & 3)) as f32 - BLACK;
+                        let v2 = (((row[p + 2] as u16) << 2) | ((lo >> 4) & 3)) as f32 - BLACK;
+                        let v3 = (((row[p + 3] as u16) << 2) | ((lo >> 6) & 3)) as f32 - BLACK;
+                        dst[x] = v0.max(0.0);
+                        dst[x + 1] = v1.max(0.0);
+                        dst[x + 2] = v2.max(0.0);
+                        dst[x + 3] = v3.max(0.0);
+                    }
+                    for x in (w / 4 * 4)..w {
+                        dst[x] = (raw10(row, x) as f32 - BLACK).max(0.0);
+                    }
+                }
+            });
+        }
+    });
+    out
+}
+
 /// Online burst accumulator: holds frame 0 as reference (`u16`) and merges
 /// subsequent frames with per-pixel soft motion rejection so steady areas gain
 /// full multi-frame photon SNR (+6 dB for 4 frames) without ghosting on motion.
@@ -942,16 +989,66 @@ pub struct BurstAcc {
 
 impl BurstAcc {
     pub fn new(raw0: &[u8], w: usize, h: usize, bpl: usize) -> Self {
-        let ref_px = unpack_raw10(raw0, w, h, bpl);
-        let acc: Vec<u32> = ref_px.iter().map(|&v| (v as u32) << 8).collect();
-        let wsum = vec![256u16; w * h];
+        let total = w * h;
+        let mut ref_px = vec![0u16; total];
+        let mut acc = vec![0u32; total];
+        let mut wsum = vec![0u16; total];
+        let n_threads = if h >= 64 { 4 } else { 1 };
+        let rows_per = (h + n_threads - 1) / n_threads;
+        std::thread::scope(|sc| {
+            let mut r_rem = &mut ref_px[..];
+            let mut a_rem = &mut acc[..];
+            let mut w_rem = &mut wsum[..];
+            for t in 0..n_threads {
+                let y0 = t * rows_per;
+                if y0 >= h {
+                    break;
+                }
+                let y1 = (y0 + rows_per).min(h);
+                let len = (y1 - y0) * w;
+                let (r_ch, r_next) = r_rem.split_at_mut(len);
+                r_rem = r_next;
+                let (a_ch, a_next) = a_rem.split_at_mut(len);
+                a_rem = a_next;
+                let (w_ch, w_next) = w_rem.split_at_mut(len);
+                w_rem = w_next;
+                sc.spawn(move || {
+                    w_ch.fill(256u16);
+                    for dy in 0..(y1 - y0) {
+                        let row = &raw0[(y0 + dy) * bpl..];
+                        let ro = dy * w;
+                        for bx in 0..w / 4 {
+                            let p = bx * 5;
+                            let lo = row[p + 4] as u16;
+                            let x = bx * 4;
+                            let v0 = ((row[p] as u16) << 2) | (lo & 3);
+                            let v1 = ((row[p + 1] as u16) << 2) | ((lo >> 2) & 3);
+                            let v2 = ((row[p + 2] as u16) << 2) | ((lo >> 4) & 3);
+                            let v3 = ((row[p + 3] as u16) << 2) | ((lo >> 6) & 3);
+                            r_ch[ro + x] = v0;
+                            r_ch[ro + x + 1] = v1;
+                            r_ch[ro + x + 2] = v2;
+                            r_ch[ro + x + 3] = v3;
+                            a_ch[ro + x] = (v0 as u32) << 8;
+                            a_ch[ro + x + 1] = (v1 as u32) << 8;
+                            a_ch[ro + x + 2] = (v2 as u32) << 8;
+                            a_ch[ro + x + 3] = (v3 as u32) << 8;
+                        }
+                        for x in (w / 4 * 4)..w {
+                            let v = raw10(row, x);
+                            r_ch[ro + x] = v;
+                            a_ch[ro + x] = (v as u32) << 8;
+                        }
+                    }
+                });
+            }
+        });
         BurstAcc { w, h, ref_px, acc, wsum, count: 1 }
     }
 
     /// Merge another packed RAW10 frame into the accumulator with pure-integer
-    /// noise-adaptive motion rejection (Q8 weights `0..256`, zero float/sqrt in loop).
+    /// noise-adaptive motion rejection (Q8 weights `0..256`, 4-way parallel).
     pub fn add_frame(&mut self, raw: &[u8], bpl: usize) {
-        // Precompute integer motion thresholds per 10-bit reference DN (0..1023)
         static THRESH: OnceLock<[(i32, i32, i32); 1024]> = OnceLock::new();
         let lut = THRESH.get_or_init(|| {
             let mut a = [(0i32, 0i32, 0i32); 1024];
@@ -961,7 +1058,6 @@ impl BurstAcc {
                 let lo = (th * 0.5).round() as i32;
                 let hi = (th * 1.5).round() as i32;
                 let span = (hi - lo).max(1);
-                // inv_q16 = (256 << 8) / span
                 let inv_q16 = (65536 + span / 2) / span;
                 *slot = (lo, hi, inv_q16);
             }
@@ -969,63 +1065,113 @@ impl BurstAcc {
         });
         let w = self.w;
         let h = self.h;
-        for y in 0..h {
-            let row = &raw[y * bpl..];
-            let ro = y * w;
-            for bx in 0..w / 4 {
-                let p = bx * 5;
-                let lo_b = row[p + 4] as u16;
-                let samples = [
-                    ((row[p] as u16) << 2) | (lo_b & 3),
-                    ((row[p + 1] as u16) << 2) | ((lo_b >> 2) & 3),
-                    ((row[p + 2] as u16) << 2) | ((lo_b >> 4) & 3),
-                    ((row[p + 3] as u16) << 2) | ((lo_b >> 6) & 3),
-                ];
-                let x = bx * 4;
-                for i in 0..4 {
-                    let idx = ro + x + i;
-                    let r = self.ref_px[idx] as usize;
-                    let v = samples[i] as i32;
-                    let diff = (v - r as i32).abs();
-                    let (t_lo, t_hi, inv_q16) = lut[r & 1023];
-                    let wi = if diff <= t_lo {
-                        256u32
-                    } else if diff >= t_hi {
-                        0u32
-                    } else {
-                        ((t_hi - diff) * inv_q16 >> 8).clamp(0, 256) as u32
-                    };
-                    self.acc[idx] += (v as u32) * wi;
-                    self.wsum[idx] += wi as u16;
+        let n_threads = if h >= 64 { 4 } else { 1 };
+        let rows_per = (h + n_threads - 1) / n_threads;
+        let ref_px = &self.ref_px[..];
+        std::thread::scope(|sc| {
+            let mut a_rem = &mut self.acc[..];
+            let mut w_rem = &mut self.wsum[..];
+            for t in 0..n_threads {
+                let y0 = t * rows_per;
+                if y0 >= h {
+                    break;
                 }
+                let y1 = (y0 + rows_per).min(h);
+                let len = (y1 - y0) * w;
+                let r_ch = &ref_px[y0 * w..y1 * w];
+                let (a_ch, a_next) = a_rem.split_at_mut(len);
+                a_rem = a_next;
+                let (w_ch, w_next) = w_rem.split_at_mut(len);
+                w_rem = w_next;
+                sc.spawn(move || {
+                    for dy in 0..(y1 - y0) {
+                        let row = &raw[(y0 + dy) * bpl..];
+                        let ro = dy * w;
+                        for bx in 0..w / 4 {
+                            let p = bx * 5;
+                            let lo_b = row[p + 4] as u16;
+                            let samples = [
+                                ((row[p] as u16) << 2) | (lo_b & 3),
+                                ((row[p + 1] as u16) << 2) | ((lo_b >> 2) & 3),
+                                ((row[p + 2] as u16) << 2) | ((lo_b >> 4) & 3),
+                                ((row[p + 3] as u16) << 2) | ((lo_b >> 6) & 3),
+                            ];
+                            let x = bx * 4;
+                            for i in 0..4 {
+                                let idx = ro + x + i;
+                                let r = r_ch[idx] as usize;
+                                let v = samples[i] as i32;
+                                let diff = (v - r as i32).abs();
+                                let (t_lo, t_hi, inv_q16) = lut[r & 1023];
+                                let wi = if diff <= t_lo {
+                                    256u32
+                                } else if diff >= t_hi {
+                                    0u32
+                                } else {
+                                    ((t_hi - diff) * inv_q16 >> 8).clamp(0, 256) as u32
+                                };
+                                a_ch[idx] += (v as u32) * wi;
+                                w_ch[idx] += wi as u16;
+                            }
+                        }
+                        for x in (w / 4 * 4)..w {
+                            let idx = ro + x;
+                            let r = r_ch[idx] as usize;
+                            let v = raw10(row, x) as i32;
+                            let diff = (v - r as i32).abs();
+                            let (t_lo, t_hi, inv_q16) = lut[r & 1023];
+                            let wi = if diff <= t_lo {
+                                256u32
+                            } else if diff >= t_hi {
+                                0u32
+                            } else {
+                                ((t_hi - diff) * inv_q16 >> 8).clamp(0, 256) as u32
+                            };
+                            a_ch[idx] += (v as u32) * wi;
+                            w_ch[idx] += wi as u16;
+                        }
+                    }
+                });
             }
-            for x in (w / 4 * 4)..w {
-                let idx = ro + x;
-                let r = self.ref_px[idx] as usize;
-                let v = raw10(row, x) as i32;
-                let diff = (v - r as i32).abs();
-                let (t_lo, t_hi, inv_q16) = lut[r & 1023];
-                let wi = if diff <= t_lo {
-                    256u32
-                } else if diff >= t_hi {
-                    0u32
-                } else {
-                    ((t_hi - diff) * inv_q16 >> 8).clamp(0, 256) as u32
-                };
-                self.acc[idx] += (v as u32) * wi;
-                self.wsum[idx] += wi as u16;
-            }
-        }
+        });
         self.count += 1;
     }
 
-    /// Finalize into a black-subtracted linear `f32` Bayer buffer
+    /// Finalize into a black-subtracted linear `f32` Bayer buffer (4-way parallel,
+    /// LUT-based reciprocal replaces 5M slow ARMv7 float divisions with multiplies).
     pub fn into_bayer(self) -> Vec<f32> {
-        let mut out = vec![0.0f32; self.w * self.h];
-        for i in 0..out.len() {
-            let val = self.acc[i] as f32 / (self.wsum[i].max(1) as f32);
-            out[i] = (val - BLACK).max(0.0);
-        }
+        static INV_WSUM: OnceLock<[f32; 2049]> = OnceLock::new();
+        let inv = INV_WSUM.get_or_init(|| {
+            let mut a = [1.0f32; 2049];
+            for i in 1..2049 {
+                a[i] = 1.0 / (i as f32);
+            }
+            a
+        });
+        let total = self.w * self.h;
+        let mut out = vec![0.0f32; total];
+        let n_threads = if self.h >= 64 { 4 } else { 1 };
+        let chunk_len = (total + n_threads - 1) / n_threads;
+        let acc = &self.acc[..];
+        let wsum = &self.wsum[..];
+        std::thread::scope(|sc| {
+            for (t, ch) in out.chunks_mut(chunk_len).enumerate() {
+                let start = t * chunk_len;
+                let a_ch = &acc[start..start + ch.len()];
+                let w_ch = &wsum[start..start + ch.len()];
+                sc.spawn(move || {
+                    for i in 0..ch.len() {
+                        let wv = w_ch[i] as usize;
+                        let val = if wv < 2049 {
+                            (a_ch[i] as f32) * inv[wv]
+                        } else {
+                            (a_ch[i] as f32) / (wv as f32)
+                        };
+                        ch[i] = (val - BLACK).max(0.0);
+                    }
+                });
+            }
+        });
         out
     }
 }
@@ -2182,6 +2328,7 @@ mod real {
         maps: Vec<(*mut libc::c_void, usize)>,
         bpl: usize,
         on: bool,
+        cached: bool,
     }
 
     impl Stream {
@@ -2202,9 +2349,11 @@ mod real {
                 return Err(format!("format {got_w}x{got_h}, wanted {w}x{h}"));
             }
             let bpl = u32::from_ne_bytes(fmt[28..32].try_into().unwrap()) as usize;
-            let mut rb = ReqBufs { count: 3, typ: MPLANE, memory: MMAP, caps: 0, flags: 0, reserved: [0; 3] };
+            const V4L2_MEMORY_FLAG_NON_COHERENT: u8 = 1;
+            let mut rb = ReqBufs { count: 3, typ: MPLANE, memory: MMAP, caps: 0, flags: V4L2_MEMORY_FLAG_NON_COHERENT, reserved: [0; 3] };
             ioctl(&f, iowr(8, std::mem::size_of::<ReqBufs>()), &mut rb).map_err(|e| format!("buffers: {e}"))?;
-            let mut s = Stream { f, maps: Vec::new(), bpl, on: false };
+            let cached = (rb.flags & V4L2_MEMORY_FLAG_NON_COHERENT) != 0;
+            let mut s = Stream { f, maps: Vec::new(), bpl, on: false, cached };
             for i in 0..rb.count {
                 let mut pl = [Plane { bytesused: 0, length: 0, mem_offset: 0, data_offset: 0, reserved: [0; 11] }];
                 let mut b = s.buf(i, &mut pl);
@@ -2541,6 +2690,8 @@ mod real {
                 if let Some(ref a) = af {
                     if a.is_locked() {
                         af_put(a.pos);
+                    } else if let Some(best) = a.best_hint() {
+                        af_put(best);
                     }
                 }
                 drop(stream);
@@ -2623,16 +2774,20 @@ mod real {
             } else {
                 return;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
     impl Still {
         pub fn grab(nodes: &Nodes, settle: u32) -> Result<(u32, u32, Vec<u8>), String> {
+            let t_all = Instant::now();
             wait_sensor_suspend(nodes);
+            let t_susp = t_all.elapsed();
             let nvm = load_nvm(nodes);
             let (w, h, bin) = PHOTO;
+            let t_mode0 = Instant::now();
             set_mode(nodes, w, h, bin)?;
+            let t_mode = t_mode0.elapsed();
             let mut sensor = Sensor::open(nodes)?;
             let mut af = if let Some(pos) = af_get() {
                 sensor.set_focus(pos);
@@ -2652,17 +2807,31 @@ mod real {
             let mut ae = ae_get().scaled(0.5, MAX_FRAME_LINES_STILL);
             sensor.apply(&ae);
             let stream = Stream::open(&nodes.video, w, h)?;
+            let is_cached = stream.cached;
             let bpl = stream.bpl;
+            let t_open = t_all.elapsed();
             let t0 = Instant::now();
             let mut n = 0u32;
             let mut burst: Option<BurstAcc> = None;
+            let mut single_bayer: Option<Vec<f32>> = None;
             let mut want_burst = 1u32;
-            let min_settle = settle.clamp(3, 5);
-            let max_wait = if af.is_some() { Duration::from_secs(16) } else { Duration::from_secs(8) };
+            // Preview already transferred accurate exposure before STREAMON:
+            // check AE on frame 2; if exposure barely changes, start burst immediately
+            // on frame 2 instead of discarding 5-6 frames (~0.9 s saved in low light).
+            let mut min_settle = settle.clamp(2, 2);
+            let mut ae_checked = false;
+            let max_wait = if af.is_some() { Duration::from_secs(14) } else { Duration::from_secs(8) };
 
             while t0.elapsed() < max_wait {
                 let Some(i) = stream.next(400)? else { continue };
-                let raw = stream.data(i);
+                let raw_slice = stream.data(i);
+                let mut raw_copy = Vec::new();
+                let raw: &[u8] = if is_cached {
+                    raw_slice
+                } else {
+                    raw_copy.extend_from_slice(&raw_slice[..bpl * h as usize]);
+                    &raw_copy
+                };
                 n += 1;
                 let af_done = if let Some(ref mut a) = af {
                     if n >= 2 && !a.is_locked() {
@@ -2679,19 +2848,27 @@ mod real {
                     true
                 };
 
-                if burst.is_none() {
-                    if n % 3 == 0 && n <= min_settle {
+                if burst.is_none() && single_bayer.is_none() {
+                    if !ae_checked && n >= 2 {
+                        ae_checked = true;
+                        let prev_exp = ae.exposure;
                         ae.update_max_cal_ev(&stats(raw, w as usize, h as usize, bpl), MAX_FRAME_LINES_STILL, nvm.as_ref(), ev);
                         sensor.apply(&ae);
+                        // If sensor exposure shifted > 15%, wait 2 frames for it to take effect
+                        let delta = (ae.exposure - prev_exp).abs();
+                        if delta * 7 > prev_exp.max(1) {
+                            min_settle = (n + 2).min(5);
+                        }
                     }
-                    if n > min_settle && af_done {
+                    if n >= min_settle && af_done {
                         // Bright scenes (short exposure): 1 frame for instant shutter.
                         // Indoor / low-light scenes: 4-frame burst with motion rejection (+6 dB SNR).
                         want_burst = if ae.exposure >= 1200 { 4 } else { 1 };
-                        burst = Some(BurstAcc::new(raw, w as usize, h as usize, bpl));
                         if want_burst <= 1 {
+                            single_bayer = Some(raw10_to_bayer_f32(raw, w as usize, h as usize, bpl));
                             break;
                         }
+                        burst = Some(BurstAcc::new(raw, w as usize, h as usize, bpl));
                     }
                 } else if let Some(ref mut acc) = burst {
                     acc.add_frame(raw, bpl);
@@ -2705,23 +2882,30 @@ mod real {
             drop(stream);
             // Convert exposure back to 2x2 binned line units for the next preview
             ae_put(&ae.scaled(2.0, MAX_FRAME_LINES_BIN));
-            let acc = burst.ok_or("no frame from the camera")?;
-            let n_frames = acc.count;
-            let bayer = acc.into_bayer();
+            let t_bayer0 = Instant::now();
+            let (n_frames, bayer) = if let Some(b) = single_bayer {
+                (1u32, b)
+            } else {
+                let acc = burst.ok_or("no frame from the camera")?;
+                (acc.count, acc.into_bayer())
+            };
+            let t_bayer = t_bayer0.elapsed();
             let t_dev0 = Instant::now();
-            let rgba = develop_still_ev(bayer, w as usize, h as usize, nvm.as_ref(), n_frames, Some(&ae), true, ev);
+            let pixels = develop_still_ev(bayer, w as usize, h as usize, nvm.as_ref(), n_frames, Some(&ae), true, ev);
             eprintln!(
-                "camera_raw: still exp={} burst={} af={:?} ev={:+.1} roi=({:.2},{:.2}) cap={:.2}s dev={:.2}s",
+                "camera_raw: still exp={} burst={} af={:?} cached={} susp={:.2}s mode={:.2}s open={:.2}s cap={:.2}s bayer={:.2}s dev={:.2}s",
                 ae.exposure,
                 n_frames,
                 af_get(),
-                ev,
-                roi.0,
-                roi.1,
+                is_cached,
+                t_susp.as_secs_f32(),
+                t_mode.as_secs_f32(),
+                t_open.as_secs_f32(),
                 t_cap.as_secs_f32(),
+                t_bayer.as_secs_f32(),
                 t_dev0.elapsed().as_secs_f32()
             );
-            Ok((w, h, rgba))
+            Ok((w, h, pixels))
         }
     }
 }
