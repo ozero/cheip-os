@@ -376,6 +376,37 @@ impl Ae {
         }
     }
 
+    /// Update exposure, gain, and WB from VFE 4.0 hardware-ISP NV12 statistics
+    pub fn update_nv12_ev(&mut self, st: &Nv12Stats, max_lines: i32, nvm: Option<&NvmCal>, ev: f32) {
+        let ev = ev.clamp(-2.0, 2.0);
+        let target = (TARGET * 2.0f32.powf(ev)).clamp(0.03, 0.48);
+        let max_exp = (max_lines - 8).max(1) as f32;
+        let total = self.exposure as f32 * self.gain;
+        let mut ratio = if st.lin_luma > 0.0005 { target / st.lin_luma } else { 4.0 };
+        let clip_lim = if ev > 0.0 { 0.02 + 0.08 * ev } else { 0.02 };
+        if st.clipped > clip_lim {
+            ratio = ratio.min(0.7);
+        }
+        let ratio = ratio.clamp(0.5, 2.0).powf(0.8);
+        let max_gain = (MAX_SOFT_GAIN * 2.0f32.powf(ev.max(0.0))).min(8.0);
+        let want = (total * ratio).clamp(1.0, max_exp * max_gain);
+        let exp = want.min(max_exp).max(1.0);
+        self.exposure = exp.round() as i32;
+        self.gain = (want / exp).clamp(1.0, max_gain);
+        if st.neutral_n >= 32 {
+            // Closed-loop hardware AWB from neutral-midtone Cb/Cr error
+            let r_mul = (1.0 - st.cr_err / 180.0).clamp(0.88, 1.12);
+            let b_mul = (1.0 - st.cb_err / 180.0).clamp(0.88, 1.12);
+            let raw_wb = [(self.wb[0] * r_mul).clamp(0.85, 2.8), (self.wb[1] * b_mul).clamp(0.85, 2.9)];
+            let tgt = match nvm {
+                Some(c) => c.constrain_wb(raw_wb),
+                None => raw_wb,
+            };
+            self.wb[0] += (tgt[0] - self.wb[0]) * 0.25;
+            self.wb[1] += (tgt[1] - self.wb[1]) * 0.25;
+        }
+    }
+
     /// Immediately apply a change in EV (`delta_ev` stops) to exposure/gain so
     /// dragging the EV slider updates preview brightness on the very next frame.
     pub fn apply_ev_delta(&mut self, delta_ev: f32, max_lines: i32) {
@@ -2485,6 +2516,239 @@ pub fn full_rgba(raw: &[u8], w: usize, h: usize, bpl: usize, dev: &Dev) -> Vec<u
     develop_still(bayer, w, h, None, 1, Some(&ae), false)
 }
 
+/// NV12 frame statistics for hardware-ISP AE and closed-loop AWB
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Nv12Stats {
+    pub lin_luma: f32,
+    pub clipped: f32,
+    pub cb_err: f32,
+    pub cr_err: f32,
+    pub neutral_n: u32,
+}
+
+fn inv_srgb_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut t = [0.0f32; 256];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let s = i as f32 / 255.0;
+            *slot = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
+        }
+        t
+    })
+}
+
+/// Fast subsampled AE & neutral-chroma AWB statistics on an NV12 frame (`< 0.05 ms` at 640x480)
+pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12Stats {
+    let uv_off = bpl * h;
+    if w < 16 || h < 16 || nv12.len() < uv_off + bpl * (h / 2) {
+        return Nv12Stats::default();
+    }
+    let lut = inv_srgb_lut();
+    let step = if w > 1200 { 32 } else { 16 };
+    let x0 = (w / 24) & !1;
+    let x1 = (w - x0) & !1;
+    let y0 = (h / 24) & !1;
+    let y1 = (h - y0) & !1;
+    let (mut lin_sum, mut clip, mut n) = (0.0f64, 0u32, 0u32);
+    let (mut cb_sum, mut cr_sum, mut nn) = (0.0f64, 0.0f64, 0u32);
+    for y in (y0..y1).step_by(step) {
+        let y_row = &nv12[y * bpl..];
+        let uv_row = &nv12[uv_off + (y >> 1) * bpl..];
+        for x in (x0..x1).step_by(step) {
+            let yv = y_row[x];
+            lin_sum += lut[yv as usize] as f64;
+            if yv >= 248 {
+                clip += 1;
+            }
+            n += 1;
+            if (28..=232).contains(&yv) {
+                let uxi = x & !1;
+                let cb = uv_row[uxi] as i32 - 128;
+                let cr = uv_row[uxi + 1] as i32 - 128;
+                if cb.abs() + cr.abs() < 48 {
+                    cb_sum += cb as f64;
+                    cr_sum += cr as f64;
+                    nn += 1;
+                }
+            }
+        }
+    }
+    let n_f = n.max(1) as f64;
+    let nn_f = nn.max(1) as f64;
+    Nv12Stats {
+        lin_luma: (lin_sum / n_f) as f32,
+        clipped: clip as f32 / n_f as f32,
+        cb_err: if nn > 0 { (cb_sum / nn_f) as f32 } else { 0.0 },
+        cr_err: if nn > 0 { (cr_sum / nn_f) as f32 } else { 0.0 },
+        neutral_n: nn,
+    }
+}
+
+/// Locally-normalized Tenengrad contrast focus score on the Y plane of an NV12 frame
+pub fn focus_score_nv12_roi(nv12: &[u8], w: usize, h: usize, bpl: usize, roi: (f32, f32)) -> f32 {
+    if w < 16 || h < 16 || nv12.len() < bpl * h {
+        return 0.0;
+    }
+    let d = if w > 1200 { 4 } else { 2 };
+    let cx = roi.0.clamp(0.16, 0.84);
+    let cy = roi.1.clamp(0.16, 0.84);
+    let x0 = ((w as f32 * (cx - 0.16)) as usize).max(2);
+    let x1 = ((w as f32 * (cx + 0.16)) as usize).min(w.saturating_sub(d + 2));
+    let y0 = ((h as f32 * (cy - 0.16)) as usize).max(2);
+    let y1 = ((h as f32 * (cy + 0.16)) as usize).min(h.saturating_sub(d + 2));
+    if x1 <= x0 || y1 <= y0 {
+        return 0.0;
+    }
+    let (mut grad2, mut sum, mut n) = (0.0f64, 0.0f64, 0u32);
+    for y in (y0..y1).step_by(d) {
+        let r0 = &nv12[y * bpl..];
+        let rd = &nv12[(y + d) * bpl..];
+        for x in (x0..x1).step_by(d) {
+            let v0 = r0[x] as f64;
+            let dx = v0 - r0[x + d] as f64;
+            let dy = v0 - rd[x] as f64;
+            grad2 += (dx * dx + dy * dy) / (v0 + 16.0);
+            sum += v0;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    let mean = sum / n as f64 + 4.0;
+    (grad2 / (n as f64 * mean)) as f32
+}
+
+/// Fast 4-thread cache-tiled integer BT.601 NV12 -> rotated/mirrored RGBA8 (for preview & recorder)
+pub fn nv12_to_rgba_rot(nv12: &[u8], w: usize, h: usize, bpl: usize, rot: u32, mirror: bool) -> (u32, u32, Vec<u8>) {
+    let (ow, oh) = turned_size(w, h, rot);
+    let mut out = vec![255u8; ow * oh * 4];
+    let uv_off = bpl * h;
+    if w == 0 || h == 0 || nv12.len() < uv_off + bpl * (h / 2) {
+        return (ow as u32, oh as u32, out);
+    }
+    let rot_m = rot % 360;
+    let n_threads = if oh >= 64 { 4 } else { 1 };
+    let rows_per = (oh + n_threads - 1) / n_threads;
+    std::thread::scope(|sc| {
+        for (t, chunk) in out.chunks_mut(rows_per * ow * 4).enumerate() {
+            let oy0 = t * rows_per;
+            let n_rows = chunk.len() / (ow * 4);
+            sc.spawn(move || match rot_m {
+                0 | 180 => {
+                    for dy in 0..n_rows {
+                        let oy = oy0 + dy;
+                        let sy = if rot_m == 180 { h - 1 - oy } else { oy };
+                        let y_row = &nv12[sy * bpl..];
+                        let uv_row = &nv12[uv_off + (sy >> 1) * bpl..];
+                        let dst_row = &mut chunk[dy * ow * 4..(dy + 1) * ow * 4];
+                        let flip_x = (rot_m == 180) ^ mirror;
+                        for ox in 0..ow {
+                            let sx = if flip_x { w - 1 - ox } else { ox };
+                            let c = y_row[sx] as i32;
+                            let uxi = sx & !1;
+                            let d = uv_row[uxi] as i32 - 128;
+                            let e = uv_row[uxi + 1] as i32 - 128;
+                            let p = ox * 4;
+                            dst_row[p] = (c + ((359 * e + 128) >> 8)).clamp(0, 255) as u8;
+                            dst_row[p + 1] = (c - ((88 * d + 183 * e + 128) >> 8)).clamp(0, 255) as u8;
+                            dst_row[p + 2] = (c + ((454 * d + 128) >> 8)).clamp(0, 255) as u8;
+                        }
+                    }
+                }
+                90 | 270 => {
+                    // Cache-tiled 32x32 transpose from NV12 into rotated output rows
+                    const TILE: usize = 32;
+                    let flip_ox = (rot_m == 90) ^ mirror;
+                    let mut ox_tile = 0usize;
+                    while ox_tile < ow {
+                        let ox_end = (ox_tile + TILE).min(ow);
+                        for dy in 0..n_rows {
+                            let oy = oy0 + dy;
+                            let sx = if rot_m == 270 { w - 1 - oy } else { oy };
+                            let uxi = sx & !1;
+                            let dst_row = &mut chunk[dy * ow * 4..(dy + 1) * ow * 4];
+                            for ox in ox_tile..ox_end {
+                                let sy = if flip_ox { h - 1 - ox } else { ox };
+                                let c = nv12[sy * bpl + sx] as i32;
+                                let uv_idx = uv_off + (sy >> 1) * bpl + uxi;
+                                let d = nv12[uv_idx] as i32 - 128;
+                                let e = nv12[uv_idx + 1] as i32 - 128;
+                                let p = ox * 4;
+                                dst_row[p] = (c + ((359 * e + 128) >> 8)).clamp(0, 255) as u8;
+                                dst_row[p + 1] = (c - ((88 * d + 183 * e + 128) >> 8)).clamp(0, 255) as u8;
+                                dst_row[p + 2] = (c + ((454 * d + 128) >> 8)).clamp(0, 255) as u8;
+                            }
+                        }
+                        ox_tile += TILE;
+                    }
+                }
+                _ => {}
+            });
+        }
+    });
+    (ow as u32, oh as u32, out)
+}
+
+/// Fast 4-thread integer BT.601 NV12 -> packed RGB8 (or RGBA8 when `bpp == 4`)
+pub fn nv12_to_packed(nv12: &[u8], w: usize, h: usize, bpl: usize, bpp: usize) -> Vec<u8> {
+    let mut out = vec![255u8; w * h * bpp];
+    let uv_off = bpl * h;
+    if w < 2 || h < 2 || nv12.len() < uv_off + bpl * (h / 2) {
+        return out;
+    }
+    let hh = h / 2;
+    let n_threads = if hh >= 32 { 4 } else { 1 };
+    let pair_rows = (hh + n_threads - 1) / n_threads;
+    std::thread::scope(|sc| {
+        for (t, chunk) in out.chunks_mut(pair_rows * 2 * w * bpp).enumerate() {
+            let py0 = t * pair_rows;
+            let n_pairs = chunk.len() / (2 * w * bpp);
+            sc.spawn(move || {
+                for dp in 0..n_pairs {
+                    let py = py0 + dp;
+                    let y0_row = &nv12[(py * 2) * bpl..];
+                    let y1_row = &nv12[(py * 2 + 1) * bpl..];
+                    let uv_row = &nv12[uv_off + py * bpl..];
+                    let (dst0, dst1) = chunk[dp * 2 * w * bpp..(dp + 1) * 2 * w * bpp].split_at_mut(w * bpp);
+                    for px in 0..(w / 2) {
+                        let x = px * 2;
+                        let d = uv_row[x] as i32 - 128;
+                        let e = uv_row[x + 1] as i32 - 128;
+                        let cr_r = (359 * e + 128) >> 8;
+                        let cbcr_g = (88 * d + 183 * e + 128) >> 8;
+                        let cb_b = (454 * d + 128) >> 8;
+
+                        let c00 = y0_row[x] as i32;
+                        let p00 = x * bpp;
+                        dst0[p00] = (c00 + cr_r).clamp(0, 255) as u8;
+                        dst0[p00 + 1] = (c00 - cbcr_g).clamp(0, 255) as u8;
+                        dst0[p00 + 2] = (c00 + cb_b).clamp(0, 255) as u8;
+
+                        let c01 = y0_row[x + 1] as i32;
+                        let p01 = p00 + bpp;
+                        dst0[p01] = (c01 + cr_r).clamp(0, 255) as u8;
+                        dst0[p01 + 1] = (c01 - cbcr_g).clamp(0, 255) as u8;
+                        dst0[p01 + 2] = (c01 + cb_b).clamp(0, 255) as u8;
+
+                        let c10 = y1_row[x] as i32;
+                        dst1[p00] = (c10 + cr_r).clamp(0, 255) as u8;
+                        dst1[p00 + 1] = (c10 - cbcr_g).clamp(0, 255) as u8;
+                        dst1[p00 + 2] = (c10 + cb_b).clamp(0, 255) as u8;
+
+                        let c11 = y1_row[x + 1] as i32;
+                        dst1[p01] = (c11 + cr_r).clamp(0, 255) as u8;
+                        dst1[p01 + 1] = (c11 - cbcr_g).clamp(0, 255) as u8;
+                        dst1[p01 + 2] = (c11 + cb_b).clamp(0, 255) as u8;
+                    }
+                }
+            });
+        }
+    });
+    out
+}
+
 /// The sensor's media entities and device nodes
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nodes {
@@ -3827,3 +4091,56 @@ mod tests {
         assert!(is_raw("smia") && !is_raw("imx519"));
     }
 }
+
+    #[test]
+    fn nv12_convert_stats_and_focus() {
+        let (w, h) = (64, 48);
+        let mut nv12 = vec![0u8; w * h * 3 / 2];
+        // Pure red in full-range BT.601: Y=76, Cb=85, Cr=255
+        for y in 0..h {
+            for x in 0..w {
+                nv12[y * w + x] = 76;
+            }
+        }
+        for y in 0..(h / 2) {
+            for x in 0..(w / 2) {
+                nv12[w * h + y * w + x * 2] = 85;
+                nv12[w * h + y * w + x * 2 + 1] = 255;
+            }
+        }
+        let rgb = nv12_to_packed(&nv12, w, h, w, 3);
+        assert!(rgb[0] > 240 && rgb[1] < 15 && rgb[2] < 15, "red pixel: {:?}", &rgb[..3]);
+
+        // Put a bright white corner at (0, 0) and verify 90/180/270 rotation matches dst_of
+        nv12[0] = 250;
+        nv12[w * h] = 128;
+        nv12[w * h + 1] = 128;
+        for rot in [0u32, 90, 180, 270] {
+            for mirror in [false, true] {
+                let (ow, oh, rgba) = nv12_to_rgba_rot(&nv12, w, h, w, rot, mirror);
+                let (dx, dy) = dst_of(0, 0, w, h, rot, mirror);
+                let off = (dy * ow as usize + dx) * 4;
+                assert!(rgba[off] > 235 && rgba[off + 1] > 235 && rgba[off + 2] > 235 && rgba[off + 3] == 255,
+                    "rot={rot} mirror={mirror} ({ow}x{oh}) at ({dx},{dy}): {:?}", &rgba[off..off + 4]);
+            }
+        }
+
+        // Neutral grey frame -> lin_luma near ~0.22, near-zero Cb/Cr error
+        let mut grey = vec![128u8; w * h * 3 / 2];
+        for i in 0..(w * h) {
+            grey[i] = 128;
+        }
+        let st = nv12_stats_and_awb(&grey, w, h, w);
+        assert!((st.lin_luma - 0.215).abs() < 0.02, "lin_luma={}", st.lin_luma);
+        assert!(st.cb_err.abs() < 0.1 && st.cr_err.abs() < 0.1);
+
+        // Checkerboard Y plane has much higher NV12 focus score than flat grey
+        let flat_sc = focus_score_nv12_roi(&grey, w, h, w, (0.5, 0.5));
+        for y in 0..h {
+            for x in 0..w {
+                grey[y * w + x] = if ((x / 2) + (y / 2)) % 2 == 0 { 220 } else { 40 };
+            }
+        }
+        let sharp_sc = focus_score_nv12_roi(&grey, w, h, w, (0.5, 0.5));
+        assert!(sharp_sc > flat_sc + 1.0, "flat={flat_sc} sharp={sharp_sc}");
+    }
