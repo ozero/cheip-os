@@ -268,6 +268,9 @@ pub fn push(ui: &AppWindow, st: &State) {
 fn show_call(ui: &AppWindow, st: &mut State) {
     let ringing_now = st.call.as_ref().map(|c| c.incoming && c.answered_at.is_none()).unwrap_or(false);
     if ringing_now {
+        if st.screen_off {
+            let _ = slint::invoke_from_event_loop(crate::controller::wake_screen);
+        }
         crate::controller::start_ring(st);
     } else {
         crate::controller::stop_ring(st);
