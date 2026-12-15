@@ -11,6 +11,8 @@ pub mod calc;
 pub mod camera;
 pub mod camera_raw;
 #[cfg(feature = "native")]
+pub mod camera_gpu;
+#[cfg(feature = "native")]
 pub mod vault;
 #[cfg(feature = "native")]
 pub mod ctl_camera;
