@@ -516,6 +516,10 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         if s.call.is_some() || number.trim().is_empty() {
             return;
         }
+        if modem::is_emergency(&number) {
+            crate::controller::toast(&ui, "Emergency calls (110/118/119) are not supported");
+            return;
+        }
         s.call = Some(CallState { number: number.to_string(), started_at: now_ts(), ..Default::default() });
         if s.live && (s.modem_ok || modem::ims_available()) {
             let num = number.to_string();
@@ -536,6 +540,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                         Err(code) => {
                             end_call(&ui, &mut s);
                             let msg = match code {
+                                "emergency_unsupported" => crate::i18n::tr("Emergency calls (110/118/119) are not supported"),
                                 "not_registered" => crate::i18n::tr("Calls are not ready yet"),
                                 _ => crate::i18n::tr("Call failed"),
                             };

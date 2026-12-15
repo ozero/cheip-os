@@ -361,6 +361,16 @@ pub struct Call {
 /// Control socket of the userspace VoLTE/IMS daemon (`cheip-phone`).
 pub const IMS_SOCK: &str = "/run/cheip-phone/ctl.sock";
 
+/// Emergency numbers that are not supported on this phone.
+pub fn is_emergency(number: &str) -> bool {
+    let digits: String = number.chars().filter(|c| c.is_ascii_digit()).collect();
+    const BLOCKED: &[&str] = &["110", "118", "119", "112", "911"];
+    if BLOCKED.contains(&digits.as_str()) {
+        return true;
+    }
+    digits.strip_prefix("81").is_some_and(|rest| BLOCKED.contains(&rest))
+}
+
 pub fn is_ims_call(path: &str) -> bool {
     path.starts_with("ims:")
 }
@@ -458,6 +468,9 @@ pub fn calls() -> Vec<Call> {
 
 /// Starts a call and returns its call path or a short error code.
 pub fn dial_checked(number: &str) -> Result<String, &'static str> {
+    if is_emergency(number) {
+        return Err("emergency_unsupported");
+    }
     let clean: String = number.chars().filter(|c| c.is_ascii_digit() || *c == '+' || *c == '*' || *c == '#').collect();
     if clean.is_empty() {
         return Err("invalid_number");
@@ -890,7 +903,14 @@ mod apn_tests {
     }
 
     #[test]
-    fn parses_ims_status() {
+    fn blocks_emergency_and_parses_ims_status() {
+        for n in ["110", "118", "119", "112", "911", "+81-110"] {
+            assert!(super::is_emergency(n));
+            assert_eq!(super::dial_checked(n), Err("emergency_unsupported"));
+        }
+        assert!(!super::is_emergency("117"));
+        assert!(!super::is_emergency("09012345678"));
+
         let s = super::parse_ims_status(
             r#"{"ok":true,"state":"ready","reason":"","call":{"id":"ims:1","number":"+8190","incoming":true,"state":"ringing-in","muted":false,"speaker":false}}"#,
         )

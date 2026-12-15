@@ -114,7 +114,7 @@ msgstr "Promemoria"
 msgid "Cancel"
 msgstr "Annulla"
 
-#: shell/ui/apps.slint:202 shell/ui/phone.slint:410 shell/ui/remote.slint:116
+#: shell/ui/apps.slint:202 shell/ui/phone.slint:416 shell/ui/remote.slint:116
 msgid "Save"
 msgstr "Salva"
 
@@ -390,7 +390,7 @@ msgstr "Tieni premuto per uscire"
 msgid "Tap for the night clock, hold to leave"
 msgstr "Tocca per l'orologio notturno, tieni premuto per uscire"
 
-#: shell/ui/files.slint:87 shell/ui/phone.slint:426 shell/ui/settings.slint:1169
+#: shell/ui/files.slint:87 shell/ui/phone.slint:432 shell/ui/settings.slint:1169
 msgid "Name"
 msgstr "Nome"
 
@@ -858,7 +858,7 @@ msgstr "Ancora nessun messaggio. Saluta"
 msgid "Send to "
 msgstr "Invia a "
 
-#: shell/ui/messages.slint:380 shell/ui/phone.slint:321
+#: shell/ui/messages.slint:380 shell/ui/phone.slint:327
 msgid "No contacts yet"
 msgstr "Ancora nessun contatto"
 
@@ -866,7 +866,7 @@ msgstr "Ancora nessun contatto"
 msgid "Type a number in To"
 msgstr "Scrivi un numero in A"
 
-#: shell/ui/messages.slint:407 shell/ui/phone.slint:364 apps/novagram/ui/app.slint:861
+#: shell/ui/messages.slint:407 shell/ui/phone.slint:370 apps/novagram/ui/app.slint:861
 msgid "Message"
 msgstr "Messaggio"
 
@@ -898,11 +898,11 @@ msgstr "Tutti i loro messaggi verranno eliminati. Non si può annullare"
 msgid "Phone"
 msgstr "Telefono"
 
-#: shell/ui/phone.slint:141 shell/ui/phone.slint:339
+#: shell/ui/phone.slint:141 shell/ui/phone.slint:345
 msgid "Recents"
 msgstr "Recenti"
 
-#: shell/ui/phone.slint:141 shell/ui/phone.slint:340 apps/novagram/ui/app.slint:1064
+#: shell/ui/phone.slint:141 shell/ui/phone.slint:346 apps/novagram/ui/app.slint:1064
 msgid "Contacts"
 msgstr "Contatti"
 
@@ -910,123 +910,127 @@ msgstr "Contatti"
 msgid "Enter a number"
 msgstr "Scrivi un numero"
 
-#: shell/ui/phone.slint:245 shell/ui/phone.slint:363
+#: shell/ui/phone.slint:245 shell/ui/phone.slint:369
 msgid "Call"
 msgstr "Chiama"
 
-#: shell/ui/phone.slint:285
+#: shell/ui/phone.slint:251
+msgid "No emergency calls (110/118/119)"
+msgstr "Nessuna chiamata di emergenza (110/118/119)"
+
+#: shell/ui/phone.slint:291
 msgid "No calls yet"
 msgstr "Ancora nessuna chiamata"
 
-#: shell/ui/phone.slint:285
+#: shell/ui/phone.slint:291
 msgid "Calls you make and receive show up here"
 msgstr "Qui compaiono le chiamate fatte e ricevute"
 
-#: shell/ui/phone.slint:321
+#: shell/ui/phone.slint:327
 msgid "Tap Contact to add one"
 msgstr "Tocca Contatto per aggiungerne uno"
 
-#: shell/ui/phone.slint:325 apps/novagram/src/tg.rs:360
+#: shell/ui/phone.slint:331 apps/novagram/src/tg.rs:360
 msgid "Contact"
 msgstr "Contatto"
 
-#: shell/ui/phone.slint:338 shell/ui/phone.slint:609
+#: shell/ui/phone.slint:344 shell/ui/phone.slint:615
 msgid "Keypad"
 msgstr "Tastierino"
 
-#: shell/ui/phone.slint:358
+#: shell/ui/phone.slint:364
 msgid "Not in your contacts"
 msgstr "Non è nei tuoi contatti"
 
-#: shell/ui/phone.slint:366
+#: shell/ui/phone.slint:372
 msgid "Favorite"
 msgstr "Preferito"
 
-#: shell/ui/phone.slint:369
+#: shell/ui/phone.slint:375
 msgid "Edit"
 msgstr "Modifica"
 
-#: shell/ui/phone.slint:370
+#: shell/ui/phone.slint:376
 msgid "Add contact"
 msgstr "Aggiungi contatto"
 
-#: shell/ui/phone.slint:379
+#: shell/ui/phone.slint:385
 msgid "Delete contact"
 msgstr "Elimina contatto"
 
-#: shell/ui/phone.slint:387
+#: shell/ui/phone.slint:393
 msgid "Keep"
 msgstr "Tieni"
 
-#: shell/ui/phone.slint:406
+#: shell/ui/phone.slint:412
 msgid "New contact"
 msgstr "Nuovo contatto"
 
-#: shell/ui/phone.slint:406
+#: shell/ui/phone.slint:412
 msgid "Edit contact"
 msgstr "Modifica contatto"
 
-#: shell/ui/phone.slint:439
+#: shell/ui/phone.slint:445
 msgid "Number"
 msgstr "Numero"
 
-#: shell/ui/phone.slint:442
+#: shell/ui/phone.slint:448
 msgid "Numbers starting with + or 00 keep their own country code"
 msgstr "I numeri che iniziano con + o 00 tengono il loro prefisso"
 
-#: shell/ui/phone.slint:450
+#: shell/ui/phone.slint:456
 msgid "Country code"
 msgstr "Prefisso internazionale"
 
-#: shell/ui/phone.slint:453
+#: shell/ui/phone.slint:459
 msgid "Search country or code"
 msgstr "Cerca paese o prefisso"
 
-#: shell/ui/phone.slint:532
+#: shell/ui/phone.slint:538
 msgid "Incoming call, silent"
 msgstr "Chiamata in arrivo, silenziosa"
 
-#: shell/ui/phone.slint:532
+#: shell/ui/phone.slint:538
 msgid "Incoming call"
 msgstr "Chiamata in arrivo"
 
-#: shell/ui/phone.slint:533
+#: shell/ui/phone.slint:539
 msgid "On hold"
 msgstr "In attesa"
 
-#: shell/ui/phone.slint:548 shell/ui/phone.slint:554 apps/novagram/ui/app.slint:1334
+#: shell/ui/phone.slint:554 shell/ui/phone.slint:560 apps/novagram/ui/app.slint:1334
 msgid "Decline"
 msgstr "Rifiuta"
 
-#: shell/ui/phone.slint:567 shell/ui/phone.slint:573 apps/novagram/ui/app.slint:1335
+#: shell/ui/phone.slint:573 shell/ui/phone.slint:579 apps/novagram/ui/app.slint:1335
 msgid "Answer"
 msgstr "Rispondi"
 
-#: shell/ui/phone.slint:608
+#: shell/ui/phone.slint:614
 msgid "Unmute"
 msgstr "Riattiva microfono"
 
-#: shell/ui/phone.slint:608 shell/ui/remote.slint:25 apps/novagram/ui/app.slint:1353
+#: shell/ui/phone.slint:614 shell/ui/remote.slint:25 apps/novagram/ui/app.slint:1353
 msgid "Mute"
 msgstr "Silenzia"
 
-#: shell/ui/phone.slint:610 apps/novagram/ui/app.slint:1354
+#: shell/ui/phone.slint:616 apps/novagram/ui/app.slint:1354
 msgid "Speaker"
 msgstr "Vivavoce"
 
-#: shell/ui/phone.slint:611
+#: shell/ui/phone.slint:617
 msgid "Resume"
 msgstr "Riprendi"
 
-#: shell/ui/phone.slint:611
+#: shell/ui/phone.slint:617
 msgid "Hold"
 msgstr "In attesa"
 
-#: shell/ui/phone.slint:621
+#: shell/ui/phone.slint:627
 msgid "End call"
 msgstr "Chiudi chiamata"
 
-#: shell/ui/phone.slint:629
+#: shell/ui/phone.slint:635
 msgid "Hide keypad"
 msgstr "Nascondi tastierino"
 
@@ -3794,47 +3798,51 @@ msgstr "Fotocamera fermata"
 msgid "Open a folder"
 msgstr "Apri una cartella"
 
-#: shell/src/ctl_comm.rs:539
+#: shell/src/ctl_comm.rs:543 shell/src/ctl_comm.rs:520
+msgid "Emergency calls (110/118/119) are not supported"
+msgstr "Le chiamate di emergenza (110/118/119) non sono supportate"
+
+#: shell/src/ctl_comm.rs:544
 msgid "Calls are not ready yet"
 msgstr "Le chiamate non sono ancora pronte"
 
-#: shell/src/ctl_comm.rs:540
+#: shell/src/ctl_comm.rs:545
 msgid "Call failed"
 msgstr "Chiamata non riuscita"
 
-#: shell/src/ctl_comm.rs:629
+#: shell/src/ctl_comm.rs:634
 msgid "Modem not available, message not sent"
 msgstr "Modem non disponibile, messaggio non inviato"
 
-#: shell/src/ctl_comm.rs:651
+#: shell/src/ctl_comm.rs:656
 msgid "Sending failed"
 msgstr "Invio non riuscito"
 
-#: shell/src/ctl_comm.rs:751
+#: shell/src/ctl_comm.rs:756
 msgid "Message copied"
 msgstr "Messaggio copiato"
 
-#: shell/src/ctl_comm.rs:751
+#: shell/src/ctl_comm.rs:756
 msgid "Messages copied"
 msgstr "Messaggi copiati"
 
-#: shell/src/ctl_comm.rs:820
+#: shell/src/ctl_comm.rs:825
 msgid "Restart phone for calls"
 msgstr "Riavvia il telefono per le chiamate"
 
-#: shell/src/ctl_comm.rs:822 shell/src/ctl_comm.rs:831
+#: shell/src/ctl_comm.rs:827 shell/src/ctl_comm.rs:836
 msgid "Calls unavailable"
 msgstr "Chiamate non disponibili"
 
-#: shell/src/ctl_comm.rs:832
+#: shell/src/ctl_comm.rs:837
 msgid "Restart the phone to restore calls"
 msgstr "Riavvia il telefono per ripristinare le chiamate"
 
-#: shell/src/ctl_comm.rs:842
+#: shell/src/ctl_comm.rs:847
 msgid "Modem not available"
 msgstr "Modem non disponibile"
 
-#: shell/src/ctl_comm.rs:773
+#: shell/src/ctl_comm.rs:778
 msgid "SIM unlocked"
 msgstr "SIM sbloccata"
 
