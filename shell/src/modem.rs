@@ -170,6 +170,31 @@ pub fn set_location(on: bool) -> bool {
     }
 }
 
+/// The modem quiet while the phone sleeps (`quiet`), or back as before:
+/// the GPS (only when its switch is on) and the signal strength reports.
+/// Each wakes the phone: the GPS a line a second, the signal at every small
+/// change; asleep they are reported only after a change of 30 dB (Lumia 636,
+/// 12/15: 12 wake-ups in 100 min instead of 162)
+pub fn quiet_args(quiet: bool, gps: bool) -> Vec<Vec<&'static str>> {
+    let mut v = vec![];
+    if gps {
+        v.push(if quiet {
+            vec!["-m", "any", "--location-disable-gps-nmea", "--location-disable-gps-raw"]
+        } else {
+            vec!["-m", "any", "--location-enable-gps-nmea", "--location-enable-gps-raw"]
+        });
+    }
+    v.push(vec!["-m", "any", if quiet { "--signal-setup-thresholds=rssi-threshold=30" } else { "--signal-setup-thresholds=rssi-threshold=0" }]);
+    v
+}
+
+/// See quiet_args. A command that fails only costs wake-ups
+pub fn set_quiet(quiet: bool, gps: bool) {
+    for args in quiet_args(quiet, gps) {
+        let _ = mmcli(&args);
+    }
+}
+
 /// The last fix, if the GPS has one: (latitude, longitude). Through
 /// ModemManager when it runs the modem; without a SIM it gives up on the
 /// modem, and the GPS is asked directly (cheip-helper modem gps-on)
@@ -400,6 +425,22 @@ modem.3gpp.operator-name                     : TIM";
         assert_eq!(s.signal, 67);
         assert_eq!(s.state, "registered");
         assert_eq!(s.tech, "lte");
+    }
+
+    #[test]
+    fn quiet_stops_the_gps_and_most_signal_reports() {
+        let gps_off: Vec<&str> = vec!["-m", "any", "--location-disable-gps-nmea", "--location-disable-gps-raw"];
+        let few: Vec<&str> = vec!["-m", "any", "--signal-setup-thresholds=rssi-threshold=30"];
+        assert_eq!(quiet_args(true, true), vec![gps_off, few.clone()]);
+        assert_eq!(quiet_args(true, false), vec![few]);
+    }
+
+    #[test]
+    fn awake_again_the_gps_only_if_its_switch_is_on() {
+        let gps_on: Vec<&str> = vec!["-m", "any", "--location-enable-gps-nmea", "--location-enable-gps-raw"];
+        let all: Vec<&str> = vec!["-m", "any", "--signal-setup-thresholds=rssi-threshold=0"];
+        assert_eq!(quiet_args(false, true), vec![gps_on, all.clone()]);
+        assert_eq!(quiet_args(false, false), vec![all]);
     }
 
     #[test]

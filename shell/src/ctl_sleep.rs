@@ -35,6 +35,22 @@ static ASLEEP: AtomicBool = AtomicBool::new(false);
 /// The helper came back: count the quiet time again from now
 static CAME_BACK: AtomicBool = AtomicBool::new(false);
 
+/// The modem made quiet for the sleep (modem::set_quiet)
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+/// The modem's new state, quiet or not, or None to leave it: quiet just
+/// before the first sleep, back once the screen is on. Not between two
+/// sleeps with the screen off (the helper may refuse every half minute)
+pub fn quiet_change(quiet: bool, screen_off: bool, sleeping: bool) -> Option<bool> {
+    if !quiet && screen_off && sleeping {
+        Some(true)
+    } else if quiet && !screen_off {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Something of the shell's that sleep would stop
 fn busy(ui: &AppWindow, st: &Shared) -> bool {
     let Ok(s) = st.try_borrow() else { return true };
@@ -81,6 +97,12 @@ pub fn timer(ui: &AppWindow, st: &Shared) -> slint::Timer {
         if CAME_BACK.swap(false, Ordering::SeqCst) {
             quiet.set(None);
         }
+        // the GPS and the signal back as soon as the screen is on
+        let (screen_off, gps) = st.try_borrow().map(|s| (s.screen_off, s.toggle_on("gps"))).unwrap_or((true, false));
+        if quiet_change(QUIET.load(Ordering::SeqCst), screen_off, false) == Some(false) {
+            QUIET.store(false, Ordering::SeqCst);
+            std::thread::spawn(move || crate::modem::set_quiet(false, gps));
+        }
         if busy(&ui, &st) {
             quiet.set(None);
             return;
@@ -97,12 +119,41 @@ pub fn timer(ui: &AppWindow, st: &Shared) -> slint::Timer {
             Some(d) => (d - MARGIN_SECS).min(MAX_SECS),
             None => MAX_SECS,
         };
+        let quiet_now = quiet_change(QUIET.load(Ordering::SeqCst), true, true) == Some(true);
+        QUIET.store(true, Ordering::SeqCst);
         ASLEEP.store(true, Ordering::SeqCst);
         std::thread::spawn(move || {
+            // done before the sleep: on the same thread
+            if quiet_now {
+                crate::modem::set_quiet(true, gps);
+            }
             crate::system::helper(&["sleep", &secs.to_string()]);
             CAME_BACK.store(true, Ordering::SeqCst);
             ASLEEP.store(false, Ordering::SeqCst);
         });
     });
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quiet_change;
+
+    #[test]
+    fn quiet_before_the_first_sleep_only() {
+        assert_eq!(quiet_change(false, true, true), Some(true));
+        assert_eq!(quiet_change(true, true, true), None);
+    }
+
+    #[test]
+    fn stays_quiet_while_the_screen_is_off() {
+        assert_eq!(quiet_change(true, true, false), None);
+        assert_eq!(quiet_change(false, true, false), None);
+    }
+
+    #[test]
+    fn back_when_the_screen_is_on() {
+        assert_eq!(quiet_change(true, false, false), Some(false));
+        assert_eq!(quiet_change(false, false, false), None);
+    }
 }
