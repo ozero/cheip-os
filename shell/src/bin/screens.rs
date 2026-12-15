@@ -219,7 +219,7 @@ fn main() {
                 let a = |operator: &str, apn: &str| cheip_shell::modem::Apn { operator: operator.into(), apn: apn.into(), ..Default::default() };
                 cheip_shell::ctl_settings::demo_apn(&ui, cheip_shell::ctl_settings::Apns { saved: a("", "internet.two.example"), listed: vec![a("Operator One", "internet.one.example"), a("Operator Two", "internet.two.example")] });
             }
-            if ["about", "notifications", "network", "apn"].contains(&p) { set.invoke_open_page(p.into()); } else { set.set_page(p.into()); }
+            if ["about", "notifications", "network", "apn", "location"].contains(&p) { set.invoke_open_page(p.into()); } else { set.set_page(p.into()); }
             ctx.advance(500);
             ctx.shot(&format!("settings-{p}"));
             if p == "apn" {
