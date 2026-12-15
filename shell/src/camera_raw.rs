@@ -57,16 +57,21 @@ const CCM: [[f32; 3]; 3] = [
 
 /// Fast LUT for `x^0.85` on `x in [0.5, 5.5]` (512 entries, linear interpolation).
 /// Eliminates millions of soft-libm `powf` calls on ARMv7 during LSC.
-fn pow085_fast(x: f32) -> f32 {
+#[inline(always)]
+fn pow085_lut() -> &'static [f32; 513] {
     static LUT: OnceLock<[f32; 513]> = OnceLock::new();
-    let t = LUT.get_or_init(|| {
+    LUT.get_or_init(|| {
         let mut a = [0.0f32; 513];
         for (i, slot) in a.iter_mut().enumerate() {
             let v = 0.5 + (i as f32) * (5.0 / 512.0);
             *slot = v.powf(0.85);
         }
         a
-    });
+    })
+}
+
+#[inline(always)]
+fn pow085_with_lut(t: &[f32; 513], x: f32) -> f32 {
     if x <= 0.5 {
         return x.max(0.0).powf(0.85);
     }
@@ -79,34 +84,39 @@ fn pow085_fast(x: f32) -> f32 {
     t[i] + (t[i + 1] - t[i]) * frac
 }
 
-/// Fast 4096-entry LUT for `filmic_srgb(x)` covering `x in [0.0, 1.6]`.
+fn pow085_fast(x: f32) -> f32 {
+    pow085_with_lut(pow085_lut(), x)
+}
+
+/// Fast 2049-entry `u16` LUT (4 KB — fits easily inside Cortex-A7 32 KB L1 D-cache!)
+/// for `filmic_srgb(x)` covering `x in [0.0, 1.6]`.
 /// Bakes highlight roll-off, sRGB gamma, and 24% filmic S-curve into a single
 /// table lookup (eliminates 15M `powf`/`exp` calls per 5 MP still on ARMv7!).
 #[inline(always)]
-fn filmic_srgb(x: f32) -> f32 {
-    static LUT: OnceLock<[f32; 4097]> = OnceLock::new();
-    let t = LUT.get_or_init(|| {
-        let mut a = [0.0f32; 4097];
+fn filmic_srgb_lut() -> &'static [u16; 2049] {
+    static LUT: OnceLock<[u16; 2049]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut a = [0u16; 2049];
         for (i, slot) in a.iter_mut().enumerate() {
-            let mut v = (i as f32) * (1.6 / 4096.0);
+            let mut v = (i as f32) * (1.6 / 2048.0);
             if v > 0.85 {
                 v = 0.85 + 0.15 * (1.0 - (-(v - 0.85) / 0.15).exp());
             }
             v = v.min(1.0);
             let y = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
             let s = y * y * (3.0 - 2.0 * y);
-            *slot = y * 0.76 + s * 0.24;
+            let out = (y * 0.76 + s * 0.24).clamp(0.0, 1.0);
+            *slot = (out * 65535.0 + 0.5) as u16;
         }
         a
-    });
-    if x <= 0.0 {
-        return 0.0;
-    }
-    if x >= 1.6 {
-        return 1.0;
-    }
-    let idx = (x * (4096.0 / 1.6) + 0.5) as usize;
-    t[idx.min(4096)]
+    })
+}
+
+#[inline(always)]
+fn filmic_srgb_with_lut(t: &[u16; 2049], x: f32) -> f32 {
+    let c = x.max(0.0).min(1.6);
+    let idx = (c * (2048.0 / 1.6) + 0.5) as usize;
+    t[idx.min(2048)] as f32 * (1.0 / 65535.0)
 }
 
 /// Fixed-point Q8 version of `CCM` for single-pass preview development
@@ -1177,74 +1187,151 @@ impl BurstAcc {
 }
 
 /// Despike isolated hot and cold pixels on each Bayer sub-plane independently,
-/// plus conceal any genuine outlier R/B leaky column (without blurring edges).
+/// plus conceal any genuine outlier R/B leaky column (4-way parallel).
 fn despike_bayer(bayer: &mut [f32], w: usize, h: usize) {
     if w < 5 || h < 5 {
         return;
     }
-    // 1. Isolated hot/cold pixels and 2-pixel hot pairs on all 4 Bayer phases
-    // (same-phase 4-neighbours at ±2). Checking the 2nd-largest neighbour catches
-    // vertical RTS hot-pixel pairs on leaky R/B columns in dark scenes without
-    // touching real edges or thin 1-px lines (where >= 2 neighbours are bright).
-    for y in 2..h - 2 {
-        let ro = y * w;
-        let r_up = (y - 2) * w;
-        let r_dn = (y + 2) * w;
-        for x in 2..w - 2 {
-            let c = bayer[ro + x];
-            let n0 = bayer[r_up + x];
-            let n1 = bayer[r_dn + x];
-            let n2 = bayer[ro + x - 2];
-            let n3 = bayer[ro + x + 2];
-            // Sort 4 neighbours (5-compare network): a <= b <= d <= e
-            let (a0, b0) = if n0 < n1 { (n0, n1) } else { (n1, n0) };
-            let (c0, d0) = if n2 < n3 { (n2, n3) } else { (n3, n2) };
-            let mn = a0.min(c0);
-            let mx = b0.max(d0);
-            let mid_lo = a0.max(c0);
-            let mid_hi = b0.min(d0);
-            let mx2 = mid_lo.max(mid_hi);
-            let hot1 = c > mx + 3.5 && c > mx * 1.45 + 3.0;
-            let cold = c < mn - 10.0 && c < mn * 0.6 - 5.0;
-            if hot1 || cold {
-                bayer[ro + x] = 0.25 * (n0 + n1 + n2 + n3);
-            } else if c > mx2 + 6.0 && c > mx2 * 2.5 + 5.0 && mx > mx2 * 2.5 + 5.0 {
-                // 2-pixel hot pair: replace using the 3 clean neighbours (exclude the hot partner `mx`)
-                bayer[ro + x] = (n0 + n1 + n2 + n3 - mx) * (1.0 / 3.0);
+    // 1+2 FUSED: isolated hot/cold pixel & 2-pixel hot pair despike + R/B column mean
+    // accumulation in a single parallel pass (eliminates a full 20 MB second read pass!).
+    let n_threads = if h >= 64 { 4 } else { 1 };
+    let mut col_sum = vec![0.0f64; w];
+    let mut col_cnt = vec![0u32; w];
+    let collect_cols = w >= 8 && h >= 8;
+
+    if n_threads == 1 {
+        for y in 2..h - 2 {
+            let ro = y * w;
+            let r_up = (y - 2) * w;
+            let r_dn = (y + 2) * w;
+            for x in 2..w - 2 {
+                let c = bayer[ro + x];
+                let n0 = bayer[r_up + x];
+                let n1 = bayer[r_dn + x];
+                let n2 = bayer[ro + x - 2];
+                let n3 = bayer[ro + x + 2];
+                let (a0, b0) = if n0 < n1 { (n0, n1) } else { (n1, n0) };
+                let (c0, d0) = if n2 < n3 { (n2, n3) } else { (n3, n2) };
+                let mn = a0.min(c0);
+                let mx = b0.max(d0);
+                let mx2 = a0.max(c0).max(b0.min(d0));
+                let hot1 = c > mx + 3.5 && c > mx * 1.45 + 3.0;
+                let cold = c < mn - 10.0 && c < mn * 0.6 - 5.0;
+                if hot1 || cold {
+                    bayer[ro + x] = 0.25 * (n0 + n1 + n2 + n3);
+                } else if c > mx2 + 6.0 && c > mx2 * 2.5 + 5.0 && mx > mx2 * 2.5 + 5.0 {
+                    bayer[ro + x] = (n0 + n1 + n2 + n3 - mx) * (1.0 / 3.0);
+                }
+            }
+        }
+        if collect_cols {
+            let pairs = (h + 1) / 2;
+            for py in 0..pairs {
+                let y = py * 2;
+                let r0 = y * w;
+                let r1 = (y + 1).min(h - 1) * w;
+                for x in (1..w).step_by(2) {
+                    col_sum[x] += bayer[r0 + x] as f64;
+                    col_cnt[x] += 1;
+                }
+                for x in (0..w).step_by(2) {
+                    col_sum[x] += bayer[r1 + x] as f64;
+                    col_cnt[x] += 1;
+                }
+            }
+        }
+    } else {
+        let active_h = h - 4;
+        // Align rows_per to even so each thread processes clean (even, odd) row pairs
+        let rows_per = ((active_h + n_threads - 1) / n_threads + 1) & !1;
+        let mut halos: Vec<(usize, usize, Vec<f32>, Vec<f32>)> = Vec::with_capacity(n_threads);
+        for t in 0..n_threads {
+            let y0 = 2 + t * rows_per;
+            if y0 >= h - 2 {
+                break;
+            }
+            let y1 = (y0 + rows_per).min(h - 2);
+            let top = bayer[(y0 - 2) * w..y0 * w].to_vec();
+            let bot = bayer[y1 * w..(y1 + 2) * w].to_vec();
+            halos.push((y0, y1, top, bot));
+        }
+        let partials: Vec<(Vec<f32>, u32, u32)> = std::thread::scope(|sc| {
+            let mut rem = &mut bayer[2 * w..(h - 2) * w];
+            let mut handles = Vec::with_capacity(halos.len());
+            for (y0, y1, top, bot) in halos {
+                let n_rows = y1 - y0;
+                let (chunk, next) = rem.split_at_mut(n_rows * w);
+                rem = next;
+                handles.push(sc.spawn(move || {
+                    let mut s = if collect_cols { vec![0.0f32; w] } else { Vec::new() };
+                    let (mut r_cnt, mut b_cnt) = (0u32, 0u32);
+                    for dy in 0..n_rows {
+                        let ro = dy * w;
+                        for x in 2..w - 2 {
+                            let c = chunk[ro + x];
+                            let n0 = if dy < 2 { top[dy * w + x] } else { chunk[(dy - 2) * w + x] };
+                            let n1 = if dy + 2 >= n_rows { bot[(dy + 2 - n_rows) * w + x] } else { chunk[(dy + 2) * w + x] };
+                            let n2 = chunk[ro + x - 2];
+                            let n3 = chunk[ro + x + 2];
+                            let (a0, b0) = if n0 < n1 { (n0, n1) } else { (n1, n0) };
+                            let (c0, d0) = if n2 < n3 { (n2, n3) } else { (n3, n2) };
+                            let mn = a0.min(c0);
+                            let mx = b0.max(d0);
+                            let mx2 = a0.max(c0).max(b0.min(d0));
+                            let hot1 = c > mx + 3.5 && c > mx * 1.45 + 3.0;
+                            let cold = c < mn - 10.0 && c < mn * 0.6 - 5.0;
+                            if hot1 || cold {
+                                chunk[ro + x] = 0.25 * (n0 + n1 + n2 + n3);
+                            } else if c > mx2 + 6.0 && c > mx2 * 2.5 + 5.0 && mx > mx2 * 2.5 + 5.0 {
+                                chunk[ro + x] = (n0 + n1 + n2 + n3 - mx) * (1.0 / 3.0);
+                            }
+                        }
+                        if collect_cols {
+                            let gy = y0 + dy;
+                            let row = &chunk[ro..ro + w];
+                            if (gy & 1) == 0 {
+                                for x in (1..w).step_by(2) {
+                                    s[x] += row[x];
+                                }
+                                r_cnt += 1;
+                            } else {
+                                for x in (0..w).step_by(2) {
+                                    s[x] += row[x];
+                                }
+                                b_cnt += 1;
+                            }
+                        }
+                    }
+                    (s, r_cnt, b_cnt)
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        if collect_cols {
+            for (ps, r_cnt, b_cnt) in partials {
+                for x in (1..w).step_by(2) {
+                    col_sum[x] += ps[x] as f64;
+                    col_cnt[x] += r_cnt;
+                }
+                for x in (0..w).step_by(2) {
+                    col_sum[x] += ps[x] as f64;
+                    col_cnt[x] += b_cnt;
+                }
             }
         }
     }
-    // 2. Conceal any single-column leaky FPN defect on R (even y, odd x) and B (odd y, even x)
-    // Only touches columns whose whole-column mean deviates strongly from both same-colour neighbours.
-    if w >= 8 && h >= 8 {
-        let mut col_sum = vec![0.0f64; w];
-        let mut col_cnt = vec![0u32; w];
-        for y in (0..h).step_by(2) {
-            let r0 = y * w;
-            let r1 = (y + 1).min(h - 1) * w;
-            for x in (1..w).step_by(2) {
-                col_sum[x] += bayer[r0 + x] as f64;
-                col_cnt[x] += 1;
-            }
-            for x in (0..w).step_by(2) {
-                col_sum[x] += bayer[r1 + x] as f64;
-                col_cnt[x] += 1;
-            }
-        }
+    if collect_cols {
         let col_mean: Vec<f32> = (0..w).map(|x| (col_sum[x] / col_cnt[x].max(1) as f64) as f32).collect();
         for x in 2..w - 2 {
             let m = col_mean[x];
             let ml = col_mean[x - 2];
             let mr = col_mean[x + 2];
             let nb = 0.5 * (ml + mr);
-            // Defect column: consistent offset > 6 DN and far from both neighbours
             if (m - nb).abs() > 6.0 && (m - ml).abs() > 5.0 && (m - mr).abs() > 5.0 && (m - ml).signum() == (m - mr).signum() {
                 let is_r_col = (x & 1) == 1;
                 let y0 = if is_r_col { 0 } else { 1 };
                 for y in (y0..h).step_by(2) {
                     let ro = y * w;
-                    // Subtract column offset rather than blind replacement so vertical detail survives,
-                    // or interpolate if spike is huge (> 25 DN)
                     if (m - nb).abs() > 25.0 {
                         bayer[ro + x] = 0.5 * (bayer[ro + x - 2] + bayer[ro + x + 2]);
                     } else {
@@ -1256,12 +1343,10 @@ fn despike_bayer(bayer: &mut [f32], w: usize, h: usize) {
     }
 }
 
-/// Apply factory NVM lens-shading correction in place on a GRBG Bayer plane
-/// (100% colour-shading correction + 85% luminance-shading correction).
-/// Returns the half-res (`(w/2) x (h/2)`) effective luminance gain map so
-/// highlight-clipping recovery knows the local post-LSC saturation ceiling.
+/// Apply factory NVM lens-shading correction in place on a GRBG Bayer plane (4-way parallel).
+/// Precomputes effective gains `[Gr, R, B, Gb, luma_eff]` at the 9x7 calibration knots
+/// so the 1.25M-quad inner loop uses pure bilinear FMA with zero divisions or `powf`.
 fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) -> Vec<f32> {
-    // Estimate centre R/B ratio to blend Daylight (Grid 1) and Tungsten (Grid 2)
     let (cy0, cy1) = ((h / 3) & !1, (2 * h / 3) & !1);
     let (cx0, cx1) = ((w / 3) & !1, (2 * w / 3) & !1);
     let (mut rc, mut bc) = (0.0f64, 0.0f64);
@@ -1277,12 +1362,33 @@ fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) -> Vec<f32
     let t_tung = ((rb - 1.35) / (2.10 - 1.35)).clamp(0.0, 0.85);
     let grid = nvm.blended_grid(t_tung);
 
+    let c0 = grid[3][4][0];
+    let c1 = grid[3][4][1];
+    let c2 = grid[3][4][2];
+    let c3 = grid[3][4][3];
+    let pow_lut = pow085_lut();
+    // Precompute final channel gains + luma ceiling at all 7x9 knots: [Gr, R, B, Gb, luma_eff]
+    let mut gain_grid = [[[1.0f32; 5]; 9]; 7];
+    for iy in 0..7 {
+        for ix in 0..9 {
+            let v0 = grid[iy][ix][0].max(1.0);
+            let v1 = grid[iy][ix][1].max(1.0);
+            let v2 = grid[iy][ix][2].max(1.0);
+            let v3 = grid[iy][ix][3].max(1.0);
+            let gr_g = c1 / v1;
+            let gb_g = c3 / v3;
+            let luma_g = 0.5 * (gr_g + gb_g);
+            let luma_eff = pow085_with_lut(pow_lut, luma_g);
+            let s = luma_eff / luma_g;
+            gain_grid[iy][ix] = [gr_g * s, (c0 / v0) * s, (c2 / v2) * s, gb_g * s, luma_eff];
+        }
+    }
+
     let hh = h / 2;
     let hw = w / 2;
     let mut lsc_luma = vec![1.0f32; hw * hh];
     let sy_den = (hh.saturating_sub(1)).max(1) as f32;
     let sx_den = (hw.saturating_sub(1)).max(1) as f32;
-    // Precompute horizontal grid indices & weights
     let mut ix_tab = vec![0usize; hw];
     let mut fx_tab = vec![0.0f32; hw];
     for x in 0..hw {
@@ -1291,53 +1397,67 @@ fn apply_nvm_lsc(bayer: &mut [f32], w: usize, h: usize, nvm: &NvmCal) -> Vec<f32
         ix_tab[x] = i;
         fx_tab[x] = f - i as f32;
     }
-    let c0 = grid[3][4][0]; // R
-    let c1 = grid[3][4][1]; // Gr
-    let c2 = grid[3][4][2]; // B
-    let c3 = grid[3][4][3]; // Gb
 
-    for qy in 0..hh {
-        let fy_g = (qy as f32) * 6.0 / sy_den;
-        let iy = (fy_g.floor() as usize).min(5);
-        let fy = fy_g - iy as f32;
-        let r0 = (2 * qy) * w;
-        let r1 = (2 * qy + 1) * w;
-        let lro = qy * hw;
-        for qx in 0..hw {
-            let ix = ix_tab[qx];
-            let fx = fx_tab[qx];
-            let w00 = (1.0 - fy) * (1.0 - fx);
-            let w01 = (1.0 - fy) * fx;
-            let w10 = fy * (1.0 - fx);
-            let w11 = fy * fx;
-            let v0 = w00 * grid[iy][ix][0] + w01 * grid[iy][ix + 1][0] + w10 * grid[iy + 1][ix][0] + w11 * grid[iy + 1][ix + 1][0];
-            let v1 = w00 * grid[iy][ix][1] + w01 * grid[iy][ix + 1][1] + w10 * grid[iy + 1][ix][1] + w11 * grid[iy + 1][ix + 1][1];
-            let v2 = w00 * grid[iy][ix][2] + w01 * grid[iy][ix + 1][2] + w10 * grid[iy + 1][ix][2] + w11 * grid[iy + 1][ix + 1][2];
-            let v3 = w00 * grid[iy][ix][3] + w01 * grid[iy][ix + 1][3] + w10 * grid[iy + 1][ix][3] + w11 * grid[iy + 1][ix + 1][3];
-            let gr_g = c1 / v1.max(1.0);
-            let gb_g = c3 / v3.max(1.0);
-            let luma_g = 0.5 * (gr_g + gb_g);
-            let luma_eff = pow085_fast(luma_g);
-            let s = luma_eff / luma_g;
-            lsc_luma[lro + qx] = luma_eff;
-            let x = 2 * qx;
-            bayer[r0 + x] *= gr_g * s; // Gr
-            bayer[r0 + x + 1] *= (c0 / v0.max(1.0)) * s; // R
-            bayer[r1 + x] *= (c2 / v2.max(1.0)) * s; // B
-            bayer[r1 + x + 1] *= gb_g * s; // Gb
+    let n_threads = if hh >= 32 { 4 } else { 1 };
+    let qrows_per = (hh + n_threads - 1) / n_threads;
+    let ix_ref = &ix_tab[..];
+    let fx_ref = &fx_tab[..];
+    std::thread::scope(|sc| {
+        let mut b_rem = &mut bayer[..2 * hh * w];
+        let mut l_rem = &mut lsc_luma[..];
+        for t in 0..n_threads {
+            let qy0 = t * qrows_per;
+            if qy0 >= hh {
+                break;
+            }
+            let qy1 = (qy0 + qrows_per).min(hh);
+            let nq = qy1 - qy0;
+            let (b_ch, b_next) = b_rem.split_at_mut(nq * 2 * w);
+            b_rem = b_next;
+            let (l_ch, l_next) = l_rem.split_at_mut(nq * hw);
+            l_rem = l_next;
+            sc.spawn(move || {
+                for dq in 0..nq {
+                    let qy = qy0 + dq;
+                    let fy_g = (qy as f32) * 6.0 / sy_den;
+                    let iy = (fy_g.floor() as usize).min(5);
+                    let fy = fy_g - iy as f32;
+                    let om_fy = 1.0 - fy;
+                    let mut row_g = [[0.0f32; 5]; 9];
+                    for col in 0..9 {
+                        for ch in 0..5 {
+                            row_g[col][ch] = om_fy * gain_grid[iy][col][ch] + fy * gain_grid[iy + 1][col][ch];
+                        }
+                    }
+                    let (r0_slice, r1_slice) = b_ch[(2 * dq) * w..(2 * dq + 2) * w].split_at_mut(w);
+                    let l_row = &mut l_ch[dq * hw..(dq + 1) * hw];
+                    for qx in 0..hw {
+                        let ix = ix_ref[qx];
+                        let fx = fx_ref[qx];
+                        let om_fx = 1.0 - fx;
+                        let g0 = &row_g[ix];
+                        let g1 = &row_g[ix + 1];
+                        let x = 2 * qx;
+                        r0_slice[x] *= om_fx * g0[0] + fx * g1[0];
+                        r0_slice[x + 1] *= om_fx * g0[1] + fx * g1[1];
+                        r1_slice[x] *= om_fx * g0[2] + fx * g1[2];
+                        r1_slice[x + 1] *= om_fx * g0[3] + fx * g1[3];
+                        l_row[qx] = om_fx * g0[4] + fx * g1[4];
+                    }
+                }
+            });
         }
-    }
+    });
     lsc_luma
 }
 
-/// Compute percentile `pct` (0..100) on a small scratch slice (sorts in place)
+/// Compute percentile `pct` (0..100) on a small scratch slice in O(N) via quickselect
 fn percentile_inplace(vals: &mut [f32], pct: f32) -> f32 {
     if vals.is_empty() {
         return 0.0;
     }
-    vals.sort_unstable_by(|a, b| a.total_cmp(b));
-    let idx = ((pct / 100.0) * (vals.len() - 1) as f32).round() as usize;
-    vals[idx.min(vals.len() - 1)]
+    let idx = (((pct / 100.0) * (vals.len() - 1) as f32).round() as usize).min(vals.len() - 1);
+    *vals.select_nth_unstable_by(idx, |a, b| a.total_cmp(b)).1
 }
 
 /// Measured 10-bit sensor saturation over black (Toshiba 0x0c-563a clips at
@@ -1480,100 +1600,397 @@ fn estimate_still_params(
     (wb, scale, glare)
 }
 
-/// Separable O(N) sliding-window box filter (`radius` on each side, edge-clamped)
+/// Separable O(N) sliding-window box filter (`radius` on each side, edge-clamped).
+/// Split into left/interior/right spans so the hot interior loop is branchless.
 fn box_blur(src: &[f32], dst: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usize) {
     if radius == 0 || w == 0 || h == 0 {
         dst.copy_from_slice(src);
         return;
     }
-    let k = (2 * radius + 1) as f32;
-    let inv_k = 1.0 / k;
-    let r = radius as isize;
-    let wm1 = (w - 1) as isize;
-    let hm1 = (h - 1) as isize;
+    let inv_k = 1.0 / (2 * radius + 1) as f32;
+    let r = radius;
+    let wm1 = w - 1;
+    let hm1 = h - 1;
     // Horizontal pass: src -> tmp
-    for y in 0..h {
-        let ro = y * w;
-        let mut acc = 0.0f32;
-        for dx in -r..=r {
-            acc += src[ro + dx.clamp(0, wm1) as usize];
+    if w > 2 * r + 2 {
+        for y in 0..h {
+            let srow = &src[y * w..(y + 1) * w];
+            let trow = &mut tmp[y * w..(y + 1) * w];
+            let mut acc = srow[0] * (r as f32 + 1.0);
+            for dx in 1..=r {
+                acc += srow[dx];
+            }
+            trow[0] = acc * inv_k;
+            for x in 1..=r {
+                acc += srow[x + r] - srow[0];
+                trow[x] = acc * inv_k;
+            }
+            for x in (r + 1)..(w - r) {
+                acc += srow[x + r] - srow[x - r - 1];
+                trow[x] = acc * inv_k;
+            }
+            for x in (w - r)..w {
+                acc += srow[wm1] - srow[x - r - 1];
+                trow[x] = acc * inv_k;
+            }
         }
-        tmp[ro] = acc * inv_k;
-        for x in 1..w {
-            let add_x = (x as isize + r).min(wm1) as usize;
-            let sub_x = (x as isize - r - 1).max(0) as usize;
-            acc += src[ro + add_x] - src[ro + sub_x];
-            tmp[ro + x] = acc * inv_k;
+    } else {
+        let ri = r as isize;
+        let wm1i = wm1 as isize;
+        for y in 0..h {
+            let ro = y * w;
+            let mut acc = 0.0f32;
+            for dx in -ri..=ri {
+                acc += src[ro + dx.clamp(0, wm1i) as usize];
+            }
+            tmp[ro] = acc * inv_k;
+            for x in 1..w {
+                let add_x = (x as isize + ri).min(wm1i) as usize;
+                let sub_x = (x as isize - ri - 1).max(0) as usize;
+                acc += src[ro + add_x] - src[ro + sub_x];
+                tmp[ro + x] = acc * inv_k;
+            }
         }
     }
-    // Vertical pass: tmp -> dst (row-major loop for cache locality)
+    // Vertical pass: tmp -> dst (row-major for cache locality & NEON auto-vectorization)
     let mut col_acc = vec![0.0f32; w];
-    for dy in -r..=r {
-        let sy = dy.clamp(0, hm1) as usize * w;
+    if h > 2 * r + 2 {
+        let r0 = &tmp[0..w];
+        let f_init = r as f32 + 1.0;
         for x in 0..w {
-            col_acc[x] += tmp[sy + x];
+            col_acc[x] = r0[x] * f_init;
         }
-    }
-    for x in 0..w {
-        dst[x] = col_acc[x] * inv_k;
-    }
-    for y in 1..h {
-        let add_y = (y as isize + r).min(hm1) as usize * w;
-        let sub_y = (y as isize - r - 1).max(0) as usize * w;
-        let doff = y * w;
+        for dy in 1..=r {
+            let sr = &tmp[dy * w..(dy + 1) * w];
+            for x in 0..w {
+                col_acc[x] += sr[x];
+            }
+        }
         for x in 0..w {
-            col_acc[x] += tmp[add_y + x] - tmp[sub_y + x];
-            dst[doff + x] = col_acc[x] * inv_k;
+            dst[x] = col_acc[x] * inv_k;
+        }
+        for y in 1..=r {
+            let add_r = &tmp[(y + r) * w..(y + r + 1) * w];
+            let sub_r = &tmp[0..w];
+            let drow = &mut dst[y * w..(y + 1) * w];
+            for x in 0..w {
+                col_acc[x] += add_r[x] - sub_r[x];
+                drow[x] = col_acc[x] * inv_k;
+            }
+        }
+        for y in (r + 1)..(h - r) {
+            let add_r = &tmp[(y + r) * w..(y + r + 1) * w];
+            let sub_r = &tmp[(y - r - 1) * w..(y - r) * w];
+            let drow = &mut dst[y * w..(y + 1) * w];
+            for x in 0..w {
+                col_acc[x] += add_r[x] - sub_r[x];
+                drow[x] = col_acc[x] * inv_k;
+            }
+        }
+        let last_r = &tmp[hm1 * w..(hm1 + 1) * w];
+        for y in (h - r)..h {
+            let sub_r = &tmp[(y - r - 1) * w..(y - r) * w];
+            let drow = &mut dst[y * w..(y + 1) * w];
+            for x in 0..w {
+                col_acc[x] += last_r[x] - sub_r[x];
+                drow[x] = col_acc[x] * inv_k;
+            }
+        }
+    } else {
+        let ri = r as isize;
+        let hm1i = hm1 as isize;
+        for dy in -ri..=ri {
+            let sy = dy.clamp(0, hm1i) as usize * w;
+            for x in 0..w {
+                col_acc[x] += tmp[sy + x];
+            }
+        }
+        for x in 0..w {
+            dst[x] = col_acc[x] * inv_k;
+        }
+        for y in 1..h {
+            let add_y = (y as isize + ri).min(hm1i) as usize * w;
+            let sub_y = (y as isize - ri - 1).max(0) as usize * w;
+            let doff = y * w;
+            for x in 0..w {
+                col_acc[x] += tmp[add_y + x] - tmp[sub_y + x];
+                dst[doff + x] = col_acc[x] * inv_k;
+            }
         }
     }
 }
 
-/// Compute guided-filter linear coefficients `(mean_a, mean_b)` for guide `guide`
-/// and input `p` (He et al.). If `same_guide` is true (`p == guide`), avoids
-/// duplicate box blurs.
-fn guided_coeffs(guide: &[f32], p: &[f32], w: usize, h: usize, radius: usize, eps: f32, same_guide: bool) -> (Vec<f32>, Vec<f32>) {
-    let n = w * h;
-    let mut tmp = vec![0.0f32; n];
-    let mut mean_i = vec![0.0f32; n];
-    box_blur(guide, &mut mean_i, &mut tmp, w, h, radius);
-
-    let mut ii: Vec<f32> = guide.iter().map(|&v| v * v).collect();
-    let mut corr_i = vec![0.0f32; n];
-    box_blur(&ii, &mut corr_i, &mut tmp, w, h, radius);
-
-    let mut a = vec![0.0f32; n];
-    let mut b = vec![0.0f32; n];
-    if same_guide {
-        for i in 0..n {
-            let var = (corr_i[i] - mean_i[i] * mean_i[i]).max(0.0);
-            let ai = var / (var + eps);
-            a[i] = ai;
-            b[i] = mean_i[i] * (1.0 - ai);
+/// Specialized branchless 3x3 (`radius == 1`) box blur (parallelized across rows)
+fn box_blur_r1(src: &[f32], dst: &mut [f32], tmp: &mut [f32], w: usize, h: usize) {
+    if w < 3 || h < 3 {
+        box_blur(src, dst, tmp, w, h, 1);
+        return;
+    }
+    const INV3: f32 = 1.0 / 3.0;
+    let n_threads = if h >= 64 { 2 } else { 1 };
+    if n_threads == 1 {
+        for y in 0..h {
+            let s = &src[y * w..(y + 1) * w];
+            let t = &mut tmp[y * w..(y + 1) * w];
+            t[0] = (s[0] + s[0] + s[1]) * INV3;
+            for x in 1..w - 1 {
+                t[x] = (s[x - 1] + s[x] + s[x + 1]) * INV3;
+            }
+            t[w - 1] = (s[w - 2] + s[w - 1] + s[w - 1]) * INV3;
+        }
+        {
+            let t0 = &tmp[0..w];
+            let t1 = &tmp[w..2 * w];
+            let d0 = &mut dst[0..w];
+            for x in 0..w {
+                d0[x] = (t0[x] + t0[x] + t1[x]) * INV3;
+            }
+        }
+        for y in 1..h - 1 {
+            let tu = &tmp[(y - 1) * w..y * w];
+            let tc = &tmp[y * w..(y + 1) * w];
+            let td = &tmp[(y + 1) * w..(y + 2) * w];
+            let d = &mut dst[y * w..(y + 1) * w];
+            for x in 0..w {
+                d[x] = (tu[x] + tc[x] + td[x]) * INV3;
+            }
+        }
+        {
+            let tu = &tmp[(h - 2) * w..(h - 1) * w];
+            let tc = &tmp[(h - 1) * w..h * w];
+            let d = &mut dst[(h - 1) * w..h * w];
+            for x in 0..w {
+                d[x] = (tu[x] + tc[x] + tc[x]) * INV3;
+            }
         }
     } else {
-        let mut mean_p = vec![0.0f32; n];
-        box_blur(p, &mut mean_p, &mut tmp, w, h, radius);
-        for i in 0..n {
-            ii[i] = guide[i] * p[i];
-        }
-        let mut corr_ip = vec![0.0f32; n];
-        box_blur(&ii, &mut corr_ip, &mut tmp, w, h, radius);
-        for i in 0..n {
-            let var = (corr_i[i] - mean_i[i] * mean_i[i]).max(0.0);
-            let cov = corr_ip[i] - mean_i[i] * mean_p[i];
-            let ai = cov / (var + eps);
-            a[i] = ai;
-            b[i] = mean_p[i] - ai * mean_i[i];
-        }
+        let rows_per = (h + n_threads - 1) / n_threads;
+        std::thread::scope(|sc| {
+            for (ti, t_ch) in tmp.chunks_mut(rows_per * w).enumerate() {
+                let y0 = ti * rows_per;
+                let nr = t_ch.len() / w;
+                sc.spawn(move || {
+                    for dy in 0..nr {
+                        let s = &src[(y0 + dy) * w..(y0 + dy + 1) * w];
+                        let t = &mut t_ch[dy * w..(dy + 1) * w];
+                        t[0] = (s[0] + s[0] + s[1]) * INV3;
+                        for x in 1..w - 1 {
+                            t[x] = (s[x - 1] + s[x] + s[x + 1]) * INV3;
+                        }
+                        t[w - 1] = (s[w - 2] + s[w - 1] + s[w - 1]) * INV3;
+                    }
+                });
+            }
+        });
+        let tmp_ref: &[f32] = tmp;
+        std::thread::scope(|sc| {
+            for (ti, d_ch) in dst.chunks_mut(rows_per * w).enumerate() {
+                let y0 = ti * rows_per;
+                let nr = d_ch.len() / w;
+                sc.spawn(move || {
+                    for dy in 0..nr {
+                        let y = y0 + dy;
+                        let yu = y.saturating_sub(1);
+                        let yd = (y + 1).min(h - 1);
+                        let tu = &tmp_ref[yu * w..(yu + 1) * w];
+                        let tc = &tmp_ref[y * w..(y + 1) * w];
+                        let td = &tmp_ref[yd * w..(yd + 1) * w];
+                        let d = &mut d_ch[dy * w..(dy + 1) * w];
+                        for x in 0..w {
+                            d[x] = (tu[x] + tc[x] + td[x]) * INV3;
+                        }
+                    }
+                });
+            }
+        });
     }
-    drop(ii);
-    drop(corr_i);
-    drop(mean_i);
-    let mut mean_a = vec![0.0f32; n];
-    let mut mean_b = vec![0.0f32; n];
-    box_blur(&a, &mut mean_a, &mut tmp, w, h, radius);
-    box_blur(&b, &mut mean_b, &mut tmp, w, h, radius);
-    (mean_a, mean_b)
+}
+
+/// Compute self-guided filter coefficients `(mean_a, mean_b)` for luma `guide` (2-way parallel).
+fn guided_coeffs_self(guide: &[f32], w: usize, h: usize, radius: usize, eps: f32) -> (Vec<f32>, Vec<f32>) {
+    let n = w * h;
+    let blur = |s: &[f32], d: &mut [f32], t: &mut [f32]| {
+        if radius == 1 {
+            box_blur_r1(s, d, t, w, h);
+        } else {
+            box_blur(s, d, t, w, h, radius);
+        }
+    };
+    let (mut mean_i, mut corr_i) = std::thread::scope(|sc| {
+        let h_m = sc.spawn(|| {
+            let mut tmp = vec![0.0f32; n];
+            let mut dst = vec![0.0f32; n];
+            blur(guide, &mut dst, &mut tmp);
+            dst
+        });
+        let ii: Vec<f32> = guide.iter().map(|&v| v * v).collect();
+        let mut tmp = vec![0.0f32; n];
+        let mut ci = vec![0.0f32; n];
+        blur(&ii, &mut ci, &mut tmp);
+        (h_m.join().unwrap(), ci)
+    });
+
+    for i in 0..n {
+        let m = mean_i[i];
+        let var = (corr_i[i] - m * m).max(0.0);
+        let ai = var / (var + eps);
+        corr_i[i] = ai;
+        mean_i[i] = m * (1.0 - ai);
+    }
+    std::thread::scope(|sc| {
+        let h_a = sc.spawn(|| {
+            let mut tmp = vec![0.0f32; n];
+            let mut dst = vec![0.0f32; n];
+            blur(&corr_i, &mut dst, &mut tmp);
+            dst
+        });
+        let mut tmp = vec![0.0f32; n];
+        let mut mb = vec![0.0f32; n];
+        blur(&mean_i, &mut mb, &mut tmp);
+        (h_a.join().unwrap(), mb)
+    })
+}
+
+/// Fast Guided Filter (He et al. 2015): downsamples chroma guide+input 2x2 to
+/// quarter-res when large (effective 20x20 window, full-res guide preserves 100%
+/// of edges at recombination) while running half-res luma guided filter in parallel.
+/// Returns `((a_cb, b_cb), (a_cr, b_cr), (cw, ch, c_shift), y_ab)`.
+#[allow(clippy::type_complexity)]
+fn guided_coeffs_all(
+    y_sub: &[f32],
+    cb_sub: &[f32],
+    cr_sub: &[f32],
+    w: usize,
+    h: usize,
+    c_rad: usize,
+    c_eps: f32,
+    y_rad: usize,
+    y_eps: f32,
+) -> ((Vec<f32>, Vec<f32>), (Vec<f32>, Vec<f32>), (usize, usize, usize), Option<(Vec<f32>, Vec<f32>)>) {
+    let use_quarter = w >= 64 && h >= 64 && c_rad >= 4;
+    let (cw, ch, c_shift, cr_eff) = if use_quarter {
+        (w / 2, h / 2, 2usize, (c_rad / 2).max(2))
+    } else {
+        (w, h, 1usize, c_rad)
+    };
+    let cn = cw * ch;
+
+    // Run half-res luma guided filter on 2 cores in parallel with quarter-res chroma on 2 cores!
+    let (y_ab, chroma_res) = std::thread::scope(|sc| {
+        let h_y = sc.spawn(|| {
+            if y_rad > 0 {
+                Some(guided_coeffs_self(y_sub, w, h, y_rad, y_eps))
+            } else {
+                None
+            }
+        });
+
+        let (yq_owned, cbq_owned, crq_owned);
+        let (yg, cbg, crg): (&[f32], &[f32], &[f32]) = if use_quarter {
+            let mut yq = vec![0.0f32; cn];
+            let mut cbq = vec![0.0f32; cn];
+            let mut crq = vec![0.0f32; cn];
+            for qy in 0..ch {
+                let r0 = (2 * qy) * w;
+                let r1 = (2 * qy + 1) * w;
+                let qo = qy * cw;
+                for qx in 0..cw {
+                    let x = 2 * qx;
+                    yq[qo + qx] = 0.25 * (y_sub[r0 + x] + y_sub[r0 + x + 1] + y_sub[r1 + x] + y_sub[r1 + x + 1]);
+                    cbq[qo + qx] = 0.25 * (cb_sub[r0 + x] + cb_sub[r0 + x + 1] + cb_sub[r1 + x] + cb_sub[r1 + x + 1]);
+                    crq[qo + qx] = 0.25 * (cr_sub[r0 + x] + cr_sub[r0 + x + 1] + cr_sub[r1 + x] + cr_sub[r1 + x + 1]);
+                }
+            }
+            yq_owned = yq;
+            cbq_owned = cbq;
+            crq_owned = crq;
+            (&yq_owned, &cbq_owned, &crq_owned)
+        } else {
+            (y_sub, cb_sub, cr_sub)
+        };
+
+        let (mean_i, mut inv_var_eps, mean_cb, mean_cr) = std::thread::scope(|sc2| {
+            let h_mi = sc2.spawn(|| {
+                let mut tmp = vec![0.0f32; cn];
+                let mut mi = vec![0.0f32; cn];
+                box_blur(yg, &mut mi, &mut tmp, cw, ch, cr_eff);
+                let mut mcb = vec![0.0f32; cn];
+                box_blur(cbg, &mut mcb, &mut tmp, cw, ch, cr_eff);
+                (mi, mcb)
+            });
+            let ii: Vec<f32> = yg.iter().map(|&v| v * v).collect();
+            let mut tmp = vec![0.0f32; cn];
+            let mut ci = vec![0.0f32; cn];
+            box_blur(&ii, &mut ci, &mut tmp, cw, ch, cr_eff);
+            drop(ii);
+            let mut mcr = vec![0.0f32; cn];
+            box_blur(crg, &mut mcr, &mut tmp, cw, ch, cr_eff);
+            let (mi, mcb) = h_mi.join().unwrap();
+            (mi, ci, mcb, mcr)
+        });
+        for i in 0..cn {
+            let m = mean_i[i];
+            let var = (inv_var_eps[i] - m * m).max(0.0);
+            inv_var_eps[i] = 1.0 / (var + c_eps);
+        }
+
+        let ((a_cb, b_cb), (a_cr, b_cr)) = std::thread::scope(|sc2| {
+            let mi_ref = &mean_i[..];
+            let iv_ref = &inv_var_eps[..];
+            let h_cb = sc2.spawn(move || {
+                let ip: Vec<f32> = (0..cn).map(|i| yg[i] * cbg[i]).collect();
+                let mut tmp = vec![0.0f32; cn];
+                let mut corr_ip = vec![0.0f32; cn];
+                box_blur(&ip, &mut corr_ip, &mut tmp, cw, ch, cr_eff);
+                drop(ip);
+                let mut b = mean_cb;
+                for i in 0..cn {
+                    let m = mi_ref[i];
+                    let mp = b[i];
+                    let ai = (corr_ip[i] - m * mp) * iv_ref[i];
+                    corr_ip[i] = ai;
+                    b[i] = mp - ai * m;
+                }
+                let mut ma = vec![0.0f32; cn];
+                let mut mb = vec![0.0f32; cn];
+                box_blur(&corr_ip, &mut ma, &mut tmp, cw, ch, cr_eff);
+                box_blur(&b, &mut mb, &mut tmp, cw, ch, cr_eff);
+                (ma, mb)
+            });
+            let ip: Vec<f32> = (0..cn).map(|i| yg[i] * crg[i]).collect();
+            let mut tmp = vec![0.0f32; cn];
+            let mut corr_ip = vec![0.0f32; cn];
+            box_blur(&ip, &mut corr_ip, &mut tmp, cw, ch, cr_eff);
+            drop(ip);
+            let mut b = mean_cr;
+            for i in 0..cn {
+                let m = mi_ref[i];
+                let mp = b[i];
+                let ai = (corr_ip[i] - m * mp) * iv_ref[i];
+                corr_ip[i] = ai;
+                b[i] = mp - ai * m;
+            }
+            let mut ma = vec![0.0f32; cn];
+            let mut mb = vec![0.0f32; cn];
+            box_blur(&corr_ip, &mut ma, &mut tmp, cw, ch, cr_eff);
+            box_blur(&b, &mut mb, &mut tmp, cw, ch, cr_eff);
+            (h_cb.join().unwrap(), (ma, mb))
+        });
+
+        (h_y.join().unwrap(), (a_cb, b_cb, a_cr, b_cr))
+    });
+    let (ma_cb, mb_cb, ma_cr, mb_cr) = chroma_res;
+    ((ma_cb, mb_cb), (ma_cr, mb_cr), (cw, ch, c_shift), y_ab)
+}
+
+#[cfg(test)]
+fn guided_coeffs(guide: &[f32], p: &[f32], w: usize, h: usize, radius: usize, eps: f32, same_guide: bool) -> (Vec<f32>, Vec<f32>) {
+    if same_guide {
+        guided_coeffs_self(guide, w, h, radius, eps)
+    } else {
+        let ((a, b), _, _, _) = guided_coeffs_all(guide, p, p, w, h, radius, eps, 0, eps);
+        (a, b)
+    }
 }
 
 /// Filmic sRGB transfer is now implemented via the 4096-entry LUT `filmic_srgb()`
@@ -1595,8 +2012,9 @@ pub fn develop_still(
 }
 
 /// Full-resolution still ISP pipeline with optional exposure compensation `ev` (stops).
+/// Returns RGBA8 (`w * h * 4` bytes).
 pub fn develop_still_ev(
-    mut bayer: Vec<f32>,
+    bayer: Vec<f32>,
     w: usize,
     h: usize,
     nvm: Option<&NvmCal>,
@@ -1605,10 +2023,39 @@ pub fn develop_still_ev(
     use_auto_params: bool,
     ev: f32,
 ) -> Vec<u8> {
-    // 1. Hot/cold pixel despike + defect column concealment
+    develop_still_ev_fmt(bayer, w, h, nvm, n_frames, fallback_ae, use_auto_params, ev, 4)
+}
+
+/// Full-resolution still ISP pipeline outputting packed RGB8 (`w * h * 3` bytes),
+/// saving 5 MB allocation and eliminating the RGBA->RGB copy before JPEG encoding.
+pub fn develop_still_ev_rgb(
+    bayer: Vec<f32>,
+    w: usize,
+    h: usize,
+    nvm: Option<&NvmCal>,
+    n_frames: u32,
+    fallback_ae: Option<&Ae>,
+    use_auto_params: bool,
+    ev: f32,
+) -> Vec<u8> {
+    develop_still_ev_fmt(bayer, w, h, nvm, n_frames, fallback_ae, use_auto_params, ev, 3)
+}
+
+fn develop_still_ev_fmt(
+    mut bayer: Vec<f32>,
+    w: usize,
+    h: usize,
+    nvm: Option<&NvmCal>,
+    n_frames: u32,
+    fallback_ae: Option<&Ae>,
+    use_auto_params: bool,
+    ev: f32,
+    bpp: usize,
+) -> Vec<u8> {
+    // 1. Hot/cold pixel despike + defect column concealment (4-way parallel)
     despike_bayer(&mut bayer, w, h);
 
-    // 2. Factory OTP NVM Lens Shading Correction
+    // 2. Factory OTP NVM Lens Shading Correction (4-way parallel)
     let lsc_luma = nvm.map(|cal| apply_nvm_lsc(&mut bayer, w, h, cal));
 
     // 3. White balance, exposure scaling, and veiling glare
@@ -1625,23 +2072,25 @@ pub fn develop_still_ev(
     let min_wb = wb[0].min(wb[1]).min(wb[2]);
 
     // 4. Fused Malvar-He-Cutler 5x5 demosaicing -> WB + glare + CCM + filmic sRGB
-    // -> full-res Y plane + 2x2 half-res (Y_sub, Cb_sub, Cr_sub) planes (4-way parallel by row pairs!)
+    // -> full-res Y plane (u16 = 10 MB, half DRAM traffic!) + 2x2 half-res (Y_sub, Cb_sub, Cr_sub)
     let hw = (w / 2).max(1);
     let hh = (h / 2).max(1);
-    let mut y_full = vec![0.0f32; w * h];
+    let mut y_full = vec![0u16; w * h];
     let mut y_sub = vec![0.0f32; hw * hh];
     let mut cb_sub = vec![0.0f32; hw * hh];
     let mut cr_sub = vec![0.0f32; hw * hh];
 
-    // Warm LUT once before parallel threads
-    let _ = filmic_srgb(0.5);
-
+    let srgb_lut = filmic_srgb_lut();
     let bayer_ref: &[f32] = &bayer;
     let lsc_luma_ref: Option<&[f32]> = lsc_luma.as_deref();
     let wm1 = (w - 1) as isize;
     let hm1 = (h - 1) as isize;
     let n_threads = if h >= 64 { 4 } else { 1 };
     let pair_rows = (hh + n_threads - 1) / n_threads;
+
+    let c00 = CCM[0][0]; let c01 = CCM[0][1]; let c02 = CCM[0][2];
+    let c10 = CCM[1][0]; let c11 = CCM[1][1]; let c12 = CCM[1][2];
+    let c20 = CCM[2][0]; let c21 = CCM[2][1]; let c22 = CCM[2][2];
 
     std::thread::scope(|sc| {
         let mut y_rem = &mut y_full[..];
@@ -1669,6 +2118,36 @@ pub fn develop_still_ev(
                 let at = |x: isize, y: isize| -> f32 {
                     bayer_ref[(y.clamp(0, hm1) as usize) * w + (x.clamp(0, wm1) as usize)]
                 };
+                let shade = |rv: f32, gv: f32, bv: f32, sat_lsc: f32| -> (f32, f32, f32) {
+                    let mut r_l = ((rv.max(0.0) * k_r) - glare).max(0.0) * inv_glare;
+                    let mut g_l = ((gv.max(0.0) * k_g) - glare).max(0.0) * inv_glare;
+                    let mut b_l = ((bv.max(0.0) * k_b) - glare).max(0.0) * inv_glare;
+                    let raw_max = rv.max(gv).max(bv);
+                    if raw_max > 0.90 * sat_lsc {
+                        let clip_lin = ((sat_lsc * min_wb * scale) - glare).max(0.05) * inv_glare;
+                        r_l = r_l.min(clip_lin);
+                        g_l = g_l.min(clip_lin);
+                        b_l = b_l.min(clip_lin);
+                        let sat_t = ((raw_max - 0.92 * sat_lsc) / (0.08 * sat_lsc)).clamp(0.0, 1.0);
+                        if sat_t > 0.0 {
+                            let hi = r_l.max(g_l).max(b_l);
+                            let mn = r_l.min(g_l).min(b_l);
+                            let ratio = (mn / hi.max(1e-4)).clamp(0.0, 1.0);
+                            let desat = sat_t * sat_t * (0.40 + 0.60 * ratio);
+                            r_l += (hi - r_l) * desat;
+                            g_l += (hi - g_l) * desat;
+                            b_l += (hi - b_l) * desat;
+                        }
+                    }
+                    let rs = filmic_srgb_with_lut(srgb_lut, c00 * r_l + c01 * g_l + c02 * b_l);
+                    let gs = filmic_srgb_with_lut(srgb_lut, c10 * r_l + c11 * g_l + c12 * b_l);
+                    let bs = filmic_srgb_with_lut(srgb_lut, c20 * r_l + c21 * g_l + c22 * b_l);
+                    let yv = 0.299 * rs + 0.587 * gs + 0.114 * bs;
+                    let cb = -0.168736 * rs - 0.331264 * gs + 0.5 * bs;
+                    let cr = 0.5 * rs - 0.418688 * gs - 0.081312 * bs;
+                    (yv, cb, cr)
+                };
+
                 for y in y0..y1 {
                     let yi = y as isize;
                     let ro = y * w;
@@ -1677,116 +2156,156 @@ pub fn develop_still_ev(
                     let sub_ro = sy * hw;
                     let g_sub_ro = (y / 2).min(hh - 1) * hw;
                     let odd_y = (y & 1) != 0;
-                    let interior_y = y >= 2 && y + 2 < h;
-                    let rm2 = if interior_y { (y - 2) * w } else { 0 };
-                    let rm1 = if interior_y { (y - 1) * w } else { 0 };
-                    let rp1 = if interior_y { (y + 1) * w } else { 0 };
-                    let rp2 = if interior_y { (y + 2) * w } else { 0 };
+                    let interior_y = y >= 2 && y + 2 < h && w >= 6;
 
-                    for x in 0..w {
-                        let odd_x = (x & 1) != 0;
-                        let (rv, gv, bv) = if interior_y && x >= 2 && x + 2 < w {
-                            let c = bayer_ref[ro + x];
-                            if !odd_y && !odd_x {
-                                let r_h = (5.0 * c
-                                    + 4.0 * (bayer_ref[ro + x - 1] + bayer_ref[ro + x + 1])
-                                    - (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2])
-                                    + 0.5 * (bayer_ref[rm2 + x] + bayer_ref[rp2 + x]))
-                                    * 0.125;
-                                let b_v = (5.0 * c
-                                    + 4.0 * (bayer_ref[rm1 + x] + bayer_ref[rp1 + x])
-                                    - (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1] + bayer_ref[rm2 + x] + bayer_ref[rp2 + x])
-                                    + 0.5 * (bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
-                                    * 0.125;
-                                (r_h, c, b_v)
-                            } else if !odd_y && odd_x {
-                                let g_i = (4.0 * c
-                                    + 2.0 * (bayer_ref[rm1 + x] + bayer_ref[rp1 + x] + bayer_ref[ro + x - 1] + bayer_ref[ro + x + 1])
-                                    - (bayer_ref[rm2 + x] + bayer_ref[rp2 + x] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
-                                    * 0.125;
-                                let b_d = (6.0 * c
-                                    + 2.0 * (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1])
-                                    - 1.5 * (bayer_ref[rm2 + x] + bayer_ref[rp2 + x] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
-                                    * 0.125;
-                                (c, g_i, b_d)
-                            } else if odd_y && !odd_x {
-                                let g_i = (4.0 * c
-                                    + 2.0 * (bayer_ref[rm1 + x] + bayer_ref[rp1 + x] + bayer_ref[ro + x - 1] + bayer_ref[ro + x + 1])
-                                    - (bayer_ref[rm2 + x] + bayer_ref[rp2 + x] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
-                                    * 0.125;
-                                let r_d = (6.0 * c
-                                    + 2.0 * (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1])
-                                    - 1.5 * (bayer_ref[rm2 + x] + bayer_ref[rp2 + x] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
-                                    * 0.125;
-                                (r_d, g_i, c)
-                            } else {
-                                let r_v = (5.0 * c
-                                    + 4.0 * (bayer_ref[rm1 + x] + bayer_ref[rp1 + x])
-                                    - (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1] + bayer_ref[rm2 + x] + bayer_ref[rp2 + x])
-                                    + 0.5 * (bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2]))
-                                    * 0.125;
-                                let b_h = (5.0 * c
-                                    + 4.0 * (bayer_ref[ro + x - 1] + bayer_ref[ro + x + 1])
-                                    - (bayer_ref[rm1 + x - 1] + bayer_ref[rm1 + x + 1] + bayer_ref[rp1 + x - 1] + bayer_ref[rp1 + x + 1] + bayer_ref[ro + x - 2] + bayer_ref[ro + x + 2])
-                                    + 0.5 * (bayer_ref[rm2 + x] + bayer_ref[rp2 + x]))
-                                    * 0.125;
-                                (r_v, c, b_h)
-                            }
-                        } else {
+                    if interior_y {
+                        let rm2 = (y - 2) * w;
+                        let rm1 = (y - 1) * w;
+                        let rp1 = (y + 1) * w;
+                        let rp2 = (y + 2) * w;
+                        let r_m2 = &bayer_ref[rm2..rm2 + w];
+                        let r_m1 = &bayer_ref[rm1..rm1 + w];
+                        let r_0 = &bayer_ref[ro..ro + w];
+                        let r_p1 = &bayer_ref[rp1..rp1 + w];
+                        let r_p2 = &bayer_ref[rp2..rp2 + w];
+                        let y_dst = &mut y_chunk[local_ro..local_ro + w];
+
+                        // Left border (x = 0, 1)
+                        for x in 0..2 {
                             let xi = x as isize;
                             let c = at(xi, yi);
                             let h_avg = 0.5 * (at(xi - 1, yi) + at(xi + 1, yi));
                             let v_avg = 0.5 * (at(xi, yi - 1) + at(xi, yi + 1));
                             let d_avg = 0.25 * (at(xi - 1, yi - 1) + at(xi + 1, yi - 1) + at(xi - 1, yi + 1) + at(xi + 1, yi + 1));
                             let g_avg = 0.5 * (h_avg + v_avg);
-                            match (odd_y, odd_x) {
+                            let (rv, gv, bv) = match (odd_y, (x & 1) != 0) {
                                 (false, false) => (h_avg, c, v_avg),
                                 (false, true) => (c, g_avg, d_avg),
                                 (true, false) => (d_avg, g_avg, c),
                                 (true, true) => (v_avg, c, h_avg),
+                            };
+                            let sx_sub = x >> 1;
+                            let sat_lsc = SAT_RAW * lsc_luma_ref.map_or(1.0, |t| t[g_sub_ro + sx_sub]);
+                            let (yv, cb, cr) = shade(rv, gv, bv, sat_lsc);
+                            y_dst[x] = (yv * 65535.0 + 0.5) as u16;
+                            let sidx = sub_ro + sx_sub;
+                            ys_chunk[sidx] += 0.25 * yv;
+                            cb_chunk[sidx] += 0.25 * cb;
+                            cr_chunk[sidx] += 0.25 * cr;
+                        }
+
+                        // Branchless paired interior (x = 2, 4, ..., even_end - 2)
+                        let even_end = (w - 2) & !1;
+                        if !odd_y {
+                            // Even row: (x = Gr, x+1 = R)
+                            let mut x = 2;
+                            while x < even_end {
+                                let sx_sub = x >> 1;
+                                let sat_lsc = SAT_RAW * lsc_luma_ref.map_or(1.0, |t| t[g_sub_ro + sx_sub]);
+                                // Pixel x: Gr (even_y, even_x)
+                                let c0 = r_0[x];
+                                let diag0 = r_m1[x - 1] + r_m1[x + 1] + r_p1[x - 1] + r_p1[x + 1];
+                                let h2_0 = r_0[x - 2] + r_0[x + 2];
+                                let v2_0 = r_m2[x] + r_p2[x];
+                                let r_h = (5.0 * c0 + 4.0 * (r_0[x - 1] + r_0[x + 1]) - (diag0 + h2_0) + 0.5 * v2_0) * 0.125;
+                                let b_v = (5.0 * c0 + 4.0 * (r_m1[x] + r_p1[x]) - (diag0 + v2_0) + 0.5 * h2_0) * 0.125;
+                                let (yv0, cb0, cr0) = shade(r_h, c0, b_v, sat_lsc);
+                                y_dst[x] = (yv0 * 65535.0 + 0.5) as u16;
+
+                                // Pixel x+1: R (even_y, odd_x)
+                                let x1 = x + 1;
+                                let c1 = r_0[x1];
+                                let hv2 = r_m2[x1] + r_p2[x1] + r_0[x1 - 2] + r_0[x1 + 2];
+                                let g_i = (4.0 * c1 + 2.0 * (r_m1[x1] + r_p1[x1] + r_0[x1 - 1] + r_0[x1 + 1]) - hv2) * 0.125;
+                                let b_d = (6.0 * c1 + 2.0 * (r_m1[x1 - 1] + r_m1[x1 + 1] + r_p1[x1 - 1] + r_p1[x1 + 1]) - 1.5 * hv2) * 0.125;
+                                let (yv1, cb1, cr1) = shade(c1, g_i, b_d, sat_lsc);
+                                y_dst[x1] = (yv1 * 65535.0 + 0.5) as u16;
+
+                                let sidx = sub_ro + sx_sub;
+                                ys_chunk[sidx] += 0.25 * (yv0 + yv1);
+                                cb_chunk[sidx] += 0.25 * (cb0 + cb1);
+                                cr_chunk[sidx] += 0.25 * (cr0 + cr1);
+                                x += 2;
                             }
-                        };
+                        } else {
+                            // Odd row: (x = B, x+1 = Gb)
+                            let mut x = 2;
+                            while x < even_end {
+                                let sx_sub = x >> 1;
+                                let sat_lsc = SAT_RAW * lsc_luma_ref.map_or(1.0, |t| t[g_sub_ro + sx_sub]);
+                                // Pixel x: B (odd_y, even_x)
+                                let c0 = r_0[x];
+                                let hv2 = r_m2[x] + r_p2[x] + r_0[x - 2] + r_0[x + 2];
+                                let g_i = (4.0 * c0 + 2.0 * (r_m1[x] + r_p1[x] + r_0[x - 1] + r_0[x + 1]) - hv2) * 0.125;
+                                let r_d = (6.0 * c0 + 2.0 * (r_m1[x - 1] + r_m1[x + 1] + r_p1[x - 1] + r_p1[x + 1]) - 1.5 * hv2) * 0.125;
+                                let (yv0, cb0, cr0) = shade(r_d, g_i, c0, sat_lsc);
+                                y_dst[x] = (yv0 * 65535.0 + 0.5) as u16;
 
-                        let mut r_l = ((rv.max(0.0) * k_r) - glare).max(0.0) * inv_glare;
-                        let mut g_l = ((gv.max(0.0) * k_g) - glare).max(0.0) * inv_glare;
-                        let mut b_l = ((bv.max(0.0) * k_b) - glare).max(0.0) * inv_glare;
+                                // Pixel x+1: Gb (odd_y, odd_x)
+                                let x1 = x + 1;
+                                let c1 = r_0[x1];
+                                let diag1 = r_m1[x1 - 1] + r_m1[x1 + 1] + r_p1[x1 - 1] + r_p1[x1 + 1];
+                                let h2_1 = r_0[x1 - 2] + r_0[x1 + 2];
+                                let v2_1 = r_m2[x1] + r_p2[x1];
+                                let r_v = (5.0 * c1 + 4.0 * (r_m1[x1] + r_p1[x1]) - (diag1 + v2_1) + 0.5 * h2_1) * 0.125;
+                                let b_h = (5.0 * c1 + 4.0 * (r_0[x1 - 1] + r_0[x1 + 1]) - (diag1 + h2_1) + 0.5 * v2_1) * 0.125;
+                                let (yv1, cb1, cr1) = shade(r_v, c1, b_h, sat_lsc);
+                                y_dst[x1] = (yv1 * 65535.0 + 0.5) as u16;
 
-                        // Pre-CCM highlight clipping recovery: when any raw channel nears
-                        // the sensor's saturation ceiling, clamp WB-scaled RGB to the unclipped
-                        // white ceiling and smoothly desaturate blown speculars to neutral white.
-                        let sx_sub = (x / 2).min(hw - 1);
-                        let sat_lsc = SAT_RAW * lsc_luma_ref.map(|t| t[g_sub_ro + sx_sub]).unwrap_or(1.0);
-                        let raw_max = rv.max(gv).max(bv);
-                        if raw_max > 0.90 * sat_lsc {
-                            let clip_lin = ((sat_lsc * min_wb * scale) - glare).max(0.05) * inv_glare;
-                            r_l = r_l.min(clip_lin);
-                            g_l = g_l.min(clip_lin);
-                            b_l = b_l.min(clip_lin);
-                            let sat_t = ((raw_max - 0.92 * sat_lsc) / (0.08 * sat_lsc)).clamp(0.0, 1.0);
-                            if sat_t > 0.0 {
-                                let hi = r_l.max(g_l).max(b_l);
-                                let mn = r_l.min(g_l).min(b_l);
-                                let ratio = (mn / hi.max(1e-4)).clamp(0.0, 1.0);
-                                let desat = sat_t * sat_t * (0.40 + 0.60 * ratio);
-                                r_l += (hi - r_l) * desat;
-                                g_l += (hi - g_l) * desat;
-                                b_l += (hi - b_l) * desat;
+                                let sidx = sub_ro + sx_sub;
+                                ys_chunk[sidx] += 0.25 * (yv0 + yv1);
+                                cb_chunk[sidx] += 0.25 * (cb0 + cb1);
+                                cr_chunk[sidx] += 0.25 * (cr0 + cr1);
+                                x += 2;
                             }
                         }
 
-                        let rs = filmic_srgb(CCM[0][0] * r_l + CCM[0][1] * g_l + CCM[0][2] * b_l);
-                        let gs = filmic_srgb(CCM[1][0] * r_l + CCM[1][1] * g_l + CCM[1][2] * b_l);
-                        let bs = filmic_srgb(CCM[2][0] * r_l + CCM[2][1] * g_l + CCM[2][2] * b_l);
-
-                        let yv = 0.299 * rs + 0.587 * gs + 0.114 * bs;
-                        let cb = -0.168736 * rs - 0.331264 * gs + 0.5 * bs;
-                        let cr = 0.5 * rs - 0.418688 * gs - 0.081312 * bs;
-
-                        y_chunk[local_ro + x] = yv;
-                        let sidx = sub_ro + sx_sub;
-                        ys_chunk[sidx] += 0.25 * yv;
-                        cb_chunk[sidx] += 0.25 * cb;
-                        cr_chunk[sidx] += 0.25 * cr;
+                        // Right border (even_end..w)
+                        for x in even_end..w {
+                            let xi = x as isize;
+                            let c = at(xi, yi);
+                            let h_avg = 0.5 * (at(xi - 1, yi) + at(xi + 1, yi));
+                            let v_avg = 0.5 * (at(xi, yi - 1) + at(xi, yi + 1));
+                            let d_avg = 0.25 * (at(xi - 1, yi - 1) + at(xi + 1, yi - 1) + at(xi - 1, yi + 1) + at(xi + 1, yi + 1));
+                            let g_avg = 0.5 * (h_avg + v_avg);
+                            let (rv, gv, bv) = match (odd_y, (x & 1) != 0) {
+                                (false, false) => (h_avg, c, v_avg),
+                                (false, true) => (c, g_avg, d_avg),
+                                (true, false) => (d_avg, g_avg, c),
+                                (true, true) => (v_avg, c, h_avg),
+                            };
+                            let sx_sub = (x >> 1).min(hw - 1);
+                            let sat_lsc = SAT_RAW * lsc_luma_ref.map_or(1.0, |t| t[g_sub_ro + sx_sub]);
+                            let (yv, cb, cr) = shade(rv, gv, bv, sat_lsc);
+                            y_dst[x] = (yv * 65535.0 + 0.5) as u16;
+                            let sidx = sub_ro + sx_sub;
+                            ys_chunk[sidx] += 0.25 * yv;
+                            cb_chunk[sidx] += 0.25 * cb;
+                            cr_chunk[sidx] += 0.25 * cr;
+                        }
+                    } else {
+                        for x in 0..w {
+                            let xi = x as isize;
+                            let c = at(xi, yi);
+                            let h_avg = 0.5 * (at(xi - 1, yi) + at(xi + 1, yi));
+                            let v_avg = 0.5 * (at(xi, yi - 1) + at(xi, yi + 1));
+                            let d_avg = 0.25 * (at(xi - 1, yi - 1) + at(xi + 1, yi - 1) + at(xi - 1, yi + 1) + at(xi + 1, yi + 1));
+                            let g_avg = 0.5 * (h_avg + v_avg);
+                            let (rv, gv, bv) = match (odd_y, (x & 1) != 0) {
+                                (false, false) => (h_avg, c, v_avg),
+                                (false, true) => (c, g_avg, d_avg),
+                                (true, false) => (d_avg, g_avg, c),
+                                (true, true) => (v_avg, c, h_avg),
+                            };
+                            let sx_sub = (x / 2).min(hw - 1);
+                            let sat_lsc = SAT_RAW * lsc_luma_ref.map_or(1.0, |t| t[g_sub_ro + sx_sub]);
+                            let (yv, cb, cr) = shade(rv, gv, bv, sat_lsc);
+                            y_chunk[local_ro + x] = (yv * 65535.0 + 0.5) as u16;
+                            let sidx = sub_ro + sx_sub;
+                            ys_chunk[sidx] += 0.25 * yv;
+                            cb_chunk[sidx] += 0.25 * cb;
+                            cr_chunk[sidx] += 0.25 * cr;
+                        }
                     }
                 }
             });
@@ -1795,144 +2314,158 @@ pub fn develop_still_ev(
     drop(bayer);
     drop(lsc_luma);
 
-    // 5. Fast half-res edge-preserving guided filter on Cb, Cr (r_half=5 -> 21x21 effective)
-    // and Luma Y (r_half=1 -> 6x6 effective; full-res guide preserves 100% of sharp edges!)
+    // 5. Fast guided filter on Cb, Cr (quarter-res coefficients + full-res guide!) and half-res Luma Y
     let c_rad = if hw >= 16 && hh >= 16 { 5 } else { 1 };
     let y_rad = if hw >= 8 && hh >= 8 { 1 } else { 0 };
     let noise_lvl = (scale * 200.0) / (n_frames.max(1) as f32).sqrt();
     let luma_eps = (0.00050 * noise_lvl).clamp(0.00035, 0.0018);
 
-    // Run Cb, Cr, and Y half-res guided coefficient solves in parallel on 3 cores!
-    let ((a_cb, b_cb), (a_cr, b_cr), y_ab) = std::thread::scope(|sc| {
-        let h_cb = sc.spawn(|| guided_coeffs(&y_sub, &cb_sub, hw, hh, c_rad, 0.0022, false));
-        let h_cr = sc.spawn(|| guided_coeffs(&y_sub, &cr_sub, hw, hh, c_rad, 0.0022, false));
-        let y_ab = if y_rad > 0 {
-            Some(guided_coeffs(&y_sub, &y_sub, hw, hh, y_rad, luma_eps, true))
-        } else {
-            None
-        };
-        (h_cb.join().unwrap(), h_cr.join().unwrap(), y_ab)
-    });
+    let ((a_cb, b_cb), (a_cr, b_cr), (cw, ch, c_shift), y_ab) = guided_coeffs_all(&y_sub, &cb_sub, &cr_sub, hw, hh, c_rad, 0.0022, y_rad, luma_eps);
     drop(y_sub);
     drop(cb_sub);
     drop(cr_sub);
 
-    // 6. Apply half-res luma guided coefficients to full-res Y (4-way parallel)
-    let mut y_den = vec![0.0f32; w * h];
-    if let Some((a_y, b_y)) = y_ab {
-        let y_ref: &[f32] = &y_full;
-        let ay_ref: &[f32] = &a_y;
-        let by_ref: &[f32] = &b_y;
-        let rows_per = (h + n_threads - 1) / n_threads;
-        std::thread::scope(|sc| {
-            for (t, chunk) in y_den.chunks_mut(rows_per * w).enumerate() {
-                let y0 = t * rows_per;
-                let n_rows = chunk.len() / w;
-                sc.spawn(move || {
-                    for dy in 0..n_rows {
-                        let y = y0 + dy;
-                        let ro = y * w;
-                        let lro = dy * w;
-                        let sro = (y / 2).min(hh - 1) * hw;
-                        for x in 0..w {
-                            let sidx = sro + (x / 2).min(hw - 1);
-                            chunk[lro + x] = (ay_ref[sidx] * y_ref[ro + x] + by_ref[sidx]).clamp(0.0, 1.0);
-                        }
-                    }
-                });
-            }
-        });
+    // 6+7+8 FUSED: single-pass row-streaming guided luma + separable [1,2,1]/4 unsharp +
+    // guided Cb/Cr recombination -> RGB/RGBA output (4-way parallel, L1-resident 3-row ring!).
+    // Zero-init (calloc) avoids single-threaded 15 MB memset(0xff) when outputting RGB8!
+    let mut out = if bpp == 3 {
+        vec![0u8; w * h * 3]
     } else {
-        y_den.copy_from_slice(&y_full);
-    }
-
-    // 7. Fast 4-threaded separable [1, 2, 1]/4 Gaussian blur for thresholded unsharp mask
-    let mut y_blur = vec![0.0f32; w * h];
-    if w >= 4 && h >= 4 {
-        let mut h_tmp = vec![0.0f32; w * h];
-        let yd_ref: &[f32] = &y_den;
-        let rows_per = (h + n_threads - 1) / n_threads;
-        std::thread::scope(|sc| {
-            for (t, chunk) in h_tmp.chunks_mut(rows_per * w).enumerate() {
-                let y0 = t * rows_per;
-                let n_rows = chunk.len() / w;
-                sc.spawn(move || {
-                    for dy in 0..n_rows {
-                        let ro = (y0 + dy) * w;
-                        let lro = dy * w;
-                        chunk[lro] = 0.75 * yd_ref[ro] + 0.25 * yd_ref[ro + 1];
-                        for x in 1..w - 1 {
-                            chunk[lro + x] = 0.25 * yd_ref[ro + x - 1] + 0.5 * yd_ref[ro + x] + 0.25 * yd_ref[ro + x + 1];
-                        }
-                        chunk[lro + w - 1] = 0.25 * yd_ref[ro + w - 2] + 0.75 * yd_ref[ro + w - 1];
-                    }
-                });
-            }
-        });
-        let ht_ref: &[f32] = &h_tmp;
-        std::thread::scope(|sc| {
-            for (t, chunk) in y_blur.chunks_mut(rows_per * w).enumerate() {
-                let y0 = t * rows_per;
-                let n_rows = chunk.len() / w;
-                sc.spawn(move || {
-                    for dy in 0..n_rows {
-                        let y = y0 + dy;
-                        let ru = y.saturating_sub(1) * w;
-                        let r0 = y * w;
-                        let rd = (y + 1).min(h - 1) * w;
-                        let lro = dy * w;
-                        for x in 0..w {
-                            chunk[lro + x] = 0.25 * ht_ref[ru + x] + 0.5 * ht_ref[r0 + x] + 0.25 * ht_ref[rd + x];
-                        }
-                    }
-                });
-            }
-        });
-    } else {
-        y_blur.copy_from_slice(&y_den);
-    }
-
-    // 8. Recombine Y (sharpened) + guided Cb/Cr (with gentle shadow chroma roll-off) -> RGBA (4-way parallel)
-    let mut out = vec![255u8; w * h * 4];
-    let y0_ref: &[f32] = &y_full;
-    let yd_ref: &[f32] = &y_den;
-    let yb_ref: &[f32] = &y_blur;
+        vec![255u8; w * h * 4]
+    };
+    let y0_ref: &[u16] = &y_full;
+    let ay_ref: Option<&[f32]> = y_ab.as_ref().map(|(a, _)| a.as_slice());
+    let by_ref: Option<&[f32]> = y_ab.as_ref().map(|(_, b)| b.as_slice());
     let acb_ref: &[f32] = &a_cb;
     let bcb_ref: &[f32] = &b_cb;
     let acr_ref: &[f32] = &a_cr;
     let bcr_ref: &[f32] = &b_cr;
+    let do_blur = w >= 4 && h >= 4;
     let rows_per = (h + n_threads - 1) / n_threads;
+
     std::thread::scope(|sc| {
-        for (t, out_chunk) in out.chunks_mut(rows_per * w * 4).enumerate() {
+        for (t, out_chunk) in out.chunks_mut(rows_per * w * bpp).enumerate() {
             let y0 = t * rows_per;
-            let n_rows = out_chunk.len() / (w * 4);
+            let n_rows = out_chunk.len() / (w * bpp);
             sc.spawn(move || {
+                const INV_U16: f32 = 1.0 / 65535.0;
+                let eval_row = |y: usize, yd_buf: &mut [f32], hb_buf: &mut [f32]| {
+                    let y_row = &y0_ref[y * w..(y + 1) * w];
+                    if let (Some(ay), Some(by)) = (ay_ref, by_ref) {
+                        let sro = (y / 2).min(hh - 1) * hw;
+                        let ay_row = &ay[sro..sro + hw];
+                        let by_row = &by[sro..sro + hw];
+                        let pairs = w / 2;
+                        for sx in 0..pairs {
+                            let a = ay_row[sx] * INV_U16;
+                            let b = by_row[sx];
+                            let x = sx * 2;
+                            yd_buf[x] = (a * y_row[x] as f32 + b).max(0.0).min(1.0);
+                            yd_buf[x + 1] = (a * y_row[x + 1] as f32 + b).max(0.0).min(1.0);
+                        }
+                        if (w & 1) != 0 {
+                            let sx = hw - 1;
+                            yd_buf[w - 1] = (ay_row[sx] * INV_U16 * y_row[w - 1] as f32 + by_row[sx]).max(0.0).min(1.0);
+                        }
+                    } else {
+                        for x in 0..w {
+                            yd_buf[x] = y_row[x] as f32 * INV_U16;
+                        }
+                    }
+                    if do_blur {
+                        hb_buf[0] = 0.75 * yd_buf[0] + 0.25 * yd_buf[1];
+                        for x in 1..w - 1 {
+                            hb_buf[x] = 0.25 * yd_buf[x - 1] + 0.5 * yd_buf[x] + 0.25 * yd_buf[x + 1];
+                        }
+                        hb_buf[w - 1] = 0.25 * yd_buf[w - 2] + 0.75 * yd_buf[w - 1];
+                    } else {
+                        hb_buf.copy_from_slice(yd_buf);
+                    }
+                };
+
+                let mut yd_cur = vec![0.0f32; w];
+                let mut yd_nxt = vec![0.0f32; w];
+                let mut hb_up = vec![0.0f32; w];
+                let mut hb_cur = vec![0.0f32; w];
+                let mut hb_dn = vec![0.0f32; w];
+
+                if n_rows == 0 {
+                    return;
+                }
+                if y0 == 0 {
+                    eval_row(0, &mut yd_cur, &mut hb_cur);
+                    hb_up.copy_from_slice(&hb_cur);
+                } else {
+                    eval_row(y0 - 1, &mut yd_nxt, &mut hb_up);
+                    eval_row(y0, &mut yd_cur, &mut hb_cur);
+                }
+
+                let cwm1 = cw - 1;
+                let chm1 = ch - 1;
                 for dy in 0..n_rows {
                     let y = y0 + dy;
-                    let ro = y * w;
-                    let sub_ro = (y / 2).min(hh - 1) * hw;
-                    let out_row = &mut out_chunk[dy * w * 4..(dy + 1) * w * 4];
-                    for x in 0..w {
-                        let idx = ro + x;
-                        let yv0 = y0_ref[idx];
-                        let yd = yd_ref[idx];
-                        let det = yd - yb_ref[idx];
-                        let mag = (det.abs() - 0.005).max(0.0);
-                        let y_out = (yd + 0.80 * det.signum() * mag).clamp(0.0, 1.0);
-
-                        let sidx = sub_ro + (x / 2).min(hw - 1);
-                        let sat_w = ((y_out - 0.03) / 0.16).clamp(0.42, 1.0);
-                        let cb = (acb_ref[sidx] * yv0 + bcb_ref[sidx]) * sat_w;
-                        let cr = (acr_ref[sidx] * yv0 + bcr_ref[sidx]) * sat_w;
-
-                        let rf = (y_out + 1.402 * cr).clamp(0.0, 1.0);
-                        let gf = (y_out - 0.344136 * cb - 0.714136 * cr).clamp(0.0, 1.0);
-                        let bf = (y_out + 1.772 * cb).clamp(0.0, 1.0);
-                        let d = x * 4;
-                        out_row[d] = (rf * 255.0 + 0.5) as u8;
-                        out_row[d + 1] = (gf * 255.0 + 0.5) as u8;
-                        out_row[d + 2] = (bf * 255.0 + 0.5) as u8;
+                    if y + 1 < h {
+                        eval_row(y + 1, &mut yd_nxt, &mut hb_dn);
+                    } else {
+                        hb_dn.copy_from_slice(&hb_cur);
                     }
+
+                    let y_orig = &y0_ref[y * w..(y + 1) * w];
+                    let sub_ro = (y >> c_shift).min(chm1) * cw;
+                    let acb = &acb_ref[sub_ro..sub_ro + cw];
+                    let bcb = &bcb_ref[sub_ro..sub_ro + cw];
+                    let acr = &acr_ref[sub_ro..sub_ro + cw];
+                    let bcr = &bcr_ref[sub_ro..sub_ro + cw];
+                    let out_row = &mut out_chunk[dy * w * bpp..(dy + 1) * w * bpp];
+
+                    let step = 1usize << c_shift;
+                    let mut x = 0usize;
+                    let mut sx = 0usize;
+                    while x < w {
+                        let c_a_cb = acb[sx] * INV_U16;
+                        let c_b_cb = bcb[sx];
+                        let c_a_cr = acr[sx] * INV_U16;
+                        let c_b_cr = bcr[sx];
+                        let x_end = (x + step).min(w);
+                        while x < x_end {
+                            let yv0 = y_orig[x] as f32;
+                            let yd = yd_cur[x];
+                            let y_out = if do_blur {
+                                let y_blur = 0.25 * hb_up[x] + 0.5 * hb_cur[x] + 0.25 * hb_dn[x];
+                                let det = yd - y_blur;
+                                if det > 0.005 {
+                                    (yd + 0.80 * (det - 0.005)).min(1.0)
+                                } else if det < -0.005 {
+                                    (yd + 0.80 * (det + 0.005)).max(0.0)
+                                } else {
+                                    yd
+                                }
+                            } else {
+                                yd
+                            };
+
+                            let sat_w = ((y_out - 0.03) * (1.0 / 0.16)).max(0.42).min(1.0);
+                            let cb = (c_a_cb * yv0 + c_b_cb) * sat_w;
+                            let cr = (c_a_cr * yv0 + c_b_cr) * sat_w;
+
+                            let y255 = y_out * 255.0 + 0.5;
+                            let rf = (y255 + 357.51 * cr).max(0.0).min(255.0);
+                            let gf = (y255 - 87.75468 * cb - 182.10468 * cr).max(0.0).min(255.0);
+                            let bf = (y255 + 451.86 * cb).max(0.0).min(255.0);
+                            let d = x * bpp;
+                            out_row[d] = rf as u8;
+                            out_row[d + 1] = gf as u8;
+                            out_row[d + 2] = bf as u8;
+                            x += 1;
+                        }
+                        if sx < cwm1 {
+                            sx += 1;
+                        }
+                    }
+
+                    std::mem::swap(&mut yd_cur, &mut yd_nxt);
+                    std::mem::swap(&mut hb_up, &mut hb_cur);
+                    std::mem::swap(&mut hb_cur, &mut hb_dn);
                 }
             });
         }
@@ -2780,6 +3313,15 @@ mod real {
 
     impl Still {
         pub fn grab(nodes: &Nodes, settle: u32) -> Result<(u32, u32, Vec<u8>), String> {
+            Self::grab_fmt(nodes, settle, 4)
+        }
+
+        /// Fast path returning packed RGB8 directly (saves 5 MB + RGBA->RGB copy)
+        pub fn grab_rgb(nodes: &Nodes, settle: u32) -> Result<(u32, u32, Vec<u8>), String> {
+            Self::grab_fmt(nodes, settle, 3)
+        }
+
+        fn grab_fmt(nodes: &Nodes, settle: u32, bpp: usize) -> Result<(u32, u32, Vec<u8>), String> {
             let t_all = Instant::now();
             wait_sensor_suspend(nodes);
             let t_susp = t_all.elapsed();
@@ -2891,7 +3433,11 @@ mod real {
             };
             let t_bayer = t_bayer0.elapsed();
             let t_dev0 = Instant::now();
-            let pixels = develop_still_ev(bayer, w as usize, h as usize, nvm.as_ref(), n_frames, Some(&ae), true, ev);
+            let pixels = if bpp == 3 {
+                develop_still_ev_rgb(bayer, w as usize, h as usize, nvm.as_ref(), n_frames, Some(&ae), true, ev)
+            } else {
+                develop_still_ev(bayer, w as usize, h as usize, nvm.as_ref(), n_frames, Some(&ae), true, ev)
+            };
             eprintln!(
                 "camera_raw: still exp={} burst={} af={:?} cached={} susp={:.2}s mode={:.2}s open={:.2}s cap={:.2}s bayer={:.2}s dev={:.2}s",
                 ae.exposure,
