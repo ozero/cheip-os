@@ -1064,6 +1064,25 @@ fn main() {
         shell.set_wl_kb(true);
         ctx.advance(500);
         ctx.shot("chrome-keyboard");
+        // Japanese typing (only with a dictionary on the phone)
+        let kbd = ui.global::<cheip_shell::Kbd>();
+        shell.set_wl_latin(false);
+        kbd.set_ja_able(true);
+        ctx.advance(300);
+        ctx.shot("chrome-keyboard-ja-off");
+        kbd.set_ja(true);
+        ctx.advance(300);
+        ctx.shot("chrome-keyboard-ja");
+        kbd.set_reading("あしたのごごさんじにえきd".into());
+        kbd.set_cands(slint::ModelRc::new(slint::VecModel::from(["明日の午後３時に駅", "明日の五五３時に駅", "明日の", "あしたの", "足田野", "明日の午後", "あしたのごごさんじにえき", "明日", "足"].map(slint::SharedString::from).to_vec())));
+        ctx.advance(300);
+        ctx.shot("chrome-keyboard-ja-typing");
+        kbd.set_reading("".into());
+        shell.set_wl_latin(true);
+        ctx.advance(300);
+        ctx.shot("chrome-keyboard-ja-password");
+        kbd.set_ja(false);
+        kbd.set_ja_able(false);
         shell.set_wl_kb(false);
         shell.set_wl_app(false);
         ctx.advance(300);
