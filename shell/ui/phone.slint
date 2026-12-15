@@ -165,7 +165,7 @@ export component PhoneApp inherits Rectangle {
         property <length> match-h: Phone.matches.length > 0 && (!self.compact || root.land) ? 60px : 0px;
         property <length> key-w: min(112px, (self.kw - 2 * self.gap) / 3);
         property <length> kx0: self.kx + (self.kw - 3 * self.key-w - 2 * self.gap) / 2;
-        property <length> key-h: root.land ? min(72px, (self.height - 8px - 3 * self.gap) / 4) : max(30px, min(60px, (self.height - kp.disp-h - 12px - kp.match-h - kp.call-h - 20px - 3 * self.gap) / 4));
+        property <length> key-h: root.land ? min(72px, (self.height - 8px - 3 * self.gap) / 4) : max(30px, min(58px, (self.height - kp.disp-h - 12px - kp.match-h - kp.call-h - 36px - 3 * self.gap) / 4));
         // Numero composto
         Rectangle {
             x: 16px; y: 0px; width: kp.lw - 32px; height: kp.disp-h; border-radius: kp.disp-h * 0.4;
@@ -236,7 +236,7 @@ export component PhoneApp inherits Rectangle {
         // Chiama: grande pulsante squadrato come quello dell'Orologio
         Rectangle {
             property <bool> ready: Phone.dial != "";
-            x: (kp.lw - self.width) / 2; y: kp.height - kp.call-h - 10px;
+            x: (kp.lw - self.width) / 2; y: kp.height - kp.call-h - 24px;
             width: kp.call-h * 2; height: kp.call-h;
             border-radius: cta.pressed ? 20px : 36px;
             background: ready ? Theme.primary : Theme.container-high;
@@ -245,6 +245,12 @@ export component PhoneApp inherits Rectangle {
             accessible-role: button; accessible-label: @tr("Call");
             Icon { d: Icons.phone-f; tint: ready ? Theme.on-primary : Theme.on-surface-variant; size: 30px; }
             cta := TouchArea { clicked => { if (Phone.dial != "") { Phone.call(Phone.dial); } } }
+        }
+        Text {
+            x: 16px; y: kp.height - 18px; width: kp.lw - 32px; height: 16px;
+            text: @tr("No emergency calls (110/118/119)");
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
     }
 
