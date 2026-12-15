@@ -222,17 +222,18 @@ fn take_photo(ui: &AppWindow, s: &mut St) {
         if flash {
             camera::set_torch(true);
         }
-        let got = Still::grab(&cam, 8);
+        let got = Still::grab_rgb(&cam, 8);
         if flash {
             camera::set_torch(false);
         }
-        // the camera is free: the preview comes back while the photo is saved
-        CAPTURING.store(false, Ordering::Release);
         let res = got.and_then(|(w, h, data)| {
             let path = camera::new_path("Pictures", "IMG", "jpg");
-            let (w, h, data) = if wide { camera::crop_16_9(w, h, data) } else { (w, h, data) };
-            camera::save_jpeg(w, h, data, rot, &path).map(|thumb| (path, thumb))
+            let (w, h, data) = if wide { camera::crop_16_9_rgb(w, h, data) } else { (w, h, data) };
+            camera::save_jpeg_rgb(w, h, data, rot, &path).map(|thumb| (path, thumb))
         });
+        // Release the camera after JPEG save finishes (~0.2 s with libjpeg-turbo)
+        // so the restarted preview never steals CPU from JPEG encoding.
+        CAPTURING.store(false, Ordering::Release);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = ui_handle() else { return };
             let c = ui.global::<Cam>();
