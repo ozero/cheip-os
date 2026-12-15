@@ -5,19 +5,22 @@ RM-1027: MSM8926 (Snapdragon 400, four Cortex-A7), 1 GB RAM, Adreno 305,
 the Lumia 735, so it runs the 735's kernel, BootShim and lk1st unchanged;
 only the device tree is its own. Status: **port**, tested on 0.6.35.
 
-| Works | Not yet |
+| Works | Not yet / limits |
 |---|---|
-| Display (480×854, GPU) | Modem, suspend |
+| Display (480×854, GPU) | Emergency calls (`110` / `118` / `119` / `112` / `911` are blocked and unsupported) |
 | Touch (Synaptics, I2C5) | Proximity (the touchscreen's, no Linux driver) |
-| Four cores | Headphones, microphone (untested) |
-| Auto-rotate (KX022 accelerometer) | Bluetooth pairing (untested) |
-| Rear camera (5 MP SMIA + AF, photos & video) | |
+| Four cores | Bluetooth call audio (HFP/SCO), call hold / second call |
+| Auto-rotate (KX022 accelerometer) | VoLTE checked only on Rakuten Mobile (`440-11`, Japan); other carriers untested |
+| Rear camera (5 MP SMIA + AF, photos & video) | Automatic brightness (no light sensor) |
 | Charging; battery level from the voltage, as on the 735 | |
-| Speaker (the 735's sound card) | |
+| Speaker, earpiece, microphone (the 735's sound card) | |
 | Vibration (LDO28) | |
 | Power and volume keys | |
 | USB network, SSH | |
-| Wi-Fi | |
+| Wi-Fi, Bluetooth media audio | |
+| Mobile data, SMS receive, GPS with XTRA (`cheip-xtra`) | |
+| Automatic sleep (`s2idle`) with modem wake (`cheip_wake.ko`) | |
+| VoLTE calls over userspace IMS (`phone/` -> `cheip-phone`, AMR / AMR-WB) | |
 
 ## Install
 
@@ -69,6 +72,114 @@ default" on the install page.
   636 ACPI MADT has the same parking mailboxes (0x301000 + n * 0x1000).
 - [`build.sh`](build.sh): puts that tree in the boot partition of the shared
   image.
+- [`pkg/`](pkg/): device package definition (`APKBUILD`) and scripts/rules:
+  - `cheip-sleep`: `s2idle` suspend helper (stays awake on USB/charger, audio,
+    package installs, or while `/run/cheip-phone.lock` is held).
+  - `cheip-modem-setup`: copies the saved mobile APN and sets data-centric mode
+    before the modem radio starts.
+  - `cheip-xtra`: downloads and injects Qualcomm XTRA satellite prediction data
+    over QMI LOC for faster first GPS fixes.
+  - `cheip-phone.initd` and `78-cheip-ims.rules`: OpenRC service and udev rule
+    (keeps ModemManager off `DATA6_CNTL`) for the Rust VoLTE daemon in `phone/`.
+
+## Building the full 636 stack (`rm1027-phone`)
+
+The branch `rm1027-phone` stacks the sleep, XTRA, and userspace VoLTE changes
+on top of the shared 636 fixes. (Optional: merge branch `japanese-input` before
+building the shell if you also want the Japanese romaji IME; place the five Igo
+dictionary files in `/usr/share/cheip/ime/ja/` on the phone.)
+
+### 1. Cross-compile `cheip-shell` (armv7)
+
+Using the repository's cross-compilation helper and an Alpine `armv7` sysroot:
+
+```sh
+CHEIP_FEATURES=device sh scripts/cross-shell.sh <path/to/armv7-sysroot> /tmp/cheip-shell strip
+```
+
+On the phone, install to `/usr/bin/cheip-shell` and grant raw I/O capability
+for the MDP display pipe before restarting:
+
+```sh
+doas install -m 0755 /tmp/cheip-shell /usr/bin/cheip-shell
+doas setcap cap_sys_rawio+ep /usr/bin/cheip-shell
+doas rc-service cheip-shell restart
+```
+
+### 2. Cross-compile `cheip-phone` (Rust VoLTE/IMS daemon, armv7)
+
+`cheip-phone` loads `libasound.so.2`, `libopencore-amrnb.so.0`,
+`libopencore-amrwb.so.0`, and `libvo-amrwbenc.so.0` at runtime via `dlopen` (all
+are already shipped in the Cheip OS image), so no extra `-dev` headers are
+needed in the sysroot:
+
+```sh
+SYSROOT=$(readlink -f <path/to/armv7-sysroot>)
+. scripts/cross-env.sh
+(cd phone && cargo build --release --target "$RTARGET" --bin cheip-phone)
+cp "phone/target/$RTARGET/release/cheip-phone" /tmp/cheip-phone
+llvm-strip /tmp/cheip-phone
+```
+
+On the phone:
+
+```sh
+doas install -m 0755 /tmp/cheip-phone /usr/libexec/cheip/cheip-phone
+doas install -m 0755 devices/microsoft-moneypenny-lte/pkg/cheip-phone.initd /etc/init.d/cheip-phone
+doas install -m 0644 devices/microsoft-moneypenny-lte/pkg/78-cheip-ims.rules /etc/udev/rules.d/78-cheip-ims.rules
+doas udevadm control --reload
+doas rc-service cheip-phone start
+# Optional: enable on boot after verifying calls
+# doas rc-update add cheip-phone default
+```
+
+### 3. Build `cheip_wake.ko` (modem wake module for sleep)
+
+Build against the exact kernel tree/version running on the phone (checked on
+`6.16.12-r6039`, Alpine `edge` clang/lld):
+
+```sh
+make -C <path/to/phone-linux-tree> M="$PWD/kernel/wake" ARCH=arm LLVM=1 W=1 modules
+llvm-strip --strip-debug -R .BTF -R .BTF.ext -R .BTF.base kernel/wake/cheip_wake.ko
+```
+
+On the phone (replace `<kver>` with `uname -r`):
+
+```sh
+doas install -Dm644 cheip_wake.ko "/lib/modules/<kver>/extra/cheip/cheip_wake.ko"
+doas depmod -a
+```
+
+### 4. Install device helpers and system scripts
+
+Install the scripts from `devices/microsoft-moneypenny-lte/pkg/` (same paths as
+`pkg/APKBUILD`) and the updated `system/cheip-helper` / `system/cheip-firmware`
+/ `system/cheip-sim-activate`:
+
+```sh
+doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra /usr/libexec/cheip/
+doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
+```
+
+### 5. Host tests
+
+```sh
+(cd phone && cargo test)
+(cd shell && cargo test --no-default-features --features screens --lib)
+python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_modem_setup.py
+python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
+(cd devices/microsoft-moneypenny-lte/pkg && python3 -m unittest test_cheip_sleep)
+```
+
+### Safety & limits
+
+- **No emergency calls**: `110` / `118` / `119` / `112` / `911` are blocked in
+  both `cheip-shell` and `cheip-phone`. Do not rely on this phone as your only
+  phone.
+- **Read-only EFS**: `rmtfs` stays read-only (`-r`). Nothing is written to the
+  modem's EFS partitions.
+- **Checked environment (2026-12-15)**: Lumia 636 (RM-1027), kernel
+  `6.16.12-r6039`, Rakuten Mobile (`440-11`, eSIM.me). No maintenance promise.
 
 ## Known issues
 
