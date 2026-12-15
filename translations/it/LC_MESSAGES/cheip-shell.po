@@ -3794,23 +3794,47 @@ msgstr "Fotocamera fermata"
 msgid "Open a folder"
 msgstr "Apri una cartella"
 
-#: shell/src/ctl_comm.rs:594
+#: shell/src/ctl_comm.rs:539
+msgid "Calls are not ready yet"
+msgstr "Le chiamate non sono ancora pronte"
+
+#: shell/src/ctl_comm.rs:540
+msgid "Call failed"
+msgstr "Chiamata non riuscita"
+
+#: shell/src/ctl_comm.rs:629
 msgid "Modem not available, message not sent"
 msgstr "Modem non disponibile, messaggio non inviato"
 
-#: shell/src/ctl_comm.rs:616
+#: shell/src/ctl_comm.rs:651
 msgid "Sending failed"
 msgstr "Invio non riuscito"
 
-#: shell/src/ctl_comm.rs:716
+#: shell/src/ctl_comm.rs:751
 msgid "Message copied"
 msgstr "Messaggio copiato"
 
-#: shell/src/ctl_comm.rs:716
+#: shell/src/ctl_comm.rs:751
 msgid "Messages copied"
 msgstr "Messaggi copiati"
 
-#: shell/src/ctl_comm.rs:736
+#: shell/src/ctl_comm.rs:820
+msgid "Restart phone for calls"
+msgstr "Riavvia il telefono per le chiamate"
+
+#: shell/src/ctl_comm.rs:822 shell/src/ctl_comm.rs:831
+msgid "Calls unavailable"
+msgstr "Chiamate non disponibili"
+
+#: shell/src/ctl_comm.rs:832
+msgid "Restart the phone to restore calls"
+msgstr "Riavvia il telefono per ripristinare le chiamate"
+
+#: shell/src/ctl_comm.rs:842
+msgid "Modem not available"
+msgstr "Modem non disponibile"
+
+#: shell/src/ctl_comm.rs:773
 msgid "SIM unlocked"
 msgstr "SIM sbloccata"
 

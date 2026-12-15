@@ -358,6 +358,82 @@ pub struct Call {
     pub state: String,
 }
 
+/// Control socket of the userspace VoLTE/IMS daemon (`cheip-phone`).
+pub const IMS_SOCK: &str = "/run/cheip-phone/ctl.sock";
+
+pub fn is_ims_call(path: &str) -> bool {
+    path.starts_with("ims:")
+}
+
+pub fn ims_available() -> bool {
+    std::path::Path::new(IMS_SOCK).exists()
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImsStatus {
+    pub present: bool,
+    pub ready: bool,
+    pub modem_failed: bool,
+    pub state: String,
+    pub call: Option<Call>,
+}
+
+pub fn parse_ims_status(line: &str) -> Option<ImsStatus> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let state = v.get("state").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let call = v.get("call").and_then(|c| {
+        if c.is_null() {
+            return None;
+        }
+        Some(Call {
+            path: c.get("id")?.as_str()?.to_string(),
+            number: c.get("number").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            incoming: c.get("incoming").and_then(|x| x.as_bool()).unwrap_or(false),
+            state: c.get("state").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        })
+    });
+    Some(ImsStatus {
+        present: true,
+        ready: state == "ready",
+        modem_failed: state == "modem_failed",
+        state,
+        call,
+    })
+}
+
+#[cfg(unix)]
+fn ims_rpc(req: &serde_json::Value) -> Option<serde_json::Value> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+    if !std::path::Path::new(IMS_SOCK).exists() {
+        return None;
+    }
+    let mut s = UnixStream::connect(IMS_SOCK).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
+    let mut line = serde_json::to_string(req).ok()?;
+    line.push('\n');
+    s.write_all(line.as_bytes()).ok()?;
+    let mut resp = String::new();
+    BufReader::new(s).read_line(&mut resp).ok()?;
+    serde_json::from_str(resp.trim()).ok()
+}
+
+#[cfg(not(unix))]
+fn ims_rpc(_req: &serde_json::Value) -> Option<serde_json::Value> {
+    None
+}
+
+pub fn ims_status() -> ImsStatus {
+    let req = serde_json::json!({"cmd": "status"});
+    let Some(v) = ims_rpc(&req) else { return ImsStatus::default() };
+    parse_ims_status(&v.to_string()).unwrap_or_default()
+}
+
 pub fn call_from(path: &str, kv: &HashMap<String, String>) -> Call {
     let get = |k: &str| kv.get(k).cloned().unwrap_or_default();
     Call {
@@ -369,6 +445,10 @@ pub fn call_from(path: &str, kv: &HashMap<String, String>) -> Call {
 }
 
 pub fn calls() -> Vec<Call> {
+    let ims = ims_status();
+    if ims.present {
+        return ims.call.into_iter().collect();
+    }
     let Some(list) = mmcli(&["-m", "any", "--voice-list-calls"]) else { return vec![] };
     parse_paths(&list, "Call")
         .into_iter()
@@ -376,44 +456,88 @@ pub fn calls() -> Vec<Call> {
         .collect()
 }
 
-/// Avvia una chiamata, restituisce il percorso D-Bus
-pub fn dial(number: &str) -> Option<String> {
+/// Starts a call and returns its call path or a short error code.
+pub fn dial_checked(number: &str) -> Result<String, &'static str> {
     let clean: String = number.chars().filter(|c| c.is_ascii_digit() || *c == '+' || *c == '*' || *c == '#').collect();
     if clean.is_empty() {
-        return None;
+        return Err("invalid_number");
     }
-    let out = mmcli(&["-m", "any", &format!("--voice-create-call=number={clean}")])?;
-    let path = parse_paths(&out, "Call").into_iter().next()?;
-    mmcli(&["-o", &path, "--start"])?;
-    Some(path)
+    if let Some(v) = ims_rpc(&serde_json::json!({"cmd": "dial", "number": clean})) {
+        if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+            if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                return Ok(id.to_string());
+            }
+        }
+        return Err(match v.get("error").and_then(|x| x.as_str()).unwrap_or("") {
+            "emergency_unsupported" => "emergency_unsupported",
+            "not_registered" => "not_registered",
+            "busy" => "busy",
+            _ => "dial_failed",
+        });
+    }
+    let out = mmcli(&["-m", "any", &format!("--voice-create-call=number={clean}")]).ok_or("dial_failed")?;
+    let path = parse_paths(&out, "Call").into_iter().next().ok_or("dial_failed")?;
+    mmcli(&["-o", &path, "--start"]).ok_or("dial_failed")?;
+    Ok(path)
+}
+
+/// Avvia una chiamata, restituisce il percorso D-Bus
+pub fn dial(number: &str) -> Option<String> {
+    dial_checked(number).ok()
 }
 
 pub fn accept(path: &str) -> bool {
+    if is_ims_call(path) {
+        return ims_rpc(&serde_json::json!({"cmd": "answer", "id": path}))
+            .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+    }
     mmcli(&["-o", path, "--accept"]).is_some()
 }
 
 /// A keypad tone during the call (IVR menus)
 pub fn dtmf(path: &str, tone: &str) -> bool {
+    if is_ims_call(path) {
+        return ims_rpc(&serde_json::json!({"cmd": "dtmf", "id": path, "tone": tone}))
+            .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+    }
     mmcli(&["-o", path, &format!("--send-dtmf={tone}")]).is_some()
 }
 
 /// Puts the active call on hold, or brings the held one back
 /// (ModemManager: hold the active calls, take the held or waiting one)
 pub fn hold_swap() {
+    if ims_available() {
+        return;
+    }
     let _ = mmcli(&["-m", "any", "--voice-hold-and-accept"]);
 }
 
 /// Microphone off during a call
 pub fn set_mic_mute(on: bool) {
+    if ims_available() {
+        let _ = ims_rpc(&serde_json::json!({"cmd": "mute", "on": on}));
+        return;
+    }
     crate::voice::mute(on);
 }
 
 /// Loudspeaker or earpiece during a call
 pub fn set_speaker(on: bool) {
+    if ims_available() {
+        let _ = ims_rpc(&serde_json::json!({"cmd": "speaker", "on": on}));
+        return;
+    }
     crate::voice::route(on);
 }
 
 pub fn hangup(path: &str) -> bool {
+    if is_ims_call(path) {
+        return ims_rpc(&serde_json::json!({"cmd": "hangup", "id": path}))
+            .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+            .unwrap_or(false);
+    }
     mmcli(&["-o", path, "--hangup"]).is_some()
 }
 
@@ -763,5 +887,20 @@ mod apn_tests {
         }
         assert!(super::login_valid("") && super::login_valid("mio@iij"));
         assert!(!super::login_valid("a b") && !super::login_valid("a,b") && !super::login_valid("it's"));
+    }
+
+    #[test]
+    fn parses_ims_status() {
+        let s = super::parse_ims_status(
+            r#"{"ok":true,"state":"ready","reason":"","call":{"id":"ims:1","number":"+8190","incoming":true,"state":"ringing-in","muted":false,"speaker":false}}"#,
+        )
+        .unwrap();
+        assert!(s.present && s.ready && !s.modem_failed);
+        let c = s.call.unwrap();
+        assert_eq!(c.path, "ims:1");
+        assert!(c.incoming && c.state == "ringing-in");
+
+        let f = super::parse_ims_status(r#"{"ok":true,"state":"modem_failed","reason":"modem_failed","call":null}"#).unwrap();
+        assert!(f.present && !f.ready && f.modem_failed && f.call.is_none());
     }
 }
