@@ -132,17 +132,38 @@ pub fn set_location(on: bool) -> bool {
     }
 }
 
+/// What ModemManager says about the position
+#[derive(Debug, PartialEq)]
+pub enum Fix {
+    At(f64, f64),
+    /// it runs the modem, its GPS has no position yet
+    NotYet,
+    /// it does not run the modem (no SIM: it gives up on it)
+    NoModemManager,
+}
+
+/// `out`: `mmcli -m any --location-get -K`, None if it failed
+pub fn from_mm(out: Option<&str>) -> Fix {
+    let Some(out) = out else { return Fix::NoModemManager };
+    let kv = parse_kv(out);
+    let num = |k: &str| kv.get(k).and_then(|v| v.parse::<f64>().ok());
+    match (num("modem.location.gps.latitude"), num("modem.location.gps.longitude")) {
+        (Some(a), Some(b)) if a != 0.0 || b != 0.0 => Fix::At(a, b),
+        _ => Fix::NotYet,
+    }
+}
+
 /// The last fix, if the GPS has one: (latitude, longitude). Through
 /// ModemManager when it runs the modem; without a SIM it gives up on the
-/// modem, and the GPS is asked directly (cheip-helper modem gps-on)
+/// modem, and the GPS is asked directly (cheip-helper modem gps-on). Never
+/// both: a second LOC session made turning ModemManager's GPS on fail with
+/// "LOC service: timeout", and it stayed off (phone, 12/15)
 pub fn location() -> Option<(f64, f64)> {
-    let mm = || -> Option<(f64, f64)> {
-        let kv = parse_kv(&mmcli(&["-m", "any", "--location-get", "-K"])?);
-        let lat: f64 = kv.get("modem.location.gps.latitude")?.parse().ok()?;
-        let lon: f64 = kv.get("modem.location.gps.longitude")?.parse().ok()?;
-        Some((lat, lon))
-    };
-    mm().filter(|(a, b)| *a != 0.0 || *b != 0.0).or_else(gnss)
+    match from_mm(mmcli(&["-m", "any", "--location-get", "-K"]).as_deref()) {
+        Fix::At(a, b) => Some((a, b)),
+        Fix::NotYet => None,
+        Fix::NoModemManager => gnss(),
+    }
 }
 
 /// The GPS without ModemManager: asked to run (again) at most once a
@@ -207,6 +228,19 @@ mod gnss_tests {
         assert!((la - 45.7255).abs() < 1e-3 && (lo - 8.629).abs() < 1e-3);
         assert!(super::nmea_fix("$GPGGA,,,,,,0,,,,,,,,*66").is_none());
         assert!(super::nmea_fix("$GPRMC,,V,,,,,,,,,,N*53").is_none());
+    }
+
+    #[test]
+    fn modem_manager_answering_without_a_fix_is_no_fix_yet() {
+        // the GPS straight over QMI only when ModemManager does not run the
+        // modem: a second LOC session made turning its GPS on fail (12/15)
+        let none = "modem.location.gps.latitude : --\nmodem.location.gps.longitude : --";
+        assert_eq!(super::from_mm(Some(none)), super::Fix::NotYet);
+        let zero = "modem.location.gps.latitude : 0\nmodem.location.gps.longitude : 0";
+        assert_eq!(super::from_mm(Some(zero)), super::Fix::NotYet);
+        let here = "modem.location.gps.latitude : 45.7255\nmodem.location.gps.longitude : 8.629";
+        assert_eq!(super::from_mm(Some(here)), super::Fix::At(45.7255, 8.629));
+        assert_eq!(super::from_mm(None), super::Fix::NoModemManager);
     }
 }
 
