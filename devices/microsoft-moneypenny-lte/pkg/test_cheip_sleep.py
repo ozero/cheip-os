@@ -81,6 +81,14 @@ class Phone:
     def modem(self, state):
         self.write("modem-state", state + "\n")
 
+    def pmic_usb(self, value):
+        # the PMIC regmap in debugfs: one "rrrr: vv\n" line per register
+        d = os.path.join(self.t, "sys/kernel/debug/regmap/0-00")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "registers"), "wb") as f:
+            f.seek(0x1310 * 9)
+            f.write(f"1310: {value}\n".encode())
+
     def naps(self, *lines):
         self.write("naps", "".join(line + "\n" for line in lines))
 
@@ -193,6 +201,31 @@ class Sleep(unittest.TestCase):
         self.p.naps(f"100 echo powered > {self.p.t}/sys/class/udc/ci_hdrc.0/state")
         self.p.run()
         self.assertEqual(self.p.sleeps(), [600])
+
+    def test_controller_stuck_configured_but_no_usb_power_sleeps(self):
+        # 16 Dec: the cable pulled out of a computer, the controller kept
+        # saying "configured" and the phone stayed awake for 70 minutes.
+        # The PMIC's usb-valid line (0x1310 bit 1) says there is no cable
+        self.p.write("sys/class/udc/ci_hdrc.0/state", "configured\n")
+        self.p.pmic_usb("01")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps()[:1], [600])
+        self.assertIn("no power on USB", self.p.read("var/log/cheip-sleep.txt"))
+
+    def test_usb_power_confirms_the_cable(self):
+        self.p.write("sys/class/udc/ci_hdrc.0/state", "configured\n")
+        self.p.pmic_usb("03")
+        self.p.run()
+        self.assertEqual(self.p.code, 3)
+        self.assertIn("plugged in", self.p.out)
+
+    def test_charger_says_online_but_no_usb_power_sleeps(self):
+        self.p.write("sys/class/power_supply/usb/online", "1\n")
+        self.p.pmic_usb("00")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps()[:1], [600])
 
     def test_no_alarm_left_behind(self):
         self.p.naps("100", "200")

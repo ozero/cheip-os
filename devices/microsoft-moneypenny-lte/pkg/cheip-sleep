@@ -59,21 +59,46 @@ if command -v mmcli >/dev/null && timeout 5 mmcli -m any -K 2>/dev/null | grep -
 	fi
 fi
 
+# A cable, as the charger driver or the USB controller sees it
+cable() {
+	for p in /sys/class/power_supply/*; do
+		[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
+		[ "$(cat "$p/online" 2>/dev/null)" != 1 ] || return 0
+	done
+	# The charger driver sees a cable go but not come back (no usb-valid
+	# interrupt on the 636, 12/15): the USB controller sees it. With the
+	# cable out it says "suspended", never "not attached"
+	for u in /sys/class/udc/*/state; do
+		case "$(cat "$u" 2>/dev/null)" in ""|"not attached"|suspended) ;; *) return 0 ;; esac
+	done
+	return 1
+}
+
+# Power on the USB connector, from the PMIC itself: the usb-valid line of the
+# charger's USB path (0x1310 bit 1; 03 with a cable in, 16 Dec). One line of
+# the regmap in debugfs, "1310: vv": never the whole file, that reads all
+# 65536 addresses and froze the phone (cheip-charge). Unreadable: yes, as
+# before this check
+usb_power() {
+	v=$(dd if=/sys/kernel/debug/regmap/0-00/registers bs=9 skip=$((0x1310)) count=1 2>/dev/null)
+	case "$v" in "1310: "[0-9a-f][0-9a-f]) ;; *) return 0 ;; esac
+	[ $((0x${v#1310: } & 2)) -ne 0 ]
+}
+
 # Something that needs the phone awake now: its reason, or nothing
 needed() {
 	[ -e /run/cheip-screen-off ] || { echo "the screen is on"; return; }
 	# On a cable (charger or computer): nothing to save, and USB stays usable
-	if [ ! -e /var/lib/cheip/sleep-plugged ]; then
-		for p in /sys/class/power_supply/*; do
-			[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
-			[ "$(cat "$p/online" 2>/dev/null)" != 1 ] || { echo "plugged in"; return; }
-		done
-		# The charger driver sees a cable go but not come back (no usb-valid
-		# interrupt on the 636, 12/15): the USB controller sees it. With the
-		# cable out it says "suspended", never "not attached"
-		for u in /sys/class/udc/*/state; do
-			case "$(cat "$u" 2>/dev/null)" in ""|"not attached"|suspended) ;; *) echo "plugged in"; return ;; esac
-		done
+	if [ ! -e /var/lib/cheip/sleep-plugged ] && cable; then
+		# Both can stay "in" after the cable went: the controller kept saying
+		# "configured" for 70 minutes on 16 Dec. The PMIC's own line decides
+		if usb_power; then
+			rm -f /run/cheip-usb-gone
+			echo "plugged in"; return
+		elif [ ! -e /run/cheip-usb-gone ]; then
+			: > /run/cheip-usb-gone
+			note "cable seen, but no power on USB: taken as out"
+		fi
 	fi
 	# Anything playing or recording, on the phone or on Bluetooth headphones
 	# (their stream never shows in /proc/asound)
