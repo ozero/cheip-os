@@ -14,6 +14,7 @@ only the device tree is its own. Status: **port**, tested on 0.6.35.
 | Rear camera (5 MP SMIA + AF, photos & video; optional VFE 4.0 HW ISP + Adreno 305B GPU preview/NR/HDR) | Automatic brightness (no light sensor) |
 | Charging; battery level from the voltage, as on the 735 | |
 | Speaker, earpiece, microphone (the 735's sound card) | |
+| Headphones: sound moves on plug in / out (`cheip-jack`, kernel patch 0018) | Headset microphone not switched; a plug during a call is not followed |
 | Vibration (LDO28) | |
 | Power and volume keys | |
 | USB network, SSH | |
@@ -243,6 +244,14 @@ python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
 - The sound card ("Lumia 735") registers about two minutes after boot;
   sounds before that are silent. The volume slider plays no sample; the
   ringtone list does.
+- Headphone jack: the 735's codec driver has no plug detection; kernel
+  patch `0018` adds it on the codec interrupt (TLMM GPIO 68, plug state in
+  codec register 0x14B) as the input device "WCD9306 Headset Jack".
+  `cheip-jack` waits for the boot sound setup, then moves the sound between
+  speaker and headphones with the UCM HiFi controls. Checked 16 Dec 2026
+  (RM-1027, 0.6.35-r0, kernel 6.16.12-r6039 with 0018 as a module): music
+  follows plug in / out, volume keys work. A plug left in at boot and one
+  moved during sleep are handled in the code but not yet seen on the phone.
 - The tree is stored as `qcom-msm8926-microsoft-superman-lte.dtb`, the name
   `extlinux.conf`, `cheip-bootfix` and `cheip-helper` expect. A kernel
   update over the air brings the stock 735 tree back and `cheip-bootfix`
