@@ -668,6 +668,8 @@ pub struct Af {
 enum AfPhase {
     Coarse(Vec<i32>, usize),
     Fine(Vec<i32>, usize),
+    /// Fast 5 MP micro-AF around a preview-locked focus hint
+    Micro { pts: Vec<i32>, idx: usize, center: i32, ext_left: u8 },
     /// Moving to the final parabolic peak and waiting for the VCM to settle
     Settling(u8),
     Locked,
@@ -678,6 +680,15 @@ enum AfPhase {
 const AF_SETTLE: u8 = 2;
 
 impl Af {
+    fn coarse_points(min_pos: i32, max_pos: i32) -> Vec<i32> {
+        // 8 coarse points spanning min_pos..max_pos (~73 steps apart on Lumia 636)
+        // so both infinity and near targets bracket tightly without skipping peaks.
+        let steps = 8usize;
+        (0..steps)
+            .map(|i| min_pos + (max_pos - min_pos) * i as i32 / (steps as i32 - 1))
+            .collect()
+    }
+
     pub fn new(initial_pos: Option<i32>, max_pos: i32) -> Self {
         Self::with_range(initial_pos, 150, max_pos)
     }
@@ -685,11 +696,7 @@ impl Af {
     pub fn with_range(initial_pos: Option<i32>, min_pos: i32, max_pos: i32) -> Self {
         let max_pos = max_pos.clamp(60, 1023);
         let min_pos = min_pos.clamp(0, max_pos - 40);
-        // 6 coarse points spanning min_pos..max_pos (~90 steps apart, locks in ~20 frames)
-        let steps = 6usize;
-        let coarse: Vec<i32> = (0..steps)
-            .map(|i| min_pos + (max_pos - min_pos) * i as i32 / (steps as i32 - 1))
-            .collect();
+        let coarse = Self::coarse_points(min_pos, max_pos);
         let pos = initial_pos.unwrap_or(coarse[0]).clamp(0, max_pos);
         Af {
             phase: AfPhase::Coarse(coarse, 0),
@@ -700,6 +707,35 @@ impl Af {
             best_score: -1.0,
             fine_samples: Vec::new(),
             wait: AF_SETTLE,
+            hold: 0,
+        }
+    }
+
+    /// Fast full-resolution micro-AF around a preview-locked focus position.
+    /// Assumes the VCM has already been commanded to `center` before stream start
+    /// (`wait = 0` on the first sample), sweeps `[center, center - 18, center + 18]`,
+    /// extends up to 2 steps outward if an endpoint clearly improves sharpness, and
+    /// refines to the 3-point parabolic peak.
+    pub fn micro_around(center: i32, min_pos: i32, max_pos: i32) -> Self {
+        let max_pos = max_pos.clamp(60, 1023);
+        let min_pos = min_pos.clamp(0, max_pos - 40);
+        let c = center.clamp(min_pos, max_pos);
+        let mut pts = vec![c];
+        for d in [-18i32, 18] {
+            let p = (c + d).clamp(min_pos, max_pos);
+            if !pts.contains(&p) {
+                pts.push(p);
+            }
+        }
+        Af {
+            phase: AfPhase::Micro { pts, idx: 0, center: c, ext_left: 2 },
+            min_pos,
+            max_pos,
+            pos: c,
+            best_pos: c,
+            best_score: -1.0,
+            fine_samples: Vec::new(),
+            wait: 0,
             hold: 0,
         }
     }
@@ -757,15 +793,17 @@ impl Af {
                     self.wait = AF_SETTLE;
                     return Some(next);
                 }
-                // Fine sweep around coarse peak: -40, -20, +20, +40 (parabolic peak interpolates within ±5)
+                // Fine sweep around coarse peak: -36, -18, +18, +36 (parabolic peak interpolates within ±4)
                 let base = self.best_pos;
                 self.fine_samples.clear();
                 self.fine_samples.push((base, self.best_score));
-                let fpts: Vec<i32> = [-40, -20, 20, 40]
-                    .into_iter()
-                    .map(|d| (base + d).clamp(0, self.max_pos))
-                    .filter(|&p| p != base)
-                    .collect();
+                let mut fpts: Vec<i32> = Vec::with_capacity(4);
+                for d in [-36i32, -18, 18, 36] {
+                    let p = (base + d).clamp(self.min_pos, self.max_pos);
+                    if p != base && !fpts.contains(&p) {
+                        fpts.push(p);
+                    }
+                }
                 if let Some(&first) = fpts.first() {
                     self.phase = AfPhase::Fine(fpts, 0);
                     self.pos = first;
@@ -800,6 +838,55 @@ impl Af {
                     Some(peak)
                 }
             }
+            AfPhase::Micro { mut pts, idx, center, ext_left } => {
+                let cur = pts[idx];
+                self.fine_samples.push((cur, score));
+                if score > self.best_score {
+                    self.best_score = score;
+                    self.best_pos = cur;
+                }
+                if idx + 1 < pts.len() {
+                    let next = pts[idx + 1];
+                    self.phase = AfPhase::Micro { pts, idx: idx + 1, center, ext_left };
+                    self.pos = next;
+                    self.wait = AF_SETTLE;
+                    return Some(next);
+                }
+                // If the best sample sits on an outer edge and beats center noticeably,
+                // step one notch further (up to 2 extensions) to bracket the true peak.
+                if ext_left > 0 {
+                    let min_s = self.fine_samples.iter().map(|&(p, _)| p).min().unwrap_or(center);
+                    let max_s = self.fine_samples.iter().map(|&(p, _)| p).max().unwrap_or(center);
+                    let center_sc = self.fine_samples.iter().find(|&&(p, _)| p == center).map(|&(_, s)| s).unwrap_or(0.0);
+                    let ext_pos = if self.best_pos == min_s && self.best_pos > self.min_pos && self.best_score > center_sc * 1.05 {
+                        Some((self.best_pos - 18).max(self.min_pos))
+                    } else if self.best_pos == max_s && self.best_pos < self.max_pos && self.best_score > center_sc * 1.05 {
+                        Some((self.best_pos + 18).min(self.max_pos))
+                    } else {
+                        None
+                    };
+                    if let Some(next) = ext_pos.filter(|p| !pts.contains(p)) {
+                        pts.push(next);
+                        self.phase = AfPhase::Micro { pts, idx: idx + 1, center, ext_left: ext_left - 1 };
+                        self.pos = next;
+                        self.wait = AF_SETTLE;
+                        return Some(next);
+                    }
+                }
+                let peak = self.parabolic_best();
+                self.best_pos = peak;
+                if (peak - self.pos).abs() <= 4 {
+                    self.pos = peak;
+                    self.phase = AfPhase::Locked;
+                    self.hold = 0;
+                    None
+                } else {
+                    self.pos = peak;
+                    self.phase = AfPhase::Settling(2);
+                    self.hold = 0;
+                    Some(peak)
+                }
+            }
             AfPhase::Settling(left) => {
                 if left > 1 {
                     self.phase = AfPhase::Settling(left - 1);
@@ -818,10 +905,7 @@ impl Af {
                 if self.hold >= 60 && self.best_score > 0.005 {
                     let diff = (score - self.best_score).abs() / self.best_score;
                     if diff > 0.35 {
-                        let steps = 6usize;
-                        let coarse: Vec<i32> = (0..steps)
-                            .map(|i| self.min_pos + (self.max_pos - self.min_pos) * i as i32 / (steps as i32 - 1))
-                            .collect();
+                        let coarse = Self::coarse_points(self.min_pos, self.max_pos);
                         let next = coarse[0];
                         self.phase = AfPhase::Coarse(coarse, 0);
                         self.best_score = -1.0;
@@ -841,10 +925,7 @@ impl Af {
     /// Immediately start a fresh coarse->fine->parabolic sweep (e.g. on touch-focus).
     /// Returns the first lens position to move to.
     pub fn retrigger(&mut self) -> i32 {
-        let steps = 6usize;
-        let coarse: Vec<i32> = (0..steps)
-            .map(|i| self.min_pos + (self.max_pos - self.min_pos) * i as i32 / (steps as i32 - 1))
-            .collect();
+        let coarse = Self::coarse_points(self.min_pos, self.max_pos);
         let next = coarse[0];
         self.phase = AfPhase::Coarse(coarse, 0);
         self.best_score = -1.0;
@@ -2635,13 +2716,16 @@ pub fn focus_score_nv12_roi(nv12: &[u8], w: usize, h: usize, bpl: usize, roi: (f
     if w < 16 || h < 16 || nv12.len() < bpl * h {
         return 0.0;
     }
-    let d = if w > 1200 { 4 } else { 2 };
-    let cx = roi.0.clamp(0.16, 0.84);
-    let cy = roi.1.clamp(0.16, 0.84);
-    let x0 = ((w as f32 * (cx - 0.16)) as usize).max(2);
-    let x1 = ((w as f32 * (cx + 0.16)) as usize).min(w.saturating_sub(d + 2));
-    let y0 = ((h as f32 * (cy - 0.16)) as usize).max(2);
-    let y1 = ((h as f32 * (cy + 0.16)) as usize).min(h.saturating_sub(d + 2));
+    // Full 1-px sampling on 640x480 preview (keeps high-frequency focus peaks intact)
+    // and 2-px sampling on 5 MP stills (2x sharper spatial frequency than before).
+    let d = if w > 1200 { 2 } else { 1 };
+    let half = 0.13f32;
+    let cx = roi.0.clamp(half, 1.0 - half);
+    let cy = roi.1.clamp(half, 1.0 - half);
+    let x0 = ((w as f32 * (cx - half)) as usize).max(2);
+    let x1 = ((w as f32 * (cx + half)) as usize).min(w.saturating_sub(d + 2));
+    let y0 = ((h as f32 * (cy - half)) as usize).max(2);
+    let y1 = ((h as f32 * (cy + half)) as usize).min(h.saturating_sub(d + 2));
     if x1 <= x0 || y1 <= y0 {
         return 0.0;
     }
@@ -2663,6 +2747,122 @@ pub fn focus_score_nv12_roi(nv12: &[u8], w: usize, h: usize, bpl: usize, roi: (f
     }
     let mean = sum / n as f64 + 4.0;
     (grad2 / (n as f64 * mean)) as f32
+}
+
+/// Detect and neutralize fixed sensor column chroma defects (e.g. blue/red
+/// 1–2 px vertical ADC stripes that span the entire sensor height) in a 5 MP
+/// NV12 frame before GPU/CPU conversion.
+///
+/// Samples 4 vertical bands across the UV plane; a column is corrected only
+/// when all 4 bands share the same sign of deviation from its ±2-column
+/// neighbours (preventing false triggers on real vertical scene objects).
+/// Subtracts the constant median bias from that column so underlying subject
+/// colours remain intact. Returns the number of UV channel columns corrected.
+pub fn fix_nv12_column_defects(nv12: &mut [u8], w: usize, h: usize, bpl: usize) -> usize {
+    let uv_w = w / 2;
+    let uv_h = h / 2;
+    let uv_off = bpl * h;
+    if uv_w < 8 || uv_h < 16 || nv12.len() < uv_off + bpl * uv_h {
+        return 0;
+    }
+    const BANDS: usize = 4;
+    let band_h = uv_h / BANDS;
+    let rows_per_band = 12usize.min(band_h).max(1);
+    let r_step = (band_h / rows_per_band).max(1);
+
+    let mut cb_band = vec![0.0f32; BANDS * uv_w];
+    let mut cr_band = vec![0.0f32; BANDS * uv_w];
+    for b in 0..BANDS {
+        let y_start = b * band_h;
+        let y_end = (y_start + band_h).min(uv_h);
+        let mut cnt = 0u32;
+        let cb_row = &mut cb_band[b * uv_w..(b + 1) * uv_w];
+        let cr_row = &mut cr_band[b * uv_w..(b + 1) * uv_w];
+        for y in (y_start..y_end).step_by(r_step) {
+            let src = &nv12[uv_off + y * bpl..uv_off + y * bpl + uv_w * 2];
+            for x in 0..uv_w {
+                cb_row[x] += src[x * 2] as f32;
+                cr_row[x] += src[x * 2 + 1] as f32;
+            }
+            cnt += 1;
+        }
+        let inv = 1.0 / cnt.max(1) as f32;
+        for x in 0..uv_w {
+            cb_row[x] *= inv;
+            cr_row[x] *= inv;
+        }
+    }
+
+    // Helper: median of 4 outer neighbours [x-3, x-2, x+2, x+3] (immune to
+    // 1- or 2-column defects without producing fake opposite-sign echoes at x±2).
+    let outer_med4 = |row: &[f32], x: usize| -> f32 {
+        let mut nb = [row[x - 3], row[x - 2], row[x + 2], row[x + 3]];
+        nb.sort_by(|a, b| a.total_cmp(b));
+        0.5 * (nb[1] + nb[2])
+    };
+
+    // For each channel (0=Cb, 1=Cr), find columns with consistent full-height bias
+    let mut corr: Vec<(usize, usize, i32)> = Vec::new();
+    for (ch, bands) in [(0usize, &cb_band), (1usize, &cr_band)] {
+        let mut deltas = vec![0.0f32; uv_w];
+        for x in 3..(uv_w - 3) {
+            let mut ds = [0.0f32; BANDS];
+            for b in 0..BANDS {
+                let row = &bands[b * uv_w..(b + 1) * uv_w];
+                ds[b] = row[x] - outer_med4(row, x);
+            }
+            let all_pos = ds.iter().all(|&v| v > 1.2);
+            let all_neg = ds.iter().all(|&v| v < -1.2);
+            if !(all_pos || all_neg) {
+                continue;
+            }
+            ds.sort_by(|a, b| a.total_cmp(b));
+            let med = 0.5 * (ds[1] + ds[2]);
+            let strong_bands = ds.iter().filter(|&&v| v.abs() >= 2.8).count();
+            if med.abs() >= 3.5 && strong_bands >= 3 {
+                deltas[x] = med;
+            }
+        }
+        // Also capture 1-column demosaic bleed immediately adjacent to a flagged defect column
+        let primary = deltas.clone();
+        for x in 3..(uv_w - 3) {
+            if primary[x] != 0.0 {
+                continue;
+            }
+            let near_p = primary[x - 1] != 0.0 || primary[x + 1] != 0.0;
+            if !near_p {
+                continue;
+            }
+            let sign = if primary[x - 1] != 0.0 { primary[x - 1].signum() } else { primary[x + 1].signum() };
+            let mut ds = [0.0f32; BANDS];
+            for b in 0..BANDS {
+                let row = &bands[b * uv_w..(b + 1) * uv_w];
+                ds[b] = row[x] - outer_med4(row, x);
+            }
+            if ds.iter().all(|&v| v * sign > 0.8) {
+                ds.sort_by(|a, b| a.total_cmp(b));
+                let med = 0.5 * (ds[1] + ds[2]);
+                if med.abs() >= 2.0 {
+                    deltas[x] = med;
+                }
+            }
+        }
+        for x in 3..(uv_w - 3) {
+            if deltas[x] != 0.0 {
+                corr.push((x, ch, deltas[x].round() as i32));
+            }
+        }
+    }
+
+    for &(x, ch, delta) in &corr {
+        let col_off = x * 2 + ch;
+        for y in 0..uv_h {
+            let idx = uv_off + y * bpl + col_off;
+            let v = (nv12[idx] as i32 - delta).clamp(0, 255) as u8;
+            nv12[idx] = v;
+        }
+    }
+    corr.len()
 }
 
 /// Fast 4-thread cache-tiled integer BT.601 NV12 -> rotated/mirrored RGBA8 (for preview & recorder)
@@ -4025,9 +4225,22 @@ mod real {
             let t_mode = t_mode0.elapsed();
             let mut sensor = Sensor::open(nodes)?;
             let mut pix_ctrl = PixCtrl::open(nodes);
+            let ev = ev_get();
+            let roi = roi_get();
+            let mut ae = ae_get().scaled(0.5, MAX_FRAME_LINES_STILL);
+            let micro_af_off = std::env::var("CHEIP_CAM_MICRO_AF").ok().as_deref() == Some("0");
             let mut af = if let Some(pos) = af_get() {
                 sensor.set_focus(pos);
-                None
+                // Refine preview AF at full 5 MP resolution in daylight / normal indoor light
+                // (adds ~0.4 s at 15 fps and eliminates 640x480 -> 5 MP focus offset).
+                if !micro_af_off && ae.exposure < 3200 {
+                    sensor.focus_max.map(|mx| {
+                        let (lo, hi) = nvm.as_ref().and_then(|c| c.af_range).unwrap_or((150, 640));
+                        Af::micro_around(pos, lo.saturating_sub(20), hi.min(mx))
+                    })
+                } else {
+                    None
+                }
             } else {
                 sensor.focus_max.map(|mx| {
                     let (lo, hi) = nvm.as_ref().and_then(|c| c.af_range).unwrap_or((150, 640));
@@ -4036,9 +4249,6 @@ mod real {
                     a
                 })
             };
-            let ev = ev_get();
-            let roi = roi_get();
-            let mut ae = ae_get().scaled(0.5, MAX_FRAME_LINES_STILL);
             let dig = sensor.apply_with_hw_gain(&ae, 1.0);
             if let Some(ref mut pc) = pix_ctrl {
                 pc.apply(dig, ae.wb);
@@ -4170,7 +4380,8 @@ mod real {
             let cap = captured.ok_or("no frame from the camera")?;
             let t_conv0 = Instant::now();
             let (mode_tag, pixels) = match cap {
-                Captured::Single(nv12) => {
+                Captured::Single(mut nv12) => {
+                    let _ = fix_nv12_column_defects(&mut nv12, w as usize, h as usize, bpl);
                     let gpu_px = if !gpu_off {
                         crate::camera_gpu::process_still_gpu(crate::camera_gpu::StillGpuJob::SingleSharpen {
                             nv12: nv12.clone(),
@@ -4178,7 +4389,7 @@ mod real {
                             h,
                             bpl,
                             bpp,
-                            sharp_amount: 0.68,
+                            sharp_amount: 0.92,
                         })
                     } else {
                         None
@@ -4188,7 +4399,10 @@ mod real {
                         None => ("cpu", nv12_to_packed(&nv12, w as usize, h as usize, bpl, bpp)),
                     }
                 }
-                Captured::Burst(frames) => {
+                Captured::Burst(mut frames) => {
+                    for f in &mut frames {
+                        let _ = fix_nv12_column_defects(f, w as usize, h as usize, bpl);
+                    }
                     let nf = frames.len();
                     let sigma_t = (0.048 + 0.025 * (ae.gain - 1.0).max(0.0)).min(0.11);
                     let fallback = frames[0].clone();
@@ -4199,14 +4413,16 @@ mod real {
                         bpl,
                         bpp,
                         sigma_t,
-                        sharp_amount: 0.68,
+                        sharp_amount: 0.90,
                     });
                     match gpu_px {
                         Some(p) => (if nf >= 4 { "gpu-nr4" } else { "gpu-nr" }, p),
                         None => ("cpu-fb", nv12_to_packed(&fallback, w as usize, h as usize, bpl, bpp)),
                     }
                 }
-                Captured::Hdr { normal, under, ev_ratio } => {
+                Captured::Hdr { mut normal, mut under, ev_ratio } => {
+                    let _ = fix_nv12_column_defects(&mut normal, w as usize, h as usize, bpl);
+                    let _ = fix_nv12_column_defects(&mut under, w as usize, h as usize, bpl);
                     let fallback = normal.clone();
                     let gpu_px = crate::camera_gpu::process_still_gpu(crate::camera_gpu::StillGpuJob::HdrFusion {
                         normal,
@@ -4216,7 +4432,7 @@ mod real {
                         h,
                         bpl,
                         bpp,
-                        sharp_amount: 0.60,
+                        sharp_amount: 0.85,
                     });
                     match gpu_px {
                         Some(p) => ("gpu-hdr", p),
@@ -4840,5 +5056,64 @@ mod tests {
         let min_e = tail.iter().copied().fold(f32::INFINITY, f32::min);
         let max_e = tail.iter().copied().fold(0.0f32, f32::max);
         assert!(max_e - min_e < max_e * 0.02, "AE oscillated: min={min_e} max={max_e}");
+    }
+
+    #[test]
+    fn af_micro_refines_preview_offset() {
+        // Preview locked 32 steps short of true 5 MP peak (282 vs 314):
+        // micro_around should extend outward and lock accurately on ~314 quickly.
+        let synth = |p: i32| 1.0 / (1.0 + ((p - 314) as f32 / 35.0).powi(2));
+        let mut af = Af::micro_around(282, 160, 672);
+        let mut cur = af.pos;
+        let mut frames = 0;
+        for _ in 0..30 {
+            frames += 1;
+            if let Some(next) = af.step(synth(cur)) {
+                cur = next;
+            }
+            if af.is_locked() {
+                break;
+            }
+        }
+        assert!(af.is_locked() && frames <= 20, "locked={} frames={frames}", af.is_locked());
+        assert!((af.pos - 314).abs() <= 5, "micro AF settled at {} (expected ~314)", af.pos);
+
+        // Already at true peak: locks within 10 frames with no extra extension
+        let mut af2 = Af::micro_around(314, 160, 672);
+        let mut cur2 = af2.pos;
+        let mut frames2 = 0;
+        for _ in 0..20 {
+            frames2 += 1;
+            if let Some(next) = af2.step(synth(cur2)) {
+                cur2 = next;
+            }
+            if af2.is_locked() {
+                break;
+            }
+        }
+        assert!(af2.is_locked() && frames2 <= 10, "at-peak locked={} frames={frames2}", af2.is_locked());
+        assert!((af2.pos - 314).abs() <= 4, "at-peak settled at {}", af2.pos);
+    }
+
+    #[test]
+    fn nv12_column_defect_fix_preserves_objects() {
+        let (w, h) = (64, 64);
+        let mut nv12 = vec![128u8; w * h * 3 / 2];
+        let uv_off = w * h;
+        let uv_h = h / 2;
+        // Full-height blue defect column at UV x=10 (Cb +12 across all rows)
+        for y in 0..uv_h {
+            nv12[uv_off + y * w + 10 * 2] = 140;
+        }
+        // Real blue object occupying only the top half at UV x=20 (Cb +25)
+        for y in 0..(uv_h / 2) {
+            nv12[uv_off + y * w + 20 * 2] = 153;
+        }
+        let fixed = fix_nv12_column_defects(&mut nv12, w, h, w);
+        assert_eq!(fixed, 1, "expected 1 defect column fixed, got {fixed}");
+        // Defect column neutralized back to ~128
+        assert!((nv12[uv_off + 5 * w + 10 * 2] as i32 - 128).abs() <= 1);
+        // Real half-height blue object untouched
+        assert_eq!(nv12[uv_off + 5 * w + 20 * 2], 153);
     }
 }

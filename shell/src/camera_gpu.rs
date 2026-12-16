@@ -949,7 +949,9 @@ void main() {
     gl_Position = vec4(a_pos, 0.0, 1.0);
 }";
 
-/// Single-frame edge-aware unsharp mask + BT.601 full-range NV12 -> RGBA8
+/// Single-frame hot-pixel despike, dark-shadow chroma cleanup, 2-scale
+/// edge-aware unsharp mask (1 px fine + 2 px micro-contrast with halo clamp),
+/// and BT.601 full-range NV12 -> RGBA8.
 const STILL_SHARPEN_FS: &str = "#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -974,16 +976,45 @@ void main() {
     float yR = texture(u_y, v_uv + vec2(u_px.x, 0.0)).r;
     float yU = texture(u_y, v_uv - vec2(0.0, u_px.y)).r;
     float yD = texture(u_y, v_uv + vec2(0.0, u_px.y)).r;
-    float blur = 0.25 * (yL + yR + yU + yD);
-    float hp = y0 - blur;
-    // Noise coring: leave smooth walls/sky untouched, crisp real edges
-    float ahp = abs(hp);
-    float core = smoothstep(0.010, 0.026, ahp);
-    float tone_w = smoothstep(0.05, 0.18, y0) * smoothstep(0.99, 0.86, y0);
-    float delta = clamp(hp * u_amount * core * tone_w, -0.075, 0.075);
-    float ys = clamp(y0 + delta, 0.0, 1.0);
+    float y_nb_max = max(max(yL, yR), max(yU, yD));
+    float y_nb_min = min(min(yL, yR), min(yU, yD));
+    // Suppress isolated single-pixel hot spikes without touching real edges
+    if (y0 > y_nb_max + 0.09) {
+        y0 = y_nb_max;
+    }
+
+    // 2-scale unsharp mask: 1-px cross for crisp edges + 2-px diagonals for lens MTF
+    vec2 d2 = u_px * 2.0;
+    float yUL = texture(u_y, v_uv + vec2(-d2.x, -d2.y)).r;
+    float yUR = texture(u_y, v_uv + vec2( d2.x, -d2.y)).r;
+    float yDL = texture(u_y, v_uv + vec2(-d2.x,  d2.y)).r;
+    float yDR = texture(u_y, v_uv + vec2( d2.x,  d2.y)).r;
+
+    float blur_f = 0.25 * (yL + yR + yU + yD);
+    float blur_m = 0.125 * (yL + yR + yU + yD + yUL + yUR + yDL + yDR);
+    float hp_f = y0 - blur_f;
+    float hp_m = y0 - blur_m;
+
+    float core_f = smoothstep(0.008, 0.022, abs(hp_f));
+    float core_m = smoothstep(0.012, 0.032, abs(hp_m));
+    float tone_w = smoothstep(0.05, 0.16, y0) * smoothstep(0.99, 0.88, y0);
+    float delta = clamp((hp_f * 0.72 * core_f + hp_m * 0.56 * core_m) * u_amount * tone_w, -0.11, 0.11);
+    float ys = clamp(y0 + delta, max(0.0, y_nb_min - 0.055), min(1.0, y_nb_max + 0.055));
+
+    // UV hot-pixel clamp + gentle dark-shadow chroma cleanup (removes red speckles in black areas)
     vec2 uv_c = texture(u_uv, v_uv).rg;
-    fragColor = vec4(yuv_to_rgb(ys, uv_c.x, uv_c.y), 1.0);
+    vec2 cL = texture(u_uv, v_uv - vec2(d2.x, 0.0)).rg;
+    vec2 cR = texture(u_uv, v_uv + vec2(d2.x, 0.0)).rg;
+    vec2 cU = texture(u_uv, v_uv - vec2(0.0, d2.y)).rg;
+    vec2 cD = texture(u_uv, v_uv + vec2(0.0, d2.y)).rg;
+    vec2 c_min = min(min(cL, cR), min(cU, cD));
+    vec2 c_max = max(max(cL, cR), max(cU, cD));
+    vec2 uv_clean = clamp(uv_c, c_min - vec2(0.02), c_max + vec2(0.02));
+    float dark_w = 1.0 - smoothstep(0.04, 0.16, y0);
+    vec2 uv_avg = 0.2 * (uv_clean + cL + cR + cU + cD);
+    vec2 uv_out = mix(uv_clean, uv_avg, dark_w * 0.65);
+
+    fragColor = vec4(yuv_to_rgb(ys, uv_out.x, uv_out.y), 1.0);
 }";
 
 /// Pass 1 of Burst NR: 4-frame motion-adaptive robust temporal merge +
@@ -1080,8 +1111,8 @@ void main() {
     fragColor = vec4(ym, c_clean.x, c_clean.y, 1.0);
 }";
 
-/// Pass 2 of Burst NR: edge-aware unsharp mask + gentle spatial denoise on flat
-/// darks + BT.601 YUV -> RGBA8
+/// Pass 2 of Burst NR: 2-scale edge-aware unsharp mask (1 px + 2 px micro-contrast
+/// with halo clamp) + hot-pixel despike + BT.601 YUV -> RGBA8
 const STILL_YUV_FINISH_FS: &str = "#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -1106,21 +1137,36 @@ void main() {
     float yR = texture(u_yuv, v_uv + vec2(u_px.x, 0.0)).r;
     float yU = texture(u_yuv, v_uv - vec2(0.0, u_px.y)).r;
     float yD = texture(u_yuv, v_uv + vec2(0.0, u_px.y)).r;
-    float blur = 0.25 * (yL + yR + yU + yD);
-    float hp = y0 - blur;
-    float ahp = abs(hp);
-    // 4-frame merged luma is already clean, so gentle coring preserves fine texture
-    float core = smoothstep(0.010, 0.026, ahp);
-    float tone_w = smoothstep(0.06, 0.20, y0) * smoothstep(0.99, 0.86, y0);
-    float delta = clamp(hp * u_amount * core * tone_w, -0.075, 0.075);
-    float ys = clamp(y0 + delta, 0.0, 1.0);
+    float y_nb_max = max(max(yL, yR), max(yU, yD));
+    float y_nb_min = min(min(yL, yR), min(yU, yD));
+    if (y0 > y_nb_max + 0.09) {
+        y0 = y_nb_max;
+    }
+
+    vec2 d2 = u_px * 2.0;
+    float yUL = texture(u_yuv, v_uv + vec2(-d2.x, -d2.y)).r;
+    float yUR = texture(u_yuv, v_uv + vec2( d2.x, -d2.y)).r;
+    float yDL = texture(u_yuv, v_uv + vec2(-d2.x,  d2.y)).r;
+    float yDR = texture(u_yuv, v_uv + vec2( d2.x,  d2.y)).r;
+
+    float blur_f = 0.25 * (yL + yR + yU + yD);
+    float blur_m = 0.125 * (yL + yR + yU + yD + yUL + yUR + yDL + yDR);
+    float hp_f = y0 - blur_f;
+    float hp_m = y0 - blur_m;
+
+    // 4-frame merged luma is clean, so tighter coring recovers fine texture
+    float core_f = smoothstep(0.006, 0.018, abs(hp_f));
+    float core_m = smoothstep(0.010, 0.028, abs(hp_m));
+    float tone_w = smoothstep(0.05, 0.18, y0) * smoothstep(0.99, 0.88, y0);
+    float delta = clamp((hp_f * 0.72 * core_f + hp_m * 0.56 * core_m) * u_amount * tone_w, -0.11, 0.11);
+    float ys = clamp(y0 + delta, max(0.0, y_nb_min - 0.055), min(1.0, y_nb_max + 0.055));
     fragColor = vec4(yuv_to_rgb(ys, c0.g, c0.b), 1.0);
 }";
 
 /// 2-Frame HDR Exposure Fusion (`0 EV` normal + `-1.5 EV` underexposed):
-/// Recovers clipped highlight detail cleanly from the underexposed frame while
-/// preserving noise-free shadows/midtones from the normal frame, plus local
-/// micro-contrast and edge-aware sharpening.
+/// Monotonic linear highlight shoulder recovery (eliminates grey-core highlight
+/// inversion on bright LEDs/specularity and dark ghosting under hand motion),
+/// hot-pixel despike, dark-shadow chroma cleanup, and 2-scale sharpening.
 const STILL_HDR_FS: &str = "#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -1145,38 +1191,79 @@ vec3 yuv_to_rgb(float y, float u, float v) {
 
 void main() {
     float y0 = texture(u_y0, v_uv).r;
-    vec2 c0 = texture(u_uv0, v_uv).rg;
-    vec2 p1 = clamp(v_uv + u_sh1, vec2(0.0), vec2(1.0));
-    float y1 = texture(u_y1, p1).r;
-    vec2 c1 = texture(u_uv1, p1).rg;
-
-    // Smooth highlight-recovery weight where normal frame approaches saturation
-    float w_hi = smoothstep(0.72, 0.94, y0);
-    // Map underexposed luma into a compressed highlight roll-off shelf (0.72..0.98)
-    // so recovered bright skies/windows keep rich texture without inversion or halos
-    float y1_lin = pow(max(y1, 0.0), 2.2) * u_ev_ratio;
-    float y1_tm = pow(y1_lin / (1.0 + 0.35 * y1_lin), 1.0 / 2.2);
-    float y_hi = mix(y0, clamp(y1_tm, 0.65, 0.99), w_hi);
-    // Recover true highlight color saturation from the unclipped underexposed frame
-    vec2 c_fused = mix(c0, c1, w_hi * 0.85);
-
-    // Subtle local highlight detail from underexposed frame + edge sharpening
     float y0L = texture(u_y0, v_uv - vec2(u_px.x, 0.0)).r;
     float y0R = texture(u_y0, v_uv + vec2(u_px.x, 0.0)).r;
     float y0U = texture(u_y0, v_uv - vec2(0.0, u_px.y)).r;
     float y0D = texture(u_y0, v_uv + vec2(0.0, u_px.y)).r;
-    float hp0 = y0 - 0.25 * (y0L + y0R + y0U + y0D);
+    float y0_nb_max = max(max(y0L, y0R), max(y0U, y0D));
+    float y0_nb_min = min(min(y0L, y0R), min(y0U, y0D));
+    if (y0 > y0_nb_max + 0.09) {
+        y0 = y0_nb_max;
+    }
+
+    vec2 p1 = clamp(v_uv + u_sh1, vec2(0.0), vec2(1.0));
+    float y1 = texture(u_y1, p1).r;
+
+    // Monotonic linear-space highlight recovery:
+    // Keep normal frame untouched in shadows/midtones, extend clipped highlights
+    // strictly upward from underexposed frame, then apply one shared monotonic
+    // shoulder roll-off above KNEE so bright centers never invert darker than rims.
+    float y0_lin = pow(max(y0, 0.0), 2.2);
+    float y1_lin = pow(max(y1, 0.0), 2.2) * u_ev_ratio;
+    float w_hi = smoothstep(0.70, 0.92, y0);
+    float y_rec = max(y0_lin, y1_lin);
+    float y_lin = mix(y0_lin, y_rec, w_hi);
+
+    const float KNEE = 0.55;
+    float y_tm_lin = y_lin;
+    if (y_lin > KNEE) {
+        float t = (y_lin - KNEE) / (1.0 - KNEE);
+        y_tm_lin = KNEE + (1.0 - KNEE) * (t / (1.0 + t));
+    }
+    // Preserve clean specular white on point light sources saturated in both frames
+    float w_peak = smoothstep(0.88, 0.98, y0) * smoothstep(0.82, 0.96, y1);
+    float y_hi = mix(pow(clamp(y_tm_lin, 0.0, 1.0), 1.0 / 2.2), 1.0, w_peak);
+
+    // UV hot-pixel clamp + dark chroma cleanup on normal frame, then blend
+    // highlight chroma only where underexposed frame agrees (no motion ghost tint)
+    vec2 d2 = u_px * 2.0;
+    vec2 c0 = texture(u_uv0, v_uv).rg;
+    vec2 cL = texture(u_uv0, v_uv - vec2(d2.x, 0.0)).rg;
+    vec2 cR = texture(u_uv0, v_uv + vec2(d2.x, 0.0)).rg;
+    vec2 cU = texture(u_uv0, v_uv - vec2(0.0, d2.y)).rg;
+    vec2 cD = texture(u_uv0, v_uv + vec2(0.0, d2.y)).rg;
+    vec2 c_min = min(min(cL, cR), min(cU, cD));
+    vec2 c_max = max(max(cL, cR), max(cU, cD));
+    vec2 c0_clean = clamp(c0, c_min - vec2(0.02), c_max + vec2(0.02));
+    float dark_w = 1.0 - smoothstep(0.04, 0.16, y0);
+    c0_clean = mix(c0_clean, 0.2 * (c0_clean + cL + cR + cU + cD), dark_w * 0.65);
+
+    vec2 c1 = texture(u_uv1, p1).rg;
+    float agree = smoothstep(0.75, 1.0, y1_lin / max(y0_lin, 0.05));
+    vec2 c_fused = mix(c0_clean, c1, w_hi * agree * 0.80);
+
+    // 2-scale sharpening (1 px fine + 2 px micro-contrast), borrowing fine detail
+    // from underexposed frame in recovered highlight regions
+    float y0UL = texture(u_y0, v_uv + vec2(-d2.x, -d2.y)).r;
+    float y0UR = texture(u_y0, v_uv + vec2( d2.x, -d2.y)).r;
+    float y0DL = texture(u_y0, v_uv + vec2(-d2.x,  d2.y)).r;
+    float y0DR = texture(u_y0, v_uv + vec2( d2.x,  d2.y)).r;
+    float hp0_f = y0 - 0.25 * (y0L + y0R + y0U + y0D);
+    float hp0_m = y0 - 0.125 * (y0L + y0R + y0U + y0D + y0UL + y0UR + y0DL + y0DR);
 
     float y1L = texture(u_y1, clamp(p1 - vec2(u_px.x, 0.0), vec2(0.0), vec2(1.0))).r;
     float y1R = texture(u_y1, clamp(p1 + vec2(u_px.x, 0.0), vec2(0.0), vec2(1.0))).r;
     float y1U = texture(u_y1, clamp(p1 - vec2(0.0, u_px.y), vec2(0.0), vec2(1.0))).r;
     float y1D = texture(u_y1, clamp(p1 + vec2(0.0, u_px.y), vec2(0.0), vec2(1.0))).r;
-    float hp1 = y1 - 0.25 * (y1L + y1R + y1U + y1D);
+    float hp1_f = y1 - 0.25 * (y1L + y1R + y1U + y1D);
 
-    float hp = mix(hp0, hp1 * 1.4, w_hi);
-    float core = smoothstep(0.012, 0.032, abs(hp));
-    float tone_w = smoothstep(0.06, 0.20, y_hi);
-    float ys = clamp(y_hi + clamp(hp * u_amount * core * tone_w, -0.07, 0.07), 0.0, 1.0);
+    float hp_f = mix(hp0_f, hp1_f * 1.25, w_hi * agree);
+    float hp_m = hp0_m * (1.0 - 0.5 * w_hi);
+    float core_f = smoothstep(0.008, 0.022, abs(hp_f));
+    float core_m = smoothstep(0.012, 0.032, abs(hp_m));
+    float tone_w = smoothstep(0.05, 0.16, y_hi) * (1.0 - w_peak);
+    float delta = clamp((hp_f * 0.72 * core_f + hp_m * 0.52 * core_m) * u_amount * tone_w, -0.10, 0.10);
+    float ys = clamp(y_hi + delta, 0.0, 1.0);
     fragColor = vec4(yuv_to_rgb(ys, c_fused.x, c_fused.y), 1.0);
 }";
 
