@@ -1,0 +1,246 @@
+From: ozero <139508+ozero@users.noreply.github.com>
+Subject: [PATCH] ASoC: codecs: wcd9306: headphone plug detection
+
+Use the codec interrupt (TLMM GPIO 68 on the Lumia 636, already in the
+device tree) for the mechanical plug detection of the MBHC block, and
+report the plug as SW_HEADPHONE_INSERT on a "WCD9306 Headset Jack" input
+device. Only plug in or out: no headset microphone or button detection.
+
+Found on a Lumia 636 (RM-1027, 2026-12-16): MBHC_INSERT_DETECT (0x14a)
+set to 0x6c, plus bit 1 to wait for an insertion and bit 0 to enable,
+raises bank 2 interrupt bit 5 (status 0x09a, clear 0x09e, mask 0x096);
+MBHC_INSERT_DET_STATUS (0x14b) reads 0x0b with a plug in and 0x04
+without. After each change the detector is turned round to wait for the
+opposite one. The state is read again on resume. Without the interrupt
+in DT the codec works as before.
+
+--- a/sound/soc/codecs/wcd9306.c
++++ b/sound/soc/codecs/wcd9306.c
+@@ -19,10 +19,14 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/input.h>
++#include <linux/interrupt.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
++#include <linux/of_irq.h>
++#include <linux/pm.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/slimbus.h>
+@@ -155,6 +159,12 @@
+ 	int dmic_3_4_users;
+ 
+ 	struct wcd9306_clsh clsh;
++
++	/* Headphone plug detection, see wcd9306_jack_init */
++	struct input_dev *jack;
++	int jack_irq;
++	bool jack_plugged;
++	struct mutex jack_lock;
+ };
+ 
+ static const struct wcd9306_slim_ch wcd9306_rx_chs[WCD9306_RX_MAX] = {
+@@ -2151,6 +2161,133 @@
+ 		 wcd->is_wcd9302 ? "WCD9302" : "WCD9306", wcd->version, out1, out2);
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* Headphone plug detection                                            */
++/* ------------------------------------------------------------------ */
++
++/*
++ * Only the mechanical plug detection of the MBHC block: no headset
++ * microphone or button detection. Found on a Lumia 636 (2026-12-16):
++ * with MBHC_INSERT_DETECT set to 0x6c plus the direction bit (bit 1:
++ * wait for an insertion) and the enable bit, the codec raises bank 2
++ * interrupt bit 5 on its interrupt line (TLMM GPIO 68), and
++ * MBHC_INSERT_DET_STATUS reads 0x0b with a plug in, 0x04 without.
++ */
++#define WCD9306_JACK_PLUGGED		0x08
++
++static void wcd9306_jack_arm(struct wcd9306_codec *wcd, bool want_insert)
++{
++	regmap_update_bits(wcd->regmap, WCD9306_A_MBHC_INSERT_DETECT, 0x01, 0x00);
++	regmap_write(wcd->regmap, WCD9306_A_MBHC_INSERT_DETECT,
++		     0x6c | (want_insert ? 0x02 : 0x00));
++	regmap_update_bits(wcd->regmap, WCD9306_A_MBHC_INSERT_DETECT, 0x01, 0x01);
++}
++
++static int wcd9306_jack_read(struct wcd9306_codec *wcd, bool *plugged)
++{
++	unsigned int status;
++	int ret;
++
++	ret = regmap_read(wcd->regmap, WCD9306_A_MBHC_INSERT_DET_STATUS, &status);
++	if (ret)
++		return ret;
++	*plugged = status & WCD9306_JACK_PLUGGED;
++	return 0;
++}
++
++/*
++ * Report the plug as it is now and wait for the opposite change. The
++ * plug can move while the detector is being turned round, so read again
++ * afterwards and go on until the state holds
++ */
++static void wcd9306_jack_report(struct wcd9306_codec *wcd)
++{
++	bool plugged, again;
++	int tries;
++
++	mutex_lock(&wcd->jack_lock);
++	if (wcd9306_jack_read(wcd, &plugged))
++		goto out;
++	for (tries = 0; tries < 4; tries++) {
++		wcd9306_jack_arm(wcd, !plugged);
++		if (wcd9306_jack_read(wcd, &again) || again == plugged)
++			break;
++		plugged = again;
++	}
++	if (plugged != wcd->jack_plugged)
++		dev_info(wcd->dev, "headphones %s\n", plugged ? "in" : "out");
++	wcd->jack_plugged = plugged;
++	input_report_switch(wcd->jack, SW_HEADPHONE_INSERT, plugged);
++	input_sync(wcd->jack);
++out:
++	mutex_unlock(&wcd->jack_lock);
++}
++
++static irqreturn_t wcd9306_jack_irq(int irq, void *data)
++{
++	struct wcd9306_codec *wcd = data;
++	unsigned int status;
++
++	if (regmap_read(wcd->regmap, WCD9306_A_INTR_STATUS2, &status) ||
++	    !(status & WCD9306_IRQ2_MBHC_INSERT))
++		return IRQ_NONE;
++	regmap_write(wcd->regmap, WCD9306_A_INTR_CLEAR2, WCD9306_IRQ2_MBHC_INSERT);
++	wcd9306_jack_report(wcd);
++	return IRQ_HANDLED;
++}
++
++/*
++ * The codec interrupt is optional in DT: without it the codec works as
++ * before, with no plug detection
++ */
++static int wcd9306_jack_init(struct wcd9306_codec *wcd)
++{
++	struct input_dev *in;
++	int irq, ret;
++
++	/* the component can be probed again (card rebind): set up once */
++	if (wcd->jack) {
++		wcd9306_jack_report(wcd);
++		return 0;
++	}
++
++	irq = of_irq_get(wcd->dev->of_node, 0);
++	if (irq == -EPROBE_DEFER)
++		return irq;
++	if (irq <= 0) {
++		dev_info(wcd->dev, "no codec interrupt in DT, no headphone detection\n");
++		return 0;
++	}
++
++	in = devm_input_allocate_device(wcd->dev);
++	if (!in)
++		return -ENOMEM;
++	in->name = "WCD9306 Headset Jack";
++	in->phys = "wcd9306/jack";
++	input_set_capability(in, EV_SW, SW_HEADPHONE_INSERT);
++	ret = input_register_device(in);
++	if (ret)
++		return ret;
++	wcd->jack = in;
++
++	/* only the plug detection interrupt: every other one stays masked */
++	regmap_write(wcd->regmap, WCD9306_A_INTR_CLEAR2, WCD9306_IRQ2_MBHC_INSERT);
++	regmap_update_bits(wcd->regmap, WCD9306_A_INTR_MASK2,
++			   WCD9306_IRQ2_MBHC_INSERT, 0);
++
++	ret = devm_request_threaded_irq(wcd->dev, irq, NULL, wcd9306_jack_irq,
++					IRQF_ONESHOT, "wcd9306-jack", wcd);
++	if (ret) {
++		dev_warn(wcd->dev, "codec interrupt %d: %d, no headphone detection\n",
++			 irq, ret);
++		return 0;
++	}
++	wcd->jack_irq = irq;
++
++	wcd9306_jack_report(wcd);
++	return 0;
++}
++
+ static int wcd9306_codec_probe(struct snd_soc_component *component)
+ {
+ 	struct wcd9306_codec *wcd = dev_get_drvdata(component->dev);
+@@ -2216,7 +2353,7 @@
+ 			return ret;
+ 	}
+ 
+-	return 0;
++	return wcd9306_jack_init(wcd);
+ }
+ 
+ static void wcd9306_codec_remove(struct snd_soc_component *component)
+@@ -2272,6 +2409,7 @@
+ 
+ 	switch (reg) {
+ 	case WCD9306_A_RC_OSC_FREQ:
++	case WCD9306_A_MBHC_INSERT_DET_STATUS:
+ 		return true;
+ 	default:
+ 		return false;
+@@ -2444,6 +2582,7 @@
+ 
+ 	wcd->dev = dev;
+ 	mutex_init(&wcd->clk_lock);
++	mutex_init(&wcd->jack_lock);
+ 	memcpy(wcd->rx_chs, wcd9306_rx_chs, sizeof(wcd9306_rx_chs));
+ 	memcpy(wcd->tx_chs, wcd9306_tx_chs, sizeof(wcd9306_tx_chs));
+ 
+@@ -2563,9 +2702,22 @@
+ };
+ MODULE_DEVICE_TABLE(slim, wcd9306_slim_id);
+ 
++/* A plug moved during sleep: report the state it is in now */
++static int wcd9306_resume(struct device *dev)
++{
++	struct wcd9306_codec *wcd = dev_get_drvdata(dev);
++
++	if (wcd && wcd->jack_irq > 0)
++		wcd9306_jack_report(wcd);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(wcd9306_pm, NULL, wcd9306_resume);
++
+ static struct slim_driver wcd9306_slim_driver = {
+ 	.driver = {
+ 		.name = "wcd9306-slim",
++		.pm = pm_sleep_ptr(&wcd9306_pm),
+ 	},
+ 	.probe = wcd9306_slim_probe,
+ 	.remove = wcd9306_slim_remove,
+--- a/sound/soc/codecs/wcd9306.h
++++ b/sound/soc/codecs/wcd9306.h
+@@ -31,6 +31,15 @@
+ #define WCD9306_A_CDC_CTL		0x080
+ #define WCD9306_A_LEAKAGE_CTL		0x088
+ #define WCD9306_A_INTR_STATUS0		0x098
++/* Third bank of the codec interrupt registers: mask, status, clear */
++#define WCD9306_A_INTR_MASK2		0x096
++#define WCD9306_A_INTR_STATUS2		0x09a
++#define WCD9306_A_INTR_CLEAR2		0x09e
++/* Mechanical plug detection on the headphone jack */
++#define WCD9306_A_MBHC_INSERT_DETECT	0x14a
++#define WCD9306_A_MBHC_INSERT_DET_STATUS 0x14b
++/* Bank 2 bit of the plug detection interrupt (found on a Lumia 636) */
++#define WCD9306_IRQ2_MBHC_INSERT	BIT(5)
+ 
+ /* Bias, bandgap and clock block */
+ #define WCD9306_A_BIAS_CENTRAL_BG_CTL	0x101
