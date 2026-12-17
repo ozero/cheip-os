@@ -44,6 +44,13 @@ IPI0:         {i}         {i}         {i}         {i}       Rescheduling interru
 Err:          0
 """
 
+# the wake interrupts of the 636: smd-edge is one per remote processor
+WAKE_IRQS = """           CPU0       CPU1       CPU2       CPU3       
+ 35:          1          0          0          0   pm8226  61 Edge      pm8xxx_rtc_alarm
+ 55:         10          0          0          0     GIC-0 200 Edge      smd-edge
+102:        900          0          0          0     GIC-0  57 Edge      smd-edge
+"""
+
 
 class Phone:
     def __init__(self):
@@ -137,8 +144,9 @@ class Phone:
 
     def later(self, path, text):
         """A shell command for a nap line: the file gets this text while asleep"""
-        staged = os.path.join(self.t, "staged-" + path.replace("/", "_"))
-        with open(staged, "w") as f:
+        # one file each: two naps can change the same file
+        fd, staged = tempfile.mkstemp(dir=self.t, prefix="staged-")
+        with os.fdopen(fd, "w") as f:
             f.write(text)
         return f"cp {staged} {self.t}/{path}"
 
@@ -148,9 +156,30 @@ class Phone:
         self.write("sys/kernel/debug/regulator/regulator_summary", regulators)
         self.write("sys/kernel/debug/clk/clk_summary", clocks)
 
+    def awake_lines(self):
+        return [l for l in self.read("var/log/cheip-sleep.txt").splitlines() if "awake after" in l]
+
     def awake_line(self):
-        lines = [l for l in self.read("var/log/cheip-sleep.txt").splitlines() if "awake after" in l]
+        lines = self.awake_lines()
         return lines[0] if lines else ""
+
+    def tracing(self):
+        """tracefs as the 636's kernel has it: kprobe_events and instances/"""
+        os.makedirs(os.path.join(self.t, "sys/kernel/tracing/instances"))
+        self.write("sys/kernel/tracing/kprobe_events", "")
+
+    def irq(self, n, name, hwirq):
+        d = f"sys/kernel/irq/{n}"
+        os.makedirs(os.path.join(self.t, d), exist_ok=True)
+        self.write(d + "/actions", name + "\n")
+        self.write(d + "/hwirq", f"{hwirq}\n")
+
+    def trace(self, *events):
+        """A shell command for a nap line: what the kernel traced during that
+        sleep, (time, task, event, text) as the 636 writes them"""
+        lines = "".join(f"{task:>16}     [000] d.h2. {ts:.6f}: {ev}: {text}\n" for ts, task, ev, text in events)
+        return self.later("sys/kernel/tracing/instances/cheip-sleep/trace",
+                          "# tracer: nop\n#\n" + lines)
 
     def run_args(self, *args):
         env = dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"])
@@ -359,6 +388,122 @@ class Sleep(unittest.TestCase):
         self.assertIn("; irqs qcom-smd 3, pm8xxx_rtc_alarm 1;", line)
         for name in ("arch_timer", "arch_mem_timer", "Rescheduling", "modem"):
             self.assertNotIn(name, line)
+
+    # --- what woke the phone (stage 4, first step) ---
+
+    def asleep(self, *events, start=100.0, frozen=300.0):
+        """A sleep as the 636 traces it: prep 0.12 s, then frozen from
+        start + 0.3 to start + frozen; events are (time, event, text)"""
+        sh = "cheip-sleep-18818"
+        out = [(start, sh, "suspend_resume", "suspend_enter[1] begin"),
+               (start + 0.12, sh, "suspend_resume", "freeze_processes[0] begin"),
+               (start + 0.124, sh, "suspend_resume", "freeze_processes[0] end"),
+               (start + 0.3, sh, "suspend_resume", "machine_suspend[1] begin"),
+               (start + frozen + 0.001, sh, "suspend_resume", "machine_suspend[1] end")]
+        out += [(t, "<idle>-0", ev, text) for t, ev, text in events]
+        return self.p.trace(*sorted(out))
+
+    def woken_by_irq(self, n, t=399.999):
+        return (t, "wake_irq", f"(pm_system_irq_wakeup+0x0/0x80) irq={n}")
+
+    def qmi(self, t, svc, f, m, b0=1, probe="qmi", where="rpmsg_wwan_ctrl_callback+0x0/0x6c"):
+        return (t, probe, f"({where}) len=40 b0={b0} svc={svc} f={f} m={m} mc={(m & 0xff) << 8}")
+
+    def modem_irqs(self):
+        self.p.tracing()
+        self.p.irq(102, "smd-edge", 57)
+        self.p.irq(35, "pm8xxx_rtc_alarm", 61)
+        self.p.write("proc/interrupts", WAKE_IRQS)
+
+    def test_record_defines_the_probes_once(self):
+        self.p.tracing()
+        os.makedirs(os.path.join(self.p.t, "sys/kernel/tracing/events/cheip_sleep/qrtr"))
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.read("sys/kernel/tracing/kprobe_events").splitlines(), [
+            "p:cheip_sleep/wake_irq pm_system_irq_wakeup irq=%r0:u32",
+            "p:cheip_sleep/qmi rpmsg_wwan_ctrl:rpmsg_wwan_ctrl_callback len=%r2 b0=+0(%r1):u8 svc=+4(%r1):u8 f=+6(%r1):u8 m=+9(%r1):u16 mc=+8(%r1):u16",
+            "p:cheip_sleep/ept rpmsg_ept_cb len=%r2 b0=+0(%r1):u8 svc=+4(%r1):u8 f=+6(%r1):u8 m=+9(%r1):u16 mc=+8(%r1):u16",
+        ])
+        self.assertEqual(self.p.read("sys/kernel/tracing/instances/cheip-sleep/buffer_size_kb"), "64\n")
+        # recorded only while asleep
+        self.assertEqual(self.p.read("sys/kernel/tracing/instances/cheip-sleep/tracing_on"), "0\n")
+
+    def test_record_names_what_woke_the_phone(self):
+        # the 636 on 18/12: the modem's smd-edge (one of four) and two NAS
+        # indications in the second after the wake
+        self.modem_irqs()
+        self.p.naps("600 " + self.asleep(self.woken_by_irq(102),
+                                         self.qmi(400.010, 3, 4, 36), self.qmi(400.020, 3, 4, 79)))
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertIn("; woke smd-edge/57: nas 0x0024 ind, nas 0x004f ind; prep 0.1 s;", self.p.awake_line())
+
+    def test_record_wake_by_the_alarm(self):
+        self.modem_irqs()
+        self.p.naps("600 " + self.asleep(self.woken_by_irq(35)))
+        self.p.run()
+        self.assertIn("; woke pm8xxx_rtc_alarm; prep 0.1 s;", self.p.awake_line())
+
+    def test_record_decodes_phone_qrtr_and_at(self):
+        self.modem_irqs()
+        self.p.naps("600 " + self.asleep(
+            self.woken_by_irq(102),
+            self.qmi(400.010, 1, 4, 34, probe="ept", where="rpmsg_ept_cb+0x0/0x50"),
+            (400.020, "qrtr", "(qcom_smd_qrtr_callback+0x0/0x70) len=48 type=1 port=16390 f=4 m=34"),
+            self.qmi(400.030, 0, 0, 0, b0=65),
+            self.qmi(400.040, 3, 4, 36)))
+        self.p.run()
+        self.assertIn("; woke smd-edge/57: phone:wds 0x0022 ind, qrtr 16390 0x0022 ind, at; prep",
+                      self.p.awake_line())
+
+    def test_record_decodes_requests_responses_and_control(self):
+        self.modem_irqs()
+        self.p.naps("600 " + self.asleep(
+            self.woken_by_irq(102),
+            (400.010, "qmi", "(rpmsg_wwan_ctrl_callback+0x0/0x6c) len=20 b0=1 svc=0 f=2 m=0 mc=39"),
+            self.qmi(400.020, 0x24, 2, 0x20),
+            (400.030, "qrtr", "(qcom_smd_qrtr_callback+0x0/0x70) len=20 type=6 port=16390 f=0 m=0")))
+        self.p.run()
+        self.assertIn("; woke smd-edge/57: ctl 0x0027 ind, pdc 0x0020 resp, qrtr ctl 6; prep",
+                      self.p.awake_line())
+
+    def test_record_wake_without_an_interrupt(self):
+        # the RTC's own wakeup source comes after the wake (ksoftirqd, 18/12):
+        # not the cause
+        self.modem_irqs()
+        self.p.naps("600 " + self.asleep(
+            (250.0, "wakeup_source_activate", "alarmtimer state=0x2a50001"),
+            (400.004, "wakeup_source_activate", "fc4cf000.spmi:pm8226@0:rtc@6000 state=0x440001")))
+        self.p.run()
+        self.assertIn("; woke ws alarmtimer; prep", self.p.awake_line())
+
+    def test_record_ignores_messages_before_the_sleep(self):
+        # ModemManager talking while the phone gets ready, and a message more
+        # than a second after the wake: neither woke it
+        self.modem_irqs()
+        self.p.naps("600 " + self.asleep(self.qmi(100.2, 3, 4, 36), self.woken_by_irq(35),
+                                         self.qmi(401.5, 3, 4, 79)))
+        self.p.run()
+        self.assertIn("; woke pm8xxx_rtc_alarm; prep 0.1 s;", self.p.awake_line())
+
+    def test_each_nap_has_its_own_cause(self):
+        self.modem_irqs()
+        self.p.naps("100 " + self.asleep(self.woken_by_irq(35)),
+                    "100 " + self.asleep(self.woken_by_irq(102, 799.999), self.qmi(800.01, 3, 4, 36), start=500.0))
+        self.p.run()
+        lines = self.p.awake_lines()
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn("; woke pm8xxx_rtc_alarm; prep 0.1 s;", lines[0])
+        self.assertIn("; woke smd-edge/57: nas 0x0024 ind; prep 0.1 s;", lines[1])
+        # nothing traced in the third: nothing left over from the others
+        self.assertIn("; woke -; prep -;", lines[2])
+
+    def test_record_without_tracefs(self):
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps(), [600])
+        self.assertIn("; frozen -; woke -; prep -; irqs", self.p.awake_line())
 
     def test_battery_from_the_pmic_adc(self):
         # the 636: smbb-bif has no voltage; the shell's sys::vbat_mv() reads
