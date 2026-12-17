@@ -29,6 +29,22 @@ exit 0
 """
 
 
+def rpm_text(count, ticks):
+    return (f"Count: {count}\nLast Entered At: 0\nLast Exited At: 0\n"
+            f"Accumulated Duration: {ticks}\nClient Votes: 0x0\n")
+
+
+INTERRUPTS = """           CPU0       CPU1       CPU2       CPU3       
+ 18:       {t}       {t}       {t}       {t}     GIC-0  27 Level     arch_timer
+ 19:          {m}          0          0          0     GIC-0  35 Edge      arch_mem_timer
+ 41:          {s}          1          0          0     GIC-0  57 Edge      qcom-smd
+ 55:          {r}          0          0          0   pm8226  61 Edge      pm8xxx_rtc_alarm
+ 60:          1          1          0          0     GIC-0  59 Edge      smp2p modem
+IPI0:         {i}         {i}         {i}         {i}       Rescheduling interrupts
+Err:          0
+"""
+
+
 class Phone:
     def __init__(self):
         self.t = tempfile.mkdtemp()
@@ -107,6 +123,41 @@ class Phone:
 
     def lock(self):
         return os.path.join(self.t, "run", "cheip-phone.lock")
+
+    def rpm(self, name, count, ticks):
+        os.makedirs(os.path.join(self.t, "sys/kernel/debug/qcom_stats"), exist_ok=True)
+        self.write("sys/kernel/debug/qcom_stats/" + name, rpm_text(count, ticks))
+
+    def cpuidle(self, cpu, state, name, usage, time):
+        d = f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state{state}"
+        os.makedirs(os.path.join(self.t, d), exist_ok=True)
+        self.write(d + "/name", name + "\n")
+        self.write(d + "/usage", f"{usage}\n")
+        self.write(d + "/time", f"{time}\n")
+
+    def later(self, path, text):
+        """A shell command for a nap line: the file gets this text while asleep"""
+        staged = os.path.join(self.t, "staged-" + path.replace("/", "_"))
+        with open(staged, "w") as f:
+            f.write(text)
+        return f"cp {staged} {self.t}/{path}"
+
+    def summaries(self, regulators, clocks):
+        for d in ("sys/kernel/debug/regulator", "sys/kernel/debug/clk"):
+            os.makedirs(os.path.join(self.t, d), exist_ok=True)
+        self.write("sys/kernel/debug/regulator/regulator_summary", regulators)
+        self.write("sys/kernel/debug/clk/clk_summary", clocks)
+
+    def awake_line(self):
+        lines = [l for l in self.read("var/log/cheip-sleep.txt").splitlines() if "awake after" in l]
+        return lines[0] if lines else ""
+
+    def run_args(self, *args):
+        env = dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"])
+        r = subprocess.run(["sh", os.path.join(self.t, "cheip-sleep"), *args],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.code, self.out = r.returncode, r.stdout + r.stderr
+        return self
 
 
 class Sleep(unittest.TestCase):
@@ -232,6 +283,96 @@ class Sleep(unittest.TestCase):
         self.p.run()
         self.assertEqual(self.p.read("sys/class/rtc/rtc0/wakealarm").strip(), "0")
 
+
+    # --- the record of each sleep (stage 0 of the deep sleep design) ---
+
+    def test_record_shows_rpm_deep_sleep(self):
+        self.p.rpm("vmin", 2, 192000000)
+        self.p.rpm("xosd", 0, 0)
+        self.p.naps("600 " + self.p.later("sys/kernel/debug/qcom_stats/vmin", rpm_text(5, 7680000000)))
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertIn("; vmin 3 390 s; xosd 0 0 s;", self.p.awake_line())
+
+    def test_record_without_rpm_stats_still_sleeps(self):
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps(), [600])
+        self.assertIn("; vmin -; xosd -;", self.p.awake_line())
+
+    def test_record_counts_spc(self):
+        cmds = []
+        for cpu in range(4):
+            self.p.cpuidle(cpu, 0, "WFI", 7, 7000)
+            self.p.cpuidle(cpu, 1, "SPC", 0, 0)
+            cmds.append(self.p.later(f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1/usage", "10\n"))
+            cmds.append(self.p.later(f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1/time", "500000000\n"))
+            cmds.append(self.p.later(f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state0/usage", "99\n"))
+        self.p.naps("600 " + "; ".join(cmds))
+        self.p.run()
+        self.assertIn("; spc 40 2000 s on 4 cpus;", self.p.awake_line())
+
+    def test_record_without_spc_says_so(self):
+        self.p.cpuidle(0, 0, "WFI", 7, 7000)
+        self.p.run()
+        self.assertIn("; spc -;", self.p.awake_line())
+
+    def test_record_names_the_interrupts(self):
+        self.p.write("proc/interrupts", INTERRUPTS.format(t=1000, m=5, s=2, r=0, i=10))
+        self.p.naps("600 " + self.p.later("proc/interrupts", INTERRUPTS.format(t=1500, m=9, s=5, r=1, i=110)))
+        self.p.run()
+        line = self.p.awake_line()
+        self.assertIn("; irqs qcom-smd 3, pm8xxx_rtc_alarm 1;", line)
+        for name in ("arch_timer", "arch_mem_timer", "Rescheduling", "modem"):
+            self.assertNotIn(name, line)
+
+    def test_battery_in_the_record(self):
+        self.p.write("sys/class/power_supply/battery/voltage_now", "3912000\n")
+        self.p.run()
+        self.assertTrue(self.p.awake_line().endswith("; battery 3912 mV"), self.p.awake_line())
+
+    def test_state_snapshot_once_per_series(self):
+        self.p.summaries(" regulator  use open\n s4   1   1   0 unknown  1800mV\n",
+                         "                                 enable  prepare  protect\n"
+                         "   clock                          count    count    count        rate\n"
+                         "------------------------------------------------------------------\n"
+                         " xo_board                            5        5        0        19200000\n"
+                         " gcc_off_clk                         0        0        0        100000\n")
+        self.p.naps("100 " + self.p.later("sys/kernel/debug/regulator/regulator_summary", "changed-line\n"), "200")
+        self.p.run()
+        self.assertEqual(len(self.p.sleeps()), 3)
+        state = self.p.read("var/log/cheip-sleep-state.txt")
+        self.assertIn("== regulators", state)
+        self.assertIn("s4", state)
+        self.assertIn("== clocks on", state)
+        self.assertIn("xo_board", state)
+        self.assertNotIn("gcc_off_clk", state)
+        self.assertNotIn("changed-line", state)
+
+    def test_report_sums_since_the_marker(self):
+        self.p.write("var/log/cheip-sleep.txt",
+                     "2026-12-17 20:00:00 awake after 100 s (status 0); vmin 1 50 s; xosd 0 0 s; spc 4 90 s on 4 cpus; irqs qcom-smd 2; battery 3950 mV\n"
+                     "2026-12-17 21:00:00 report start\n"
+                     "2026-12-17 21:10:00 sleeping (at most 600 s)\n"
+                     "2026-12-17 21:20:00 awake after 600 s (status 0); vmin 3 300 s; xosd 1 100 s; spc 40 2000 s on 4 cpus; irqs qcom-smd 3, pm8xxx_rtc_alarm 1; battery 3912 mV\n"
+                     "2026-12-17 21:30:00 awake after 400 s (status 0); vmin 0 0 s; xosd 0 0 s; spc -; irqs qcom-smd 1; battery 3900 mV\n")
+        self.p.run_args("report")
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.out.splitlines(), [
+            "since 2026-12-17 21:00:00",
+            "2 sleeps, 1000 s asleep",
+            "vmin: 300 s (30%), xosd: 100 s (10%)",
+            "cores in SPC: 2000 s of 2400 (83%)",
+            "interrupts while asleep: qcom-smd 4, pm8xxx_rtc_alarm 1",
+            "battery: 3912 mV -> 3900 mV",
+        ])
+
+    def test_report_start_appends_the_marker(self):
+        self.p.write("var/log/cheip-sleep.txt", "2026-12-17 20:00:00 awake after 100 s (status 0)\n")
+        self.p.run_args("report", "start")
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertTrue(self.p.read("var/log/cheip-sleep.txt").splitlines()[-1].endswith(" report start"))
+        self.assertEqual(self.p.sleeps(), [])
 
 if __name__ == "__main__":
     unittest.main()

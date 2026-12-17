@@ -11,6 +11,15 @@
 # comes back about 1.5 s after waking. The cores still only reach WFI (no
 # cpuidle with the parking protocol).
 #
+#   cheip-sleep report       how deep the phone slept since the last mark
+#   cheip-sleep report start  put the mark (before a night, say)
+#
+# Each sleep leaves a line in the log with how deep it went: the RPM's
+# deepest states (vmin, xosd: lowest voltage, crystal off), the cores'
+# power-down (SPC), the interrupts that came, the battery voltage. There is
+# no current meter: the depth is what decides the drain. The first sleep of
+# a series also writes the rails and clocks still on to the state file.
+#
 # /var/lib/cheip/no-sleep       never sleep
 # /var/lib/cheip/sleep-plugged  sleep even with a cable in (testing)
 # /run/cheip-phone.lock         the phone program locks it (flock) during a
@@ -20,14 +29,119 @@ RTC=/sys/class/rtc/rtc0
 CALL=/run/cheip-phone.lock
 # awake after each wake-up, so a key press, a packet or a call is handled
 AWAKE=5
-secs=${1:-}
-case "$secs" in ""|*[!0-9]*) echo "usage: cheip-sleep SECONDS" >&2; exit 2 ;; esac
-[ "$secs" -gt 0 ] || secs=86400
+STATE=/var/log/cheip-sleep-state.txt
+QS=/sys/kernel/debug/qcom_stats
 
 note() {
 	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
 	echo "$(date '+%F %T') $*" >> "$LOG"
 }
+
+# How deep the phone sleeps, as numbers read before and after a sleep:
+#   vmin-count vmin-ticks xosd-count xosd-ticks spc-usage spc-us spc-cores
+# The RPM counts in arch timer ticks (19.2 MHz), cpuidle in microseconds.
+# "-" for what this kernel does not show (qcom_stats not loaded, no SPC)
+stats() {
+	for f in vmin xosd; do
+		if [ -r "$QS/$f" ]; then
+			awk '/^Count:/ {c = $2} /^Accumulated Duration:/ {d = $3} END {printf "%.0f %.0f ", c, d}' "$QS/$f"
+		else
+			printf -- '- - '
+		fi
+	done
+	for f in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state[0-9]*/name; do
+		[ "$(cat "$f" 2>/dev/null)" = SPC ] || continue
+		echo "$(cat "${f%name}usage") $(cat "${f%name}time")"
+	done | awk '{u += $1; t += $2; n++} END {if (n) printf "%.0f %.0f %d\n", u, t, n; else print "- - 0"}'
+}
+
+# The difference between two stats lines, as written in the log
+depth() {
+	echo "$1 $2" | awk '{
+		for (i = 0; i < 2; i++) {
+			name = i ? "xosd" : "vmin"
+			if ($(1 + 2 * i) == "-" || $(8 + 2 * i) == "-") printf "; %s -", name
+			else printf "; %s %.0f %.0f s", name, $(8 + 2 * i) - $(1 + 2 * i), ($(9 + 2 * i) - $(2 + 2 * i)) / 19200000
+		}
+		if ($7 == 0 || $14 == 0) printf "; spc -"
+		else printf "; spc %.0f %.0f s on %d cpus", $12 - $5, ($13 - $6) / 1000000, $14
+	}'
+}
+
+# Interrupt counts summed over the cores, one "irq: count name" a line
+irq_counts() {
+	awk 'NR == 1 {n = NF; next} $1 ~ /^[0-9]+:$/ {s = 0; for (i = 2; i <= n + 1; i++) s += $i; print $1, s, $NF}' /proc/interrupts 2>/dev/null
+}
+
+# The interrupts that came since the counts in file $1, most first, at most
+# three. The cores' timers come all the time: left out
+irqs_since() {
+	irq_counts | awk -v before="$1" '
+		BEGIN {while ((getline l < before) > 0) {split(l, f, " "); b[f[1]] = f[2]}}
+		$3 != "arch_timer" && $3 != "arch_mem_timer" && ($1 in b) && $2 > b[$1] {print $2 - b[$1], $3}' |
+		sort -rn | head -n 3 | awk '{printf "%s%s %s", (NR > 1 ? ", " : ""), $2, $1} END {if (!NR) printf "-"}'
+}
+
+battery_mv() {
+	v=$(cat /sys/class/power_supply/battery/voltage_now 2>/dev/null)
+	case "$v" in ""|*[!0-9]*) echo - ;; *) echo "$((v / 1000)) mV" ;; esac
+}
+
+# What is still on as the phone goes to sleep: whole regulator summary, the
+# clocks that are enabled
+state_snapshot() {
+	{
+		echo "$(date '+%F %T') before the first sleep, battery $(battery_mv)"
+		echo "== regulators"
+		cat /sys/kernel/debug/regulator/regulator_summary 2>/dev/null
+		echo "== clocks on"
+		awk 'NF >= 5 && $2 ~ /^[0-9]+$/ && $2 > 0' /sys/kernel/debug/clk/clk_summary 2>/dev/null
+	} > "$STATE"
+}
+
+# The sleeps written since the last "report start", added up
+report() {
+	lines=$(awk '/ report start$/ {n = 0; since = $1 " " $2; next} / awake after / {l[++n] = $0}
+		END {print "since " (since == "" ? "the start of the log" : since); for (i = 1; i <= n; i++) print l[i]}' "$LOG" 2>/dev/null)
+	printf '%s\n' "$lines" | head -n 1
+	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
+		NF {
+			split($1, a, " "); s = a[5]; n++; slept += s
+			for (i = 2; i <= NF; i++) {
+				split($i, f, " ")
+				if (f[1] == "vmin" && f[2] != "-") vmin += f[3]
+				if (f[1] == "xosd" && f[2] != "-") xosd += f[3]
+				if (f[1] == "spc" && f[2] != "-") {spc += f[3]; cores += s * f[6]}
+			}
+		}
+		END {
+			printf "%d sleeps, %d s asleep\n", n, slept
+			printf "vmin: %d s (%.0f%%), xosd: %d s (%.0f%%)\n", vmin, slept ? 100 * vmin / slept : 0, xosd, slept ? 100 * xosd / slept : 0
+			printf "cores in SPC: %d s of %d (%.0f%%)\n", spc, cores, cores ? 100 * spc / cores : 0
+		}'
+	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
+		{for (i = 2; i <= NF; i++) if ($i ~ /^irqs / && $i != "irqs -") {
+			sub(/^irqs /, "", $i); k = split($i, p, ", ")
+			for (j = 1; j <= k; j++) {split(p[j], q, " "); c[q[1]] += q[2]}
+		}}
+		END {for (x in c) print c[x], x}' | sort -rn |
+		awk '{printf "%s%s %s", (NR > 1 ? ", " : "interrupts while asleep: "), $2, $1} END {print NR ? "" : "interrupts while asleep: -"}'
+	b=$(printf '%s\n' "$lines" | sed 1d | grep -o 'battery [0-9]* mV' | sed -n '1p;$p' | awk '{print $2}')
+	if [ -n "$b" ]; then
+		echo "battery: $(echo "$b" | head -n 1) mV -> $(echo "$b" | tail -n 1) mV"
+	else
+		echo "battery: -"
+	fi
+}
+
+case "${1:-}" in
+	report)
+		if [ "${2:-}" = start ]; then note "report start"; echo "report starts now"; else report; fi
+		exit 0 ;;
+esac
+secs=${1:-}
+case "$secs" in ""|*[!0-9]*) echo "usage: cheip-sleep SECONDS | report [start]" >&2; exit 2 ;; esac
+[ "$secs" -gt 0 ] || secs=86400
 # refused: said once, the shell asks again every half minute
 no() {
 	echo "$*"
@@ -113,6 +227,7 @@ needed() {
 
 # One sleep of at most $1 seconds. 0: slept; 3: a wake-up event came first
 nap() {
+	[ "$first" = 0 ] || state_snapshot
 	# Written out now and not by the kernel on the way to sleep: up to 9 s on
 	# a slow card, time for the screen to come back on unseen (12 Dec 2026)
 	sync
@@ -124,6 +239,8 @@ nap() {
 	echo 0 > "$RTC/wakealarm" 2>/dev/null
 	echo "+$1" > "$RTC/wakealarm" || { why="cannot set the wake-up alarm"; return 3; }
 	echo "$count" > /sys/power/wakeup_count 2>/dev/null || { echo 0 > "$RTC/wakealarm"; why="a wake-up event just came"; return 3; }
+	s0=$(stats)
+	irq_counts > /run/cheip-sleep-irqs
 	before=$(now)
 	echo 0 > /sys/power/sync_on_suspend 2>/dev/null
 	# The screen turned on in the two or three seconds before everything
@@ -140,7 +257,7 @@ nap() {
 	kill "$watch" 2>/dev/null
 	echo 1 > /sys/power/sync_on_suspend 2>/dev/null
 	echo 0 > "$RTC/wakealarm" 2>/dev/null
-	note "awake after $(($(now) - before)) s (status $status)"
+	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)"); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)"
 	return 0
 }
 
