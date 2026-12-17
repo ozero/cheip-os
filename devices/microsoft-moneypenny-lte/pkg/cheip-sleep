@@ -39,8 +39,14 @@ note() {
 
 # How deep the phone sleeps, as numbers read before and after a sleep:
 #   vmin-count vmin-ticks xosd-count xosd-ticks spc-usage spc-us spc-cores
+#   spc-frozen-entries frozen-ms
 # The RPM counts in arch timer ticks (19.2 MHz), cpuidle in microseconds.
 # "-" for what this kernel does not show (qcom_stats not loaded, no SPC)
+#
+# Frozen: s2idle with every core idle stops the kernel's clock, so cpuidle's
+# times leave that part out, and counts SPC entries apart (s2idle/usage, one
+# per core, comma separated). While frozen a core with SPC goes only to SPC:
+# one entry means it stayed there until the wake (seen on the 636, 17/12)
 stats() {
 	for f in vmin xosd; do
 		if [ -r "$QS/$f" ]; then
@@ -51,20 +57,37 @@ stats() {
 	done
 	for f in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state[0-9]*/name; do
 		[ "$(cat "$f" 2>/dev/null)" = SPC ] || continue
-		echo "$(cat "${f%name}usage") $(cat "${f%name}time")"
-	done | awk '{u += $1; t += $2; n++} END {if (n) printf "%.0f %.0f %d\n", u, t, n; else print "- - 0"}'
+		echo "$(cat "${f%name}usage") $(cat "${f%name}time") $(cat "${f%name}s2idle/usage" 2>/dev/null || echo 0)"
+	done | awk '{u += $1; t += $2; l = l (n++ ? "," : "") $3}
+		END {if (n) printf "%.0f %.0f %d %s ", u, t, n, l; else printf "- - 0 - "}'
+	frozen_ms
+}
+
+# How long the phone was frozen since it started, in ms: boot time (counts
+# the frozen sleep) minus monotonic time (stops). /proc/timer_list is root's
+frozen_ms() {
+	[ -r /proc/timer_list ] && [ -r /proc/uptime ] || { echo -; return; }
+	awk -v up="$(cut -d ' ' -f 1 /proc/uptime)" '/^now at / {now = $3; exit}
+		END {if (now == "" || up == "") print "-"; else printf "%.0f\n", up * 1000 - now / 1000000}' /proc/timer_list
 }
 
 # The difference between two stats lines, as written in the log
 depth() {
 	echo "$1 $2" | awk '{
+		n = 9
 		for (i = 0; i < 2; i++) {
 			name = i ? "xosd" : "vmin"
-			if ($(1 + 2 * i) == "-" || $(8 + 2 * i) == "-") printf "; %s -", name
-			else printf "; %s %.0f %.0f s", name, $(8 + 2 * i) - $(1 + 2 * i), ($(9 + 2 * i) - $(2 + 2 * i)) / 19200000
+			if ($(1 + 2 * i) == "-" || $(n + 1 + 2 * i) == "-") printf "; %s -", name
+			else printf "; %s %.0f %.0f s", name, $(n + 1 + 2 * i) - $(1 + 2 * i), ($(n + 2 + 2 * i) - $(2 + 2 * i)) / 19200000
 		}
-		if ($7 == 0 || $14 == 0) printf "; spc -"
-		else printf "; spc %.0f %.0f s on %d cpus", $12 - $5, ($13 - $6) / 1000000, $14
+		if ($7 == 0 || $(n + 7) == 0) printf "; spc -"
+		else printf "; spc %.0f %.0f s on %d cpus", $(n + 5) - $5, ($(n + 6) - $6) / 1000000, $(n + 7)
+		if ($9 == "-" || $(n + 9) == "-") {printf "; frozen -"; exit}
+		printf "; frozen %.0f s", ($(n + 9) - $9) / 1000
+		k = split($8, b, ",")
+		if ($8 == "-" || $(n + 8) == "-" || split($(n + 8), a, ",") != k) exit
+		for (j = 1; j <= k; j++) if (a[j] > b[j]) {c++; e += a[j] - b[j]}
+		printf ", spc %d entries on %d cpus", e, c
 	}'
 }
 
@@ -127,6 +150,8 @@ report() {
 				if (f[1] == "vmin" && f[2] != "-") vmin += f[3]
 				if (f[1] == "xosd" && f[2] != "-") xosd += f[3]
 				if (f[1] == "spc" && f[2] != "-") {spc += f[3]; cores += s * f[6]}
+				# "frozen 3204 s, spc 4 entries on 4 cpus": those cores in SPC throughout
+				if (f[1] == "frozen" && f[4] == "spc") spc += f[2] * f[8]
 			}
 		}
 		END {
