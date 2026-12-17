@@ -256,6 +256,20 @@ report() {
 			printf "vmin: %d s (%.0f%%), xosd: %d s (%.0f%%)\n", vmin, slept ? 100 * vmin / slept : 0, xosd, slept ? 100 * xosd / slept : 0
 			printf "cores in SPC: %d s of %d (%.0f%%)\n", spc, cores, cores ? 100 * spc / cores : 0
 		}'
+	# what woke it, with the first message after: most first, five at most,
+	# the same count in the order they came
+	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
+		{for (i = 2; i <= NF; i++) if ($i ~ /^woke / && $i !~ /^woke -/) {
+			w = substr($i, 6); j = index(w, ": ")
+			if (j) {m = substr(w, j + 2); w = substr(w, 1, j - 1) " " (index(m, ", ") ? substr(m, 1, index(m, ", ") - 1) : m)}
+			if (!(w in c)) first[w] = ++k
+			c[w]++
+		}}
+		END {for (w in c) printf "%d\t%d\t%s\n", c[w], first[w], w}' | sort -t "$(printf '\t')" -k1,1nr -k2,2n | head -n 5 |
+		awk -F '\t' '{printf "%s%s %s", (NR > 1 ? ", " : "woken by: "), $3, $1} END {print NR ? "" : "woken by: -"}'
+	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
+		{for (i = 2; i <= NF; i++) if ($i ~ /^prep [0-9]/) {split($i, f, " "); s += f[2]; n++}}
+		END {if (n) printf "prep: %.1f s on average (%d sleeps)\n", s / n, n; else print "prep: -"}'
 	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
 		{for (i = 2; i <= NF; i++) if ($i ~ /^irqs / && $i != "irqs -") {
 			sub(/^irqs /, "", $i); k = split($i, p, ", ")
