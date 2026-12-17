@@ -102,9 +102,13 @@ VDD-min / XO シャットダウン (水晶発振を止め、電圧を最低ま�
 - 状態は 2 つ: WFI と SPC。SPC には `local-timer-stop` に当たる印
   (`CPUIDLE_FLAG_TIMER_STOP`) を付ける。
 - 必要な関数のうち、モジュールに公開されていないものは次のように補う。
-  - `cpu_suspend`、`cpu_resume_arm`、`ct_cpuidle_enter`、`ct_cpuidle_exit`: 読み込み時に
+  - `cpu_suspend`、`cpu_resume_arm`: 読み込み時に
     `/proc/kallsyms` から `kallsyms_lookup_name` のアドレスを渡し、モジュールがそれで探す。
     渡されたアドレスが本当に `kallsyms_lookup_name` の先頭か (`sprint_symbol`) を確かめ、違えば読み込みを断る。
+  - `ct_cpuidle_enter`、`ct_cpuidle_exit`: `cpuidle.h` のインライン関数で、中で使う
+    `ct_idle_enter`、`ct_idle_exit` は公開されている。探さずにメインラインと同じ
+    `CPU_PM_CPU_IDLE_ENTER_PARAM` をそのまま使う (2026-12-17 のレビューで判明。最初の版は
+    これを探していて、電話では必ず読み込みを断るところだった)
   - SPM のモード切り替え (`spm_set_low_power_mode`): SAW のレジスターを直接書く
     (8226 の値は mainline の `spm.c` と同じ。SAW が `qcom,msm8226-saw2-v2.1-cpu` でなければ断る)。
   - 電源断の依頼 `qcom_scm_cpu_power_down` と warm boot address の登録は公開されている。
@@ -261,5 +265,5 @@ Lumia 636 (RM-1027)、`linux-postmarketos-qcom-msm8226` 6.16.12-r6039、`cheip-s
 | 共通のタイマー | `arch_mem_timer` |
 | ウォッチドッグ | `/dev/watchdog` あり。ramoops は `0x37f80000` に確保されている |
 | `/proc/kallsyms` | `cpu_suspend`、`cpu_resume_arm` が読める (`kptr_restrict` 0) |
-| モジュールに公開されていない | `cpu_suspend`、`cpu_resume_arm`、`spm_set_low_power_mode`、`ct_cpuidle_enter`、`ct_cpuidle_exit`、`kallsyms_lookup_name` |
+| モジュールに公開されていない | `cpu_suspend`、`cpu_resume_arm`、`spm_set_low_power_mode`、`kallsyms_lookup_name` (`ct_cpuidle_enter`/`exit` は `cpuidle.h` のインラインで、`ct_idle_enter`/`exit` は公開。System.map r6039 で確認) |
 | 入っていた電源 | 音声コーデック (s4、l4、l6、l25)、SD (l18、l21)、USB (l10、l20)、モデム (s5)、eMMC (l17) など |
