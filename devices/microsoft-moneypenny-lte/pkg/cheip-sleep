@@ -16,7 +16,8 @@
 #
 # Each sleep leaves a line in the log with how deep it went: the RPM's
 # deepest states (vmin, xosd: lowest voltage, crystal off), the cores'
-# power-down (SPC), the interrupts that came, the battery voltage. There is
+# power-down (SPC), what woke it, the interrupts that came, the battery
+# voltage, and how long the kernel took to get ready for it. There is
 # no current meter: the depth is what decides the drain. The first sleep of
 # a series also writes the rails and clocks still on to the state file.
 #
@@ -89,6 +90,102 @@ depth() {
 		for (j = 1; j <= k; j++) if (a[j] > b[j]) {c++; e += a[j] - b[j]}
 		printf ", spc %d entries on %d cpus", e, c
 	}'
+}
+
+# What woke the phone, from the kernel's tracing (tracefs): an instance of
+# its own, recording only while asleep, with the power events and kprobes on
+# the interrupt that ended the sleep and on the three readers of the modem's
+# messages (ModemManager's QMI and AT ports, QRTR, the phone program's
+# channel). Checked on the 636 with 6.16.12-r6039 (18/12): the arguments are
+# ARM registers. Another kernel without these: the phone sleeps as before
+TR=/sys/kernel/tracing
+TI=$TR/instances/cheip-sleep
+
+# Once a run, before the first sleep. Errors go to /dev/null at the call
+trace_setup() {
+	[ -d "$TR/instances" ] || return 0
+	mkdir -p "$TI" || return 0
+	echo 0 > "$TI/tracing_on"
+	echo 64 > "$TI/buffer_size_kb"
+	# only what is not there yet: defining one twice fails
+	while read -r name def; do
+		[ -d "$TR/events/cheip_sleep/$name" ] || echo "p:cheip_sleep/$name $def" >> "$TR/kprobe_events"
+	done <<-'EOF'
+	wake_irq pm_system_irq_wakeup irq=%r0:u32
+	qmi rpmsg_wwan_ctrl:rpmsg_wwan_ctrl_callback len=%r2 b0=+0(%r1):u8 svc=+4(%r1):u8 f=+6(%r1):u8 m=+9(%r1):u16 mc=+8(%r1):u16
+	qrtr qrtr_smd:qcom_smd_qrtr_callback len=%r2 type=+4(%r1):u32 port=+28(%r1):u32 f=+32(%r1):u8 m=+35(%r1):u16
+	ept rpmsg_ept_cb len=%r2 b0=+0(%r1):u8 svc=+4(%r1):u8 f=+6(%r1):u8 m=+9(%r1):u16 mc=+8(%r1):u16
+	EOF
+	for e in cheip_sleep power/suspend_resume power/wakeup_source_activate; do
+		echo 1 > "$TI/events/$e/enable"
+	done
+}
+
+# Right before the sleep: an empty record, recording
+trace_start() {
+	[ -d "$TI" ] || return 0
+	: > "$TI/trace"
+	echo 1 > "$TI/tracing_on"
+}
+
+# After it: "; woke <cause>[: <message>, ...]; prep <s> s", and recording
+# stops. The cause is the last wake interrupt while frozen, by its name (with
+# its hwirq when several share the name: smd-edge is one per remote
+# processor), else a wakeup source that came then ("ws <name>"). The
+# messages are the first three from the modem in the second after the wake:
+# QMUX "<service> 0x<message> <ind|resp|req>" ("phone:" on the phone
+# program's channel, "at" when not QMUX), QRTR "qrtr <port> 0x<message>
+# <kind>" or "qrtr ctl <type>". Prep: from the sleep asked to the processes
+# frozen (the kernel's notifiers: the firmware cache took 2.3 s)
+trace_woke() {
+	[ -r "$TI/trace" ] || { printf '; woke -; prep -'; return; }
+	echo 0 > "$TI/tracing_on" 2>/dev/null
+	awk '
+	function kind(f, ind, resp) {
+		return int(f / ind) % 2 ? "ind" : int(f / resp) % 2 ? "resp" : "req"
+	}
+	function qmux(s) {
+		if (v["b0"] != 1) return "at"
+		s = v["svc"] + 0
+		if (s == 0) return sprintf("ctl 0x%04x %s", v["mc"], kind(v["f"], 2, 1))
+		return sprintf("%s 0x%04x %s", (s in sn) ? sn[s] : sprintf("svc0x%02x", s), v["m"], kind(v["f"], 4, 2))
+	}
+	function irqname(n,   a, hw, l, f, j, k) {
+		a = ""; hw = ""; k = 0
+		getline a < ("/sys/kernel/irq/" n "/actions")
+		getline hw < ("/sys/kernel/irq/" n "/hwirq")
+		if (a == "") return "irq " n
+		while ((getline l < "/proc/interrupts") > 0) if ((j = split(l, f, " ")) && f[j] == a) k++
+		return (k > 1 && hw != "") ? a "/" hw : a
+	}
+	BEGIN {
+		split("0 ctl 1 wds 2 dms 3 nas 5 wms 9 voice 11 uim 12 pbm 16 loc 18 ims 26 wda 36 pdc", p, " ")
+		for (i = 1; i in p; i += 2) sn[p[i]] = p[i + 1]
+	}
+	match($0, / [0-9]+\.[0-9]+: [a-z_]+: /) {
+		split(substr($0, RSTART + 1, RLENGTH - 3), h, ": ")
+		t = h[1] + 0; ev = h[2]; text = substr($0, RSTART + RLENGTH)
+		split("", v)
+		k = split(text, w, " ")
+		for (i = 1; i <= k; i++) if ((j = index(w[i], "=")) > 1) v[substr(w[i], 1, j - 1)] = substr(w[i], j + 1)
+		if (ev == "suspend_resume") {
+			if (text ~ /^suspend_enter\[[0-9]+\] begin/) se = t
+			else if (text ~ /^freeze_processes\[[0-9]+\] begin/) fp = t
+			else if (text ~ /^machine_suspend\[[0-9]+\] begin/) frozen = 1
+			else if (text ~ /^machine_suspend\[[0-9]+\] end/) {frozen = 0; woke = t; n = 0; msgs = ""}
+		} else if (ev == "wake_irq" && frozen) irq = v["irq"]
+		else if (ev == "wakeup_source_activate" && frozen) ws = w[1]
+		else if ((ev == "qmi" || ev == "ept" || ev == "qrtr") && woke != "" && t - woke <= 1 && n < 3) {
+			if (ev == "qrtr") m = v["type"] == 1 ? sprintf("qrtr %d 0x%04x %s", v["port"], v["m"], kind(v["f"], 4, 2)) : "qrtr ctl " v["type"]
+			else m = (ev == "ept" ? "phone:" : "") qmux()
+			msgs = msgs (n++ ? ", " : "") m
+		}
+	}
+	END {
+		c = (irq != "") ? irqname(irq) : (ws != "") ? "ws " ws : "-"
+		printf "; woke %s%s", c, (msgs != "") ? ": " msgs : ""
+		if (se != "" && fp != "") printf "; prep %.1f s", fp - se; else printf "; prep -"
+	}' "$TI/trace"
 }
 
 # Interrupt counts summed over the cores, one "irq: count name" a line
@@ -292,12 +389,13 @@ nap() {
 	  early=$(($(cat "$RTC/wakealarm") - $(now) - 2))
 	  [ "$early" -le 0 ] || echo "+=-$early" > "$RTC/wakealarm" ) 2>/dev/null 9>&- &
 	watch=$!
+	trace_start 2>/dev/null
 	echo freeze > /sys/power/state
 	status=$?
 	kill "$watch" 2>/dev/null
 	echo 1 > /sys/power/sync_on_suspend 2>/dev/null
 	echo 0 > "$RTC/wakealarm" 2>/dev/null
-	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)"); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)"
+	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)")$(trace_woke); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)"
 	return 0
 }
 
@@ -311,6 +409,7 @@ while :; do
 	if [ "$first" = 1 ]; then
 		rm -f /run/cheip-sleep-why
 		note "sleeping (at most $secs s)"
+		trace_setup 2>/dev/null
 	fi
 	if nap "$left"; then
 		first=0
