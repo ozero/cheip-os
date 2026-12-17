@@ -4,10 +4,10 @@
 The WCD9306 codec driver (kernel/0018) reports the plug on its "WCD9306
 Headset Jack" input device. Plugged: playback goes to the headphones instead
 of the loudspeaker; unplugged: back to the loudspeaker. The mixer settings
-are those of the UCM profile (system/ucm/Lumia735/HiFi.conf).
+are the routing controls of the UCM profile (system/ucm/Lumia735/HiFi.conf).
 
-Only the plug moves the sound: the volume needs nothing (the shell sets the
-speaker and the headphone gains together) and calls keep their own routing.
+Only the plug moves the sound: digital volumes (RX1/RX2/RX3 Digital Volume)
+are left to the shell, and calls keep their own routing.
 """
 import fcntl
 import glob
@@ -21,11 +21,12 @@ import time
 
 CARD_NAME = "Lumia 735"
 
-# UCM HiFi.conf, SectionDevice "Speaker" and "Headphones"
+# UCM HiFi.conf, SectionDevice "Speaker" and "Headphones" (routing only;
+# RX3 Digital Volume is omitted so unplugging does not overwrite cheip-shell's
+# speaker level or raise it past SPK_TOP_DB)
 SPEAKER_ON = [
     ("RX3 MIX1 INP1", "RX1"),
     ("RX3 MIX1 INP2", "RX2"),
-    ("RX3 Digital Volume", "78"),
     ("CLASS_H_DSM MUX", "RX_SPKR"),
     ("SPK DRV Volume", "7"),
     ("SPK DAC Switch", "1"),
@@ -75,10 +76,33 @@ def card_number(cards_text):
     return None
 
 
-def card_ready(cards_text, spk_dac):
-    """The card is there and the boot setup (cheip-firmware) has turned the
-    speaker on: switching before would be undone by it"""
-    return card_number(cards_text) is not None and spk_dac == "on"
+def ctl_switch(card, name):
+    try:
+        p = subprocess.run(["amixer", "-c", str(card), "cget", f"name={name}"],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    if p.returncode:
+        return None
+    m = re.search(r": values=(on|off)", p.stdout)
+    return m.group(1) if m else None
+
+
+def output_state(card):
+    """Current on/off state of the speaker, headphone and earpiece DACs."""
+    return {
+        "speaker": ctl_switch(card, "SPK DAC Switch"),
+        "headphones": ctl_switch(card, "HPHL DAC Switch"),
+        "earpiece": ctl_switch(card, "DAC1 Switch"),
+    }
+
+
+def card_ready(cards_text, state):
+    """The card is there and the boot setup (cheip-firmware) has turned an
+    output path on: switching before would be undone by it"""
+    if card_number(cards_text) is None or not state:
+        return False
+    return any(v == "on" for v in state.values())
 
 
 def read_cards():
@@ -89,34 +113,35 @@ def read_cards():
         return ""
 
 
-def spk_dac(card):
-    out = subprocess.run(["amixer", "-c", str(card), "cget", "name=SPK DAC Switch"],
-                         capture_output=True, text=True).stdout
-    m = re.search(r": values=(on|off)", out)
-    return m.group(1) if m else None
-
-
 def wait_for_card():
-    """Card number once the sound is set up, waiting at most READY_WAIT s"""
+    """(card number, output_state) once the sound is set up, waiting at most READY_WAIT s"""
     end = time.monotonic() + READY_WAIT
     while True:
         cards = read_cards()
         card = card_number(cards)
-        if card is not None and card_ready(cards, spk_dac(card)):
-            return card
+        state = output_state(card) if card is not None else {}
+        if card is not None and card_ready(cards, state):
+            return card, state
         if time.monotonic() > end:
             if card is None:
                 sys.exit(f"cheip-jack: no {CARD_NAME} sound card")
-            log("speaker not turned on by the boot setup, going on")
-            return card
+            log("no output path turned on by the boot setup, going on")
+            return card, state
         time.sleep(2)
 
 
 def apply(card, steps):
-    p = subprocess.run(["amixer", "-q", "-c", str(card), "-s"], input=amixer_script(steps),
-                       capture_output=True, text=True)
+    try:
+        p = subprocess.run(["amixer", "-q", "-c", str(card), "-s"],
+                           input=amixer_script(steps),
+                           capture_output=True, text=True)
+    except OSError as e:
+        log(f"amixer: {e}")
+        return False
     if p.returncode:
         log(f"amixer: {p.stderr.strip()}")
+        return False
+    return True
 
 
 def find_jack():
@@ -145,34 +170,60 @@ def read_jack(fd):
 
 
 def drain(fd):
+    """Drain pending input events. Returns False if the device reached EOF or failed."""
     try:
-        while os.read(fd, 4096):
-            pass
+        while True:
+            data = os.read(fd, 4096)
+            if not data:
+                return False
     except BlockingIOError:
-        pass
+        return True
+    except OSError:
+        return False
 
 
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    card = wait_for_card()
+    card, state = wait_for_card()
     jack = find_jack()
     if jack is None:
         log("no headphone jack input device (kernel without plug detection)")
         sys.exit(0)
 
-    # wait_for_card saw the speaker on: nothing to do until a plug goes in
-    plugged = False
+    # Reflect the actual mixer output on start so restarts while headphones are
+    # already active (or after unplugging while stopped) stay in sync
+    plugged = state.get("headphones") == "on"
+    device_gone = False
     try:
         while True:
-            now = read_jack(jack)
+            try:
+                now = read_jack(jack)
+            except OSError as e:
+                log(f"headphone jack input device gone: {e}")
+                device_gone = True
+                break
             if now != plugged:
-                apply(card, switch_steps(now))
-                log("headphones" if now else "speaker")
-                plugged = now
-            select.select([jack], [], [])
-            drain(jack)
+                if apply(card, switch_steps(now)):
+                    log("headphones" if now else "speaker")
+                    plugged = now
+            try:
+                select.select([jack], [], [])
+            except InterruptedError:
+                continue
+            except OSError as e:
+                log(f"headphone jack input device gone: {e}")
+                device_gone = True
+                break
+            if not drain(jack):
+                log("headphone jack input device gone")
+                device_gone = True
+                break
     finally:
-        if plugged:
+        try:
+            os.close(jack)
+        except OSError:
+            pass
+        if plugged and not device_gone:
             apply(card, switch_steps(False))
 
 

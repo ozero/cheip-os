@@ -203,9 +203,16 @@ Install the scripts from `devices/microsoft-moneypenny-lte/pkg/` (same paths as
 / `system/cheip-sim-activate`:
 
 ```sh
-doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra /usr/libexec/cheip/
+doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra cheip-jack /usr/libexec/cheip/
+doas install -m 0755 cheip-jack.initd /etc/init.d/cheip-jack
+doas rc-update add cheip-jack default
 doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 ```
+
+For headphone jack plug detection, apply
+`kernel/0018-ASoC-codecs-wcd9306-headphone-jack-detection.patch` to the phone's
+Linux tree (`6.16.12-r6039`), build `snd-soc-wcd9306.ko`, and install it under
+`/lib/modules/<kver>/extra/cheip/` (followed by `doas depmod -a`).
 
 ### 6. Host tests
 
@@ -214,6 +221,7 @@ doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 (cd shell && cargo test --no-default-features --features screens --lib)
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_modem_setup.py
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
+python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
 (cd devices/microsoft-moneypenny-lte/pkg && python3 -m unittest test_cheip_sleep)
 ```
 
