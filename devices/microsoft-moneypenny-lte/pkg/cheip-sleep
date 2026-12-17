@@ -324,6 +324,27 @@ if command -v mmcli >/dev/null && timeout 5 mmcli -m any -K 2>/dev/null | grep -
 	fi
 fi
 
+# The kernel's firmware cache reads every firmware it loaded again before
+# each sleep (fw_pm_notify), for a driver that would need one while files
+# cannot be read. On the 636 that is 43 MB of modem firmware and a SHA-256 of
+# it (FW_LOADER_DEBUG): 2.3 s every time (18/12), and s2idle needs none of
+# it. kernel/fwcache/cheip_fwcache.c takes that notifier out (back when it
+# is unloaded), found as cheip_idle finds its functions. Not loaded: the
+# phone sleeps as before, said once a boot
+fwcache_off() {
+	[ ! -d /sys/module/cheip_fwcache ] || return 0
+	addr=$(awk '$3 == "kallsyms_lookup_name" {print $1; exit}' /proc/kallsyms 2>/dev/null)
+	case "$addr" in '' | *[!0]*) ;; *) addr= ;; esac
+	if [ -z "$addr" ]; then
+		err="no address for kallsyms_lookup_name"
+	else
+		err=$(modprobe cheip_fwcache "lookup=0x$addr" 2>&1) && return 0
+	fi
+	[ ! -e /run/cheip-fwcache-noted ] || return 0
+	: > /run/cheip-fwcache-noted
+	note "firmware cache stays on: ${err:-cheip_fwcache not loaded}"
+}
+
 # A cable, as the charger driver or the USB controller sees it
 cable() {
 	for p in /sys/class/power_supply/*; do
@@ -423,6 +444,7 @@ while :; do
 	if [ "$first" = 1 ]; then
 		rm -f /run/cheip-sleep-why
 		note "sleeping (at most $secs s)"
+		fwcache_off
 		trace_setup 2>/dev/null
 	fi
 	if nap "$left"; then

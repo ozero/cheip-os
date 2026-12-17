@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,6 +74,7 @@ class Phone:
         self.tool("mmcli", f'echo "modem.generic.state  : $(cat {t}/modem-state)"\n')
         self.tool("modprobe", f'echo "modprobe $*" >> {t}/calls\n'
                               f'[ -e {t}/modprobe-fails ] && {{ echo "modprobe: ERROR: Exec format error" >&2; exit 1; }}\n'
+                              f'[ -e {t}/modprobe-fails-$1 ] && {{ echo "modprobe: ERROR: could not insert \'$1\': Invalid argument" >&2; exit 1; }}\n'
                               f'mkdir -p {t}/sys/module/$1\n')
         self.tool("pidof", "exit 1\n")
         self.tool("fake-freeze", FAKE_FREEZE.split("\n", 1)[1] % {"t": t})
@@ -116,6 +118,19 @@ class Phone:
         self.write("naps", "".join(line + "\n" for line in lines))
 
     def run(self, secs="600"):
+        # busybox timeout leaves its watcher up to a second after the command,
+        # holding the lock it inherited: wait for it, as the shell's next ask
+        # (half a minute later) would
+        lock = os.path.join(self.t, "run", "cheip-sleep.lock")
+        for _ in range(50):
+            if not os.path.exists(lock):
+                break
+            with open(lock) as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.1)
         env = dict(os.environ, PATH=os.path.join(self.t, "bin") + ":" + os.environ["PATH"])
         r = subprocess.run(["sh", os.path.join(self.t, "cheip-sleep"), secs],
                            env=env, capture_output=True, text=True, timeout=60)
@@ -388,6 +403,56 @@ class Sleep(unittest.TestCase):
         self.assertIn("; irqs qcom-smd 3, pm8xxx_rtc_alarm 1;", line)
         for name in ("arch_timer", "arch_mem_timer", "Rescheduling", "modem"):
             self.assertNotIn(name, line)
+
+    # --- the firmware cache off before sleeping (stage 4, first step) ---
+
+    KALLSYMS = "c0008000 T stext\nc0210cf8 T kallsyms_lookup_name\nc0210d90 T kallsyms_lookup\n"
+
+    def fwcache_probes(self):
+        return [m for m in self.p.modprobes() if "cheip_fwcache" in m]
+
+    def test_turns_the_firmware_cache_off(self):
+        # 18/12: without this the kernel read 43 MB of firmware again before
+        # every sleep, 2.3 s each time
+        self.p.write("proc/kallsyms", self.KALLSYMS)
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.modprobes(), ["modprobe cheip_wake", "modprobe cheip_fwcache lookup=0xc0210cf8"])
+        self.assertEqual(self.p.sleeps(), [600])
+
+    def test_firmware_cache_already_off(self):
+        self.p.write("proc/kallsyms", self.KALLSYMS)
+        os.makedirs(os.path.join(self.p.t, "sys/module/cheip_fwcache"))
+        self.p.run()
+        self.assertEqual(self.fwcache_probes(), [])
+        self.assertEqual(self.p.sleeps(), [600])
+
+    def test_firmware_cache_off_without_the_modem(self):
+        self.p.modem("disabled")
+        self.p.write("proc/kallsyms", self.KALLSYMS)
+        self.p.run()
+        self.assertEqual(self.p.modprobes(), ["modprobe cheip_fwcache lookup=0xc0210cf8"])
+
+    def test_sleeps_when_the_firmware_cache_stays_on(self):
+        self.p.write("proc/kallsyms", self.KALLSYMS)
+        open(os.path.join(self.p.t, "modprobe-fails-cheip_fwcache"), "w").close()
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps(), [600, 600])
+        notes = [l for l in self.p.read("var/log/cheip-sleep.txt").splitlines() if "firmware cache stays on:" in l]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("Invalid argument", notes[0])
+
+    def test_no_kernel_addresses(self):
+        # kptr_restrict, or not root: every address reads 0
+        self.p.write("proc/kallsyms", "00000000 T stext\n00000000 T kallsyms_lookup_name\n")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.fwcache_probes(), [])
+        self.assertEqual(self.p.sleeps(), [600])
+        self.assertIn("firmware cache stays on:", self.p.read("var/log/cheip-sleep.txt"))
 
     # --- what woke the phone (stage 4, first step) ---
 
