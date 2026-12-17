@@ -557,6 +557,8 @@ class Sleep(unittest.TestCase):
             "2 sleeps, 1000 s asleep",
             "vmin: 300 s (30%), xosd: 100 s (10%)",
             "cores in SPC: 2000 s of 2400 (83%)",
+            "woken by: -",
+            "prep: -",
             "interrupts while asleep: qcom-smd 4, pm8xxx_rtc_alarm 1",
             "battery: 3912 mV -> 3900 mV",
         ])
@@ -570,6 +572,34 @@ class Sleep(unittest.TestCase):
         self.p.run_args("report")
         self.assertEqual(self.p.code, 0, self.p.out)
         self.assertIn("cores in SPC: 13030 s of 13248 (98%)", self.p.out.splitlines())
+
+    def report_lines(self, *tails):
+        """Log lines after a "report start": each tail is what follows "frozen" """
+        self.p.write("var/log/cheip-sleep.txt",
+                     "2026-12-18 09:00:00 awake after 50 s (status 0); vmin -; xosd -; spc -; frozen -; woke irq 9: nas 0x0001 ind; prep 9.9 s; irqs -; battery 4100 mV\n"
+                     "2026-12-18 10:00:00 report start\n" +
+                     "".join(f"2026-12-18 10:{i:02d}:00 awake after 100 s (status 0); vmin -; xosd -; spc -; frozen 90 s; {t}; irqs smd-edge 1; battery 4000 mV\n"
+                             for i, t in enumerate(tails)))
+        self.p.run_args("report")
+        self.assertEqual(self.p.code, 0, self.p.out)
+        return self.p.out.splitlines()
+
+    def test_report_counts_the_wake_causes(self):
+        out = self.report_lines("woke smd-edge/57: nas 0x0024 ind; prep 2.3 s",
+                                "woke pm8xxx_rtc_alarm; prep 2.3 s",
+                                "woke smd-edge/57: nas 0x004f ind, nas 0x0024 ind; prep 2.3 s",
+                                "woke -; prep -",
+                                "woke smd-edge/57: nas 0x0024 ind; prep 2.3 s")
+        self.assertIn("woken by: smd-edge/57 nas 0x0024 ind 2, pm8xxx_rtc_alarm 1, smd-edge/57 nas 0x004f ind 1", out)
+
+    def test_report_names_five_causes_at_most(self):
+        out = self.report_lines(*[f"woke irq {n}; prep -" for n in (1, 2, 2, 3, 4, 5, 6, 6, 6)])
+        self.assertIn("woken by: irq 6 3, irq 2 2, irq 1 1, irq 3 1, irq 4 1", out)
+
+    def test_report_prep_average(self):
+        out = self.report_lines("woke -; prep 0.1 s", "woke -; prep 0.3 s", "woke -; prep -")
+        self.assertIn("prep: 0.2 s on average (2 sleeps)", out)
+        self.assertIn("woken by: -", out)
 
     def test_report_start_appends_the_marker(self):
         self.p.write("var/log/cheip-sleep.txt", "2026-12-17 20:00:00 awake after 100 s (status 0)\n")
