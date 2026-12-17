@@ -329,3 +329,31 @@ Lumia 636 (RM-1027)、`linux-postmarketos-qcom-msm8226` 6.16.12-r6039、`cheip-s
 - 起きている間 (画面は消えている): モデムの割り込みが毎秒 12 回、Wi-Fi のビーコンの割り込みが 102 ms ごと。
 - このカーネルには `pm_debug_messages` と `pm_wakeup_irq` がない。tracefs (`function_graph`、`power:suspend_resume`、
   `power:device_pm_callback_*`、`irq:irq_handler_entry`) は使える。
+
+### 2026-12-18: 段階 4 の最初の一歩 (起こした原因の記録、眠りの準備の 2.3 秒)
+
+Lumia 636 (RM-1027)、`linux-postmarketos-qcom-msm8226` 6.16.12-r6039、`cheip-shell` 0.6.35-r0。
+ブランチ `rm1027-deepsleep`: `cheip-sleep` は `110a740` (sha256 `46fb37c2…`)、`cheip_fwcache.ko` は `21ed30c`
+(sha256 `d8929d33…`)。`cheip_idle` は読み込んでいない (SPC なし、凍結しない)。
+
+| 確認 | 結果 |
+|---|---|
+| 読み込みの断り | `lookup=0x1` は断られる (`cheip_fwcache: lookup= points at 0x1, not kallsyms_lookup_name`)。正しいアドレスでは `firmware cache off for sleep`、`rmmod` で `firmware cache back on` |
+| ケーブルありで 60 秒眠る、モジュールあり (03:35〜03:37) | 準備 0.0 s。`dmesg` にファームウェアの読み直しの行がなく、プロセスの凍結は 4 ms。起こしたのはアラーム (`pm8xxx_rtc_alarm`) |
+| 同じく、モジュールなし (03:37〜03:39) | 準備 2.6 s (`Direct firmware load for …/adsp.mbn failed` の行から 2.6 s 後に凍結)。起こしたのはモデム (`smd-edge/57: nas 0x0051 ind`)。読み込めない理由が記録に 1 回だけ出た |
+| 起きた後 | モバイルデータ、Wi-Fi、`cheip-phone` の IMS 登録は生きていた |
+| ケーブルなしで家に置く (06:00〜08:40、持ち歩いてはいない) | 11 回眠り、9168 s (約 95%)。準備は 11 回とも 0.0 s。起こしたもの: モデム 7 回 (`nas 0x0051 ind` 4 回、`qrtr 14 0x0003 req` 3 回)、眠りの上限 3600 s のアラーム 2 回、持ち主のボタン 2 回 (音量、電源)。`vmin`、`xosd` は 0。電圧 3870 → 3685 mV (はじめの 1 時間は充電の後の下がりを含む。07:13〜08:39 は 3706 → 3685 mV) |
+| 合格 | 記録の行に原因が出て、準備は 0.3 s 以下。外で持ち歩いた時の記録はまだない |
+
+分かったこと:
+
+- 家に置いて電波が落ち着いていると、モデムが起こすのは 2 時間 40 分で 7 回。12-17 に外で持ち歩いた時は
+  2 時間で約 120 回だった。減らす相手を決めるには、持ち歩いた時の記録が要る。
+- `nas 0x0051 ind` は NAS の Signal Info の通知 (電波の強さが閾値を越えた)。ModemManager の通り道
+  (`rpmsg_wwan_ctrl`) で来るので、ModemManager が有効にしたもの。眠っている間は要らない。
+- `qrtr 14 0x0003 req` は、モデムから AP のポート 14 への要求。動いている QRTR のサーバーは `rmtfs` だけで、
+  0x0003 は rmtfs の読み書き (モデムが自分の設定を eMMC に保存する)。AP の側からは止められない。
+- 起きるたびの `qrtr 16387 0x0021 resp` は起こした原因ではなく、起きた結果。カーネルの `slim_qcom_ngd_ctrl`
+  (音声チップへの slimbus) が眠るたびに電源を切り (`pm_runtime_force_suspend`)、起きると QMI の電源の要求
+  (`SLIMBUS_QMI_POWER_REQ_V01` = 0x0021) を ADSP に送る。起きている 75 秒の間、QRTR のやり取りは 1 つもなかった。
+- `wds 0x0024 resp` (パケットの統計) も起きた結果で、ModemManager が起きた時に問い合わせている。
