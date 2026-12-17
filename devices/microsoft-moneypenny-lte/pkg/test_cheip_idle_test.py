@@ -181,6 +181,27 @@ class IdleTest(unittest.TestCase):
         self.assertIn("rmmod cheip_idle", self.p.calls())
         self.assertTrue(self.p.read("dev/watchdog").endswith("V"))
 
+    def test_ctrl_c_to_the_whole_group_cleans_up(self):
+        # Ctrl-C or a dropped ssh signals the whole group: the check that is
+        # running dies too, and must not be taken for a stuck core
+        for sig in (signal.SIGINT, signal.SIGHUP):
+            with self.subTest(sig=sig.name):
+                p = Phone()
+                self.addCleanup(shutil.rmtree, p.t)
+                proc = subprocess.Popen(["sh", os.path.join(p.t, "cheip-idle-test"), "1000", "3"],
+                                        env=p.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        start_new_session=True)
+                deadline = time.time() + 30
+                while len(p.read("dev/watchdog") or "") < 3 and time.time() < deadline:
+                    time.sleep(0.05)
+                os.killpg(proc.pid, sig)
+                proc.wait(timeout=30)
+                self.assertNotIn("FAIL", p.log())
+                self.assertIn("stopped by a signal", p.log())
+                self.assertEqual(p.disable(3), "1")
+                self.assertIn("rmmod cheip_idle", p.calls())
+                self.assertTrue(p.read("dev/watchdog").endswith("V"))
+
     def test_core_never_in_spc_is_reported(self):
         open(os.path.join(self.p.t, "noidle-3"), "w").close()
         self.p.run("1", "3")
