@@ -92,10 +92,19 @@ building `cheip-shell`:
   `/usr/share/cheip/ime/ja/` on the phone).
 - `lumia-vfe40-hw-isp` (stacks `lumia-camera-speed` + `lumia-vfe40-isp-kernel`):
   VFE 4.0 Bayer-to-NV12 hardware ISP preview & 5 MP stills, zero-copy GBM DMABUF
-  Adreno 305B preview, 5 MP GLES 3.0 burst NR / HDR / edge-aware sharpening,
+  Adreno 305B preview, 5 MP GLES 3.0 burst NR / monotonic HDR / 2-scale
+  edge-aware sharpening, 5 MP micro-AF, column-defect / hot-pixel cleanup,
   `libjpeg-turbo` save, and flicker-free high-contrast AE. (Use
   `lumia-camera-speed` alone if you want faster software RAW capture without
   replacing `qcom-camss.ko`.)
+
+Because `lumia-vfe40-hw-isp` is based on `lumia-camera` rather than
+`rm1027-phone`, stack both optional features onto `rm1027-phone` cleanly with:
+
+```sh
+git merge japanese-input
+git cherry-pick lumia-camera..lumia-vfe40-hw-isp
+```
 
 ### 1. Cross-compile `cheip-shell` (armv7)
 
@@ -192,6 +201,7 @@ Runtime overrides for `cheip-shell` (optional):
 - `CHEIP_CAM_ISP=sw` (force software RAW ISP on RDI0) or `hybrid` (HW preview + SW still)
 - `CHEIP_CAM_GPU=0` (disable Adreno 305B GPU preview / burst NR / HDR)
 - `CHEIP_CAM_BURST=1` / `CHEIP_CAM_HDR=1` (force 5 MP GPU burst NR or 2-EV HDR fusion)
+- `CHEIP_CAM_MICRO_AF=0` (skip the 5 MP micro-AF refinement pass on daylight/indoor stills)
 - `qcom-camss` module parameters: `bayer_lsc_enable`, `bayer_black_level`,
   `bayer_r_gain`, `bayer_g_gain`, `bayer_b_gain`.
 
@@ -211,6 +221,8 @@ doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 ```sh
 (cd phone && cargo test)
 (cd shell && cargo test --no-default-features --features screens --lib)
+# Standalone camera ISP / AF / AE unit tests (no GStreamer dev headers needed):
+rustc --edition 2021 --test shell/src/camera_raw.rs -o /tmp/test_camera_raw && /tmp/test_camera_raw && rm -f /tmp/test_camera_raw
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_modem_setup.py
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
 (cd devices/microsoft-moneypenny-lte/pkg && python3 -m unittest test_cheip_sleep)
@@ -223,8 +235,10 @@ python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
   phone.
 - **Read-only EFS**: `rmtfs` stays read-only (`-r`). Nothing is written to the
   modem's EFS partitions.
-- **Checked environment (2026-12-15)**: Lumia 636 (RM-1027), kernel
-  `6.16.12-r6039`, Rakuten Mobile (`440-11`, eSIM.me). No maintenance promise.
+- **Checked environment (2026-12-17)**: Lumia 636 (RM-1027), kernel
+  `6.16.12-r6039`, Rakuten Mobile (`440-11`, eSIM.me); full combined shell
+  (`rm1027-phone` + `japanese-input` + `lumia-vfe40-hw-isp`) verified on device.
+  No maintenance promise.
 
 ## Known issues
 
