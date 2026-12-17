@@ -14,6 +14,7 @@ only the device tree is its own. Status: **port**, tested on 0.6.35.
 | Rear camera (5 MP SMIA + AF, photos & video; optional VFE 4.0 HW ISP + Adreno 305B GPU preview/NR/HDR) | Automatic brightness (no light sensor) |
 | Charging; battery level from the voltage, as on the 735 | |
 | Speaker, earpiece, microphone (the 735's sound card) | |
+| Headphones: automatic output switching on plug in / out (optional branch `rm1027-jack`: `cheip-jack`, kernel patch `0018`) | Headset microphone not switched; a plug during a call is not followed |
 | Vibration (LDO28) | |
 | Power and volume keys | |
 | USB network, SSH | |
@@ -88,6 +89,11 @@ The branch `rm1027-phone` stacks the sleep, XTRA, and userspace VoLTE changes
 on top of the shared 636 fixes. Optional feature branches you can merge before
 building `cheip-shell`:
 
+- `rm1027-jack`: automatic 3.5 mm headphone jack output switching (`cheip-jack`
+  OpenRC daemon + `kernel/0018-ASoC-codecs-wcd9306-headphone-jack-detection.patch`
+  on TLMM GPIO 68). Uses make-before-break RX mixer ordering so WCD9302 `MCLK`
+  stays alive during mid-stream plug/unplug, and leaves `RX1/RX2/RX3 Digital
+  Volume` untouched so `cheip-shell`'s volume levels are preserved.
 - `japanese-input`: Japanese romaji IME (place the five Igo dictionary files in
   `/usr/share/cheip/ime/ja/` on the phone).
 - `lumia-vfe40-hw-isp` (stacks `lumia-camera-speed` + `lumia-vfe40-isp-kernel`):
@@ -99,9 +105,10 @@ building `cheip-shell`:
   replacing `qcom-camss.ko`.)
 
 Because `lumia-vfe40-hw-isp` is based on `lumia-camera` rather than
-`rm1027-phone`, stack both optional features onto `rm1027-phone` cleanly with:
+`rm1027-phone`, stack optional features onto `rm1027-phone` cleanly with:
 
 ```sh
+git merge rm1027-jack
 git merge japanese-input
 git cherry-pick lumia-camera..lumia-vfe40-hw-isp
 ```
@@ -205,7 +212,34 @@ Runtime overrides for `cheip-shell` (optional):
 - `qcom-camss` module parameters: `bayer_lsc_enable`, `bayer_black_level`,
   `bayer_r_gain`, `bayer_g_gain`, `bayer_b_gain`.
 
-### 5. Install device helpers and system scripts
+### 5. Optional: build headphone jack detection module (`rm1027-jack`)
+
+To automatically move media audio between speaker and 3.5 mm headphones, apply
+`kernel/0018-ASoC-codecs-wcd9306-headphone-jack-detection.patch` from
+`rm1027-jack` to the phone's Linux tree (`6.16.12-r6039`), build and strip
+`snd-soc-wcd9306.ko`, and install it under `extra/cheip/` with a `depmod.d`
+search rule so `kmod` prefers `extra/cheip/` over the stock `.ko.zst`:
+
+```sh
+make -C <path/to/phone-linux-tree> M=sound/soc/codecs ARCH=arm LLVM=1 W=1 modules
+llvm-strip --strip-debug -R .BTF -R .BTF.ext -R .BTF.base \
+  <path/to/phone-linux-tree>/sound/soc/codecs/snd-soc-wcd9306.ko
+```
+
+On the phone (replace `<kver>` with `uname -r`), then reboot so the SLIMbus
+codec binds fresh with the new module:
+
+```sh
+doas install -Dm644 snd-soc-wcd9306.ko "/lib/modules/<kver>/extra/cheip/snd-soc-wcd9306.ko"
+doas mkdir -p /etc/depmod.d
+printf 'search extra/cheip extra updates built-in\n' | doas tee /etc/depmod.d/cheip.conf >/dev/null
+doas depmod -a
+doas install -m 0755 devices/microsoft-moneypenny-lte/pkg/cheip-jack /usr/libexec/cheip/cheip-jack
+doas install -m 0755 devices/microsoft-moneypenny-lte/pkg/cheip-jack.initd /etc/init.d/cheip-jack
+doas rc-update add cheip-jack default
+```
+
+### 6. Install device helpers and system scripts
 
 Install the scripts from `devices/microsoft-moneypenny-lte/pkg/` (same paths as
 `pkg/APKBUILD`) and the updated `system/cheip-helper` / `system/cheip-firmware`
@@ -216,7 +250,7 @@ doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra /usr/libexec/cheip
 doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 ```
 
-### 6. Host tests
+### 7. Host tests
 
 ```sh
 (cd phone && cargo test)
@@ -225,6 +259,8 @@ doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 rustc --edition 2021 --test shell/src/camera_raw.rs -o /tmp/test_camera_raw && /tmp/test_camera_raw && rm -f /tmp/test_camera_raw
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_modem_setup.py
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
+# When rm1027-jack is merged:
+python3 -W error devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
 (cd devices/microsoft-moneypenny-lte/pkg && python3 -m unittest test_cheip_sleep)
 ```
 
@@ -236,9 +272,9 @@ python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
 - **Read-only EFS**: `rmtfs` stays read-only (`-r`). Nothing is written to the
   modem's EFS partitions.
 - **Checked environment (2026-12-17)**: Lumia 636 (RM-1027), kernel
-  `6.16.12-r6039`, Rakuten Mobile (`440-11`, eSIM.me); full combined shell
-  (`rm1027-phone` + `japanese-input` + `lumia-vfe40-hw-isp`) verified on device.
-  No maintenance promise.
+  `6.16.12-r6039`, Rakuten Mobile (`440-11`, eSIM.me); full combined stack
+  (`rm1027-phone` + `rm1027-jack` + `japanese-input` + `lumia-vfe40-hw-isp`)
+  verified on device. No maintenance promise.
 
 ## Known issues
 
@@ -257,6 +293,14 @@ python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
 - The sound card ("Lumia 735") registers about two minutes after boot;
   sounds before that are silent. The volume slider plays no sample; the
   ringtone list does.
+- Headphone jack (`rm1027-jack`): the 735's codec driver has no plug detection;
+  kernel patch `0018` adds it on the codec interrupt (TLMM GPIO 68, plug state
+  in codec register `0x14B`, 20 ms init settle, edge-IRQ clear on report/resume)
+  as the input device `"WCD9306 Headset Jack"`. `cheip-jack` switches between
+  speaker and headphones with make-before-break RX mixer ordering so `MCLK`
+  stays up during active playback and without overwriting `RX1/RX2/RX3 Digital
+  Volume`. Verified 17 Dec 2026 on RM-1027 (`6db85cd`): mid-stream plug in/out,
+  pause/resume, and volume keys all work cleanly.
 - The tree is stored as `qcom-msm8926-microsoft-superman-lte.dtb`, the name
   `extlinux.conf`, `cheip-bootfix` and `cheip-helper` expect. A kernel
   update over the air brings the stock 735 tree back and `cheip-bootfix`
