@@ -82,9 +82,24 @@ irqs_since() {
 		sort -rn | head -n 3 | awk '{printf "%s%s %s", (NR > 1 ? ", " : ""), $2, $1} END {if (!NR) printf "-"}'
 }
 
+# The battery voltage. The 636's battery (smbb-bif) gives none: as the
+# shell's sys::vbat_mv(), the pm8226 ADC's channel 6 (vbat_sns) raw, against
+# channels 14 (ground) and 10 (1.25 V), prescale 1/3
 battery_mv() {
 	v=$(cat /sys/class/power_supply/battery/voltage_now 2>/dev/null)
-	case "$v" in ""|*[!0-9]*) echo - ;; *) echo "$((v / 1000)) mV" ;; esac
+	case "$v" in ""|*[!0-9]*) ;; *) echo "$((v / 1000)) mV"; return ;; esac
+	for d in /sys/bus/iio/devices/iio:device*; do
+		case "$(cat "$d/name" 2>/dev/null)" in *vadc* | *adc@3100*) ;; *) continue ;; esac
+		v=$(awk -v a="$(cat "$d/in_voltage6_raw" 2>/dev/null)" -v g="$(cat "$d/in_voltage14_raw" 2>/dev/null)" \
+			-v r="$(cat "$d/in_voltage10_raw" 2>/dev/null)" -v ref="$(cat "$d/in_voltage10_input" 2>/dev/null)" 'BEGIN {
+			if (a == "" || g == "" || r == "" || r + 0 <= g + 0 || a + 0 <= g + 0) exit
+			if (!(ref + 0 >= 1200000 && ref + 0 < 1300000)) ref = 1250000
+			mv = int(int((a - g) * ref / (r - g)) * 3 / 1000)
+			if (mv >= 2500 && mv < 4600) print mv
+		}')
+		[ -z "$v" ] || { echo "$v mV"; return; }
+	done
+	echo -
 }
 
 # What is still on as the phone goes to sleep: whole regulator summary, the

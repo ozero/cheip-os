@@ -326,6 +326,21 @@ class Sleep(unittest.TestCase):
         for name in ("arch_timer", "arch_mem_timer", "Rescheduling", "modem"):
             self.assertNotIn(name, line)
 
+    def test_battery_from_the_pmic_adc(self):
+        # the 636: smbb-bif has no voltage; the shell's sys::vbat_mv() reads
+        # pm8226 VADC channel 6 (vbat_sns) raw against 14 (ground) and 10
+        # (1.25 V), prescale 1/3. Values read on the 636, 17/12, charging
+        adc = "sys/bus/iio/devices/iio:device2/"
+        for d in ("sys/bus/iio/devices/iio:device0", adc):
+            os.makedirs(os.path.join(self.p.t, d))
+        self.p.write("sys/bus/iio/devices/iio:device0/name", "kx023-1025\n")
+        self.p.write(adc + "name", "fc4cf000.spmi:pm8226@0:adc@3100\n")
+        for f, v in (("in_voltage6_raw", 39140), ("in_voltage14_raw", 24789),
+                     ("in_voltage10_raw", 37531), ("in_voltage10_input", 1251970)):
+            self.p.write(adc + f, f"{v}\n")
+        self.p.run()
+        self.assertTrue(self.p.awake_line().endswith("; battery 4230 mV"), self.p.awake_line())
+
     def test_battery_in_the_record(self):
         self.p.write("sys/class/power_supply/battery/voltage_now", "3912000\n")
         self.p.run()
