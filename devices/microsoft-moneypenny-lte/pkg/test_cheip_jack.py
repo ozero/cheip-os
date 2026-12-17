@@ -42,9 +42,27 @@ class Sequences(unittest.TestCase):
                 self.assertFalse(name.endswith("Digital Volume"),
                                  f"cheip-jack must not overwrite {name}")
 
-    def test_old_output_off_first(self):
-        self.assertEqual(m.switch_steps(True), m.SPEAKER_OFF + m.HEADPHONES_ON)
-        self.assertEqual(m.switch_steps(False), m.HEADPHONES_OFF + m.SPEAKER_ON)
+    def test_make_before_break_and_old_dac_off_first(self):
+        to_hp = m.switch_steps(True)
+        # Same control set as SPEAKER_OFF + HEADPHONES_ON, ordered so:
+        # 1) SPK DAC Switch goes 0 before HPHL DAC Switch goes 1
+        # 2) RX1/RX2 inputs connect before RX3 inputs go ZERO (keeps MCLK up)
+        self.assertCountEqual(to_hp, m.SPEAKER_OFF + m.HEADPHONES_ON)
+        self.assertLess(to_hp.index(("SPK DAC Switch", "0")),
+                        to_hp.index(("HPHL DAC Switch", "1")))
+        self.assertLess(to_hp.index(("HPHL DAC Switch", "1")),
+                        to_hp.index(("RX3 MIX1 INP1", "ZERO")))
+
+        to_spk = m.switch_steps(False)
+        # 1) RX3 inputs connect before RX1/RX2 go ZERO (keeps MCLK up)
+        # 2) Headphones fully off before SPK DAC Switch goes 1
+        self.assertCountEqual(to_spk, m.HEADPHONES_OFF + m.SPEAKER_ON)
+        self.assertLess(to_spk.index(("RX3 MIX1 INP2", "RX2")),
+                        to_spk.index(("RX1 MIX1 INP1", "ZERO")))
+        self.assertLess(to_spk.index(("HPHL DAC Switch", "0")),
+                        to_spk.index(("SPK DAC Switch", "1")))
+        self.assertLess(to_spk.index(("RX2 MIX1 INP1", "ZERO")),
+                        to_spk.index(("SPK DAC Switch", "1")))
 
     def test_amixer_batch(self):
         self.assertEqual(m.amixer_script([("SPK DAC Switch", "0"), ("RX1 MIX1 INP1", "RX1")]),

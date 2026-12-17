@@ -59,8 +59,24 @@ def log(text):
 
 
 def switch_steps(headphones):
-    # the old output off first, so both never play at once
-    return SPEAKER_OFF + HEADPHONES_ON if headphones else HEADPHONES_OFF + SPEAKER_ON
+    """Switch between speaker and headphones without letting AIF1 PB / MCLK
+    power down mid-stream.
+
+    Disconnecting all RX mixer inputs before connecting the new ones drops
+    every DAPM sink path at once, which turns MCLK off while SLIMbus is
+    streaming and leaves the running stream silent until the PCM is reopened.
+    Instead, keep the old DAC switch off before enabling the new DAC switch
+    (so both outputs never play at once), while connecting the new RX mixer
+    inputs before setting the old RX mixer inputs to ZERO.
+    """
+    if headphones:
+        # Speaker DAC off first; RX3 MIX1 (via LINEOUT1/2) keeps MCLK up
+        # until Headphones are enabled, then disconnect RX3 inputs.
+        return [SPEAKER_OFF[0]] + HEADPHONES_ON + SPEAKER_OFF[1:]
+    # Connect RX3 inputs first (SPK DAC Switch is still 0, so speaker stays
+    # silent while RX3 MIX1 keeps MCLK up), turn Headphones completely off,
+    # then enable Speaker DAC.
+    return SPEAKER_ON[:2] + HEADPHONES_OFF + SPEAKER_ON[2:]
 
 
 def amixer_script(steps):
