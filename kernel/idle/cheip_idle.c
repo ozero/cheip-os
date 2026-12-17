@@ -15,9 +15,11 @@
  * Unloading takes them away.
  *
  * What it needs and the kernel does not give modules:
- *   cpu_suspend, cpu_resume_arm, ct_cpuidle_enter, ct_cpuidle_exit:
+ *   cpu_suspend, cpu_resume_arm:
  *     looked up with kallsyms_lookup_name, whose address is given as
  *     lookup=0x... (from /proc/kallsyms) and checked with sprint_symbol
+ *     (ct_cpuidle_enter/exit are inline in cpuidle.h, over the exported
+ *     ct_idle_enter/exit: no lookup)
  *   spm_set_low_power_mode:
  *     the SAW's SPM_CTL written here, with mainline spm.c's values for
  *     "qcom,msm8226-saw2-v2.1-cpu" (spm.c loaded the sequences at start)
@@ -54,8 +56,6 @@ module_param(cpus, uint, 0400);
 MODULE_PARM_DESC(cpus, "the cores to manage, a bit each (default 0xf)");
 
 static int (*suspend_fn)(unsigned long arg, int (*fn)(unsigned long));
-static void (*ct_enter)(void);
-static void (*ct_exit)(void);
 
 struct cheip_core {
 	struct cpuidle_driver drv;
@@ -83,30 +83,26 @@ static int collapse(unsigned long unused)
 	return -1;
 }
 
+/* As mainline's qcom_cpu_spc(): back to standby, so a plain WFI stays one */
+static int spc(void __iomem *saw)
+{
+	int ret;
+
+	spm_mode(saw, SPM_INDEX_SPC);
+	ret = suspend_fn(0, collapse);
+	spm_mode(saw, SPM_INDEX_STBY);
+	return ret;
+}
+
 /*
- * SPC carries CPUIDLE_FLAG_RCU_IDLE: cpu_pm_enter() runs while RCU still
- * watches, then RCU is told the core is idle (as CPU_PM_CPU_IDLE_ENTER_PARAM
- * does, with the looked-up ct_cpuidle_* that modules are not given)
+ * As mainline's spm_enter_idle_state(). SPC carries CPUIDLE_FLAG_RCU_IDLE
+ * (as dt_idle_states gives every state): the macro runs cpu_pm_enter()
+ * while RCU still watches, then tells RCU the core is idle
  */
 static __cpuidle int cheip_enter(struct cpuidle_device *dev,
 				 struct cpuidle_driver *drv, int idx)
 {
-	void __iomem *saw = core[dev->cpu]->saw;
-	int ret;
-
-	if (!idx) {
-		cpu_do_idle();
-		return idx;
-	}
-	if (cpu_pm_enter())
-		return -1;
-	ct_enter();
-	spm_mode(saw, SPM_INDEX_SPC);
-	ret = suspend_fn(0, collapse);
-	spm_mode(saw, SPM_INDEX_STBY);
-	ct_exit();
-	cpu_pm_exit();
-	return ret ? -1 : idx;
+	return CPU_PM_CPU_IDLE_ENTER_PARAM(spc, idx, core[dev->cpu]->saw);
 }
 
 static int map_saw(int cpu)
@@ -203,10 +199,8 @@ static int __init cheip_idle_init(void)
 	kln = (void *)lookup;
 	suspend_fn = (void *)kln("cpu_suspend");
 	resume = kln("cpu_resume_arm");
-	ct_enter = (void *)kln("ct_cpuidle_enter");
-	ct_exit = (void *)kln("ct_cpuidle_exit");
-	if (!suspend_fn || !resume || !ct_enter || !ct_exit) {
-		pr_err("cheip_idle: cpu_suspend, cpu_resume_arm or ct_cpuidle_* not found\n");
+	if (!suspend_fn || !resume) {
+		pr_err("cheip_idle: cpu_suspend or cpu_resume_arm not found\n");
 		return -ENOENT;
 	}
 	if (!qcom_scm_is_available()) {
