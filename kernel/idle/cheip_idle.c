@@ -132,8 +132,13 @@ static int register_core(int cpu)
 	struct cpuidle_driver *drv = &core[cpu]->drv;
 	int ret;
 
+	/*
+	 * No drv->owner: each core's device would hold a reference on this
+	 * module until unregistered, and rmmod would always say "in use"
+	 * (seen on the 636, 17/12). The idle path is out of the module once
+	 * cpuidle_unregister() has woken the cores and waited (as haltpoll)
+	 */
 	drv->name = "cheip_idle";
-	drv->owner = THIS_MODULE;
 	drv->cpumask = (struct cpumask *)cpumask_of(cpu);
 	drv->states[0] = (struct cpuidle_state) {
 		.name = "WFI",
