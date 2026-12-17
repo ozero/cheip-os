@@ -189,10 +189,10 @@ the interrupt in DT the codec works as before.
 +	wcd->jack = in;
 +	wcd->jack_irq = irq;
 +
-+	/* enable the mechanical detector and let it settle before reading 0x14b */
++	/* enable the mechanical detector and let it settle (~13 ms on RM-1027) before reading 0x14b */
 +	mutex_lock(&wcd->jack_lock);
 +	wcd9306_jack_arm(wcd, true);
-+	usleep_range(5000, 10000);
++	msleep(20);
 +	mutex_unlock(&wcd->jack_lock);
 +
 +	wcd9306_jack_report(wcd);
