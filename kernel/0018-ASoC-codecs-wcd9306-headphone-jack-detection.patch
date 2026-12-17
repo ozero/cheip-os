@@ -11,8 +11,9 @@ set to 0x6c, plus bit 1 to wait for an insertion and bit 0 to enable,
 raises bank 2 interrupt bit 5 (status 0x09a, clear 0x09e, mask 0x096);
 MBHC_INSERT_DET_STATUS (0x14b) reads 0x0b with a plug in and 0x04
 without. After each change the detector is turned round to wait for the
-opposite one. The state is read again on resume. Without the interrupt
-in DT the codec works as before.
+opposite one and the latched interrupt is cleared so the rising-edge
+interrupt line returns low. The state is read again on resume. Without
+the interrupt in DT the codec works as before.
 
 --- a/sound/soc/codecs/wcd9306.c
 +++ b/sound/soc/codecs/wcd9306.c
@@ -44,7 +45,7 @@ in DT the codec works as before.
  };
  
  static const struct wcd9306_slim_ch wcd9306_rx_chs[WCD9306_RX_MAX] = {
-@@ -2151,6 +2161,133 @@
+@@ -2151,6 +2161,160 @@
  		 wcd->is_wcd9302 ? "WCD9302" : "WCD9306", wcd->version, out1, out2);
  }
  
@@ -60,14 +61,21 @@ in DT the codec works as before.
 + * interrupt bit 5 on its interrupt line (TLMM GPIO 68), and
 + * MBHC_INSERT_DET_STATUS reads 0x0b with a plug in, 0x04 without.
 + */
++#define WCD9306_JACK_DET_CFG		0x6c
++#define WCD9306_JACK_DET_EN		BIT(0)
++#define WCD9306_JACK_DET_INSERT		BIT(1)
 +#define WCD9306_JACK_PLUGGED		0x08
 +
 +static void wcd9306_jack_arm(struct wcd9306_codec *wcd, bool want_insert)
 +{
-+	regmap_update_bits(wcd->regmap, WCD9306_A_MBHC_INSERT_DETECT, 0x01, 0x00);
++	unsigned int val = WCD9306_JACK_DET_CFG |
++			   (want_insert ? WCD9306_JACK_DET_INSERT : 0);
++
++	regmap_update_bits(wcd->regmap, WCD9306_A_MBHC_INSERT_DETECT,
++			   WCD9306_JACK_DET_EN, 0);
++	regmap_write(wcd->regmap, WCD9306_A_MBHC_INSERT_DETECT, val);
 +	regmap_write(wcd->regmap, WCD9306_A_MBHC_INSERT_DETECT,
-+		     0x6c | (want_insert ? 0x02 : 0x00));
-+	regmap_update_bits(wcd->regmap, WCD9306_A_MBHC_INSERT_DETECT, 0x01, 0x01);
++		     val | WCD9306_JACK_DET_EN);
 +}
 +
 +static int wcd9306_jack_read(struct wcd9306_codec *wcd, bool *plugged)
@@ -78,14 +86,16 @@ in DT the codec works as before.
 +	ret = regmap_read(wcd->regmap, WCD9306_A_MBHC_INSERT_DET_STATUS, &status);
 +	if (ret)
 +		return ret;
-+	*plugged = status & WCD9306_JACK_PLUGGED;
++	*plugged = !!(status & WCD9306_JACK_PLUGGED);
 +	return 0;
 +}
 +
 +/*
-+ * Report the plug as it is now and wait for the opposite change. The
-+ * plug can move while the detector is being turned round, so read again
-+ * afterwards and go on until the state holds
++ * Report the plug as it is now and wait for the opposite change. Clear
++ * the latched interrupt after turning the detector round so the
++ * rising-edge codec IRQ line (TLMM GPIO 68) returns low even after a
++ * change during sleep or a bounce, then read again so a move right
++ * around the clear is not missed.
 + */
 +static void wcd9306_jack_report(struct wcd9306_codec *wcd)
 +{
@@ -93,10 +103,15 @@ in DT the codec works as before.
 +	int tries;
 +
 +	mutex_lock(&wcd->jack_lock);
-+	if (wcd9306_jack_read(wcd, &plugged))
++	if (wcd9306_jack_read(wcd, &plugged)) {
++		regmap_write(wcd->regmap, WCD9306_A_INTR_CLEAR2,
++			     WCD9306_IRQ2_MBHC_INSERT);
 +		goto out;
++	}
 +	for (tries = 0; tries < 4; tries++) {
 +		wcd9306_jack_arm(wcd, !plugged);
++		regmap_write(wcd->regmap, WCD9306_A_INTR_CLEAR2,
++			     WCD9306_IRQ2_MBHC_INSERT);
 +		if (wcd9306_jack_read(wcd, &again) || again == plugged)
 +			break;
 +		plugged = again;
@@ -118,7 +133,6 @@ in DT the codec works as before.
 +	if (regmap_read(wcd->regmap, WCD9306_A_INTR_STATUS2, &status) ||
 +	    !(status & WCD9306_IRQ2_MBHC_INSERT))
 +		return IRQ_NONE;
-+	regmap_write(wcd->regmap, WCD9306_A_INTR_CLEAR2, WCD9306_IRQ2_MBHC_INSERT);
 +	wcd9306_jack_report(wcd);
 +	return IRQ_HANDLED;
 +}
@@ -133,7 +147,7 @@ in DT the codec works as before.
 +	int irq, ret;
 +
 +	/* the component can be probed again (card rebind): set up once */
-+	if (wcd->jack) {
++	if (wcd->jack_irq > 0) {
 +		wcd9306_jack_report(wcd);
 +		return 0;
 +	}
@@ -152,15 +166,11 @@ in DT the codec works as before.
 +	in->name = "WCD9306 Headset Jack";
 +	in->phys = "wcd9306/jack";
 +	input_set_capability(in, EV_SW, SW_HEADPHONE_INSERT);
-+	ret = input_register_device(in);
-+	if (ret)
-+		return ret;
-+	wcd->jack = in;
 +
-+	/* only the plug detection interrupt: every other one stays masked */
-+	regmap_write(wcd->regmap, WCD9306_A_INTR_CLEAR2, WCD9306_IRQ2_MBHC_INSERT);
++	/* keep masked until the handler, input device and initial state are ready */
 +	regmap_update_bits(wcd->regmap, WCD9306_A_INTR_MASK2,
-+			   WCD9306_IRQ2_MBHC_INSERT, 0);
++			   WCD9306_IRQ2_MBHC_INSERT, WCD9306_IRQ2_MBHC_INSERT);
++	regmap_write(wcd->regmap, WCD9306_A_INTR_CLEAR2, WCD9306_IRQ2_MBHC_INSERT);
 +
 +	ret = devm_request_threaded_irq(wcd->dev, irq, NULL, wcd9306_jack_irq,
 +					IRQF_ONESHOT, "wcd9306-jack", wcd);
@@ -169,16 +179,34 @@ in DT the codec works as before.
 +			 irq, ret);
 +		return 0;
 +	}
++
++	ret = input_register_device(in);
++	if (ret) {
++		devm_free_irq(wcd->dev, irq, wcd);
++		return ret;
++	}
++
++	wcd->jack = in;
 +	wcd->jack_irq = irq;
 +
++	/* enable the mechanical detector and let it settle before reading 0x14b */
++	mutex_lock(&wcd->jack_lock);
++	wcd9306_jack_arm(wcd, true);
++	usleep_range(5000, 10000);
++	mutex_unlock(&wcd->jack_lock);
++
 +	wcd9306_jack_report(wcd);
++
++	/* only the plug detection interrupt: every other one stays masked */
++	regmap_update_bits(wcd->regmap, WCD9306_A_INTR_MASK2,
++			   WCD9306_IRQ2_MBHC_INSERT, 0);
 +	return 0;
 +}
 +
  static int wcd9306_codec_probe(struct snd_soc_component *component)
  {
  	struct wcd9306_codec *wcd = dev_get_drvdata(component->dev);
-@@ -2216,7 +2353,7 @@
+@@ -2216,7 +2380,7 @@
  			return ret;
  	}
  
@@ -187,7 +215,7 @@ in DT the codec works as before.
  }
  
  static void wcd9306_codec_remove(struct snd_soc_component *component)
-@@ -2272,6 +2409,7 @@
+@@ -2272,6 +2436,7 @@
  
  	switch (reg) {
  	case WCD9306_A_RC_OSC_FREQ:
@@ -195,7 +223,7 @@ in DT the codec works as before.
  		return true;
  	default:
  		return false;
-@@ -2444,6 +2582,7 @@
+@@ -2444,6 +2609,7 @@
  
  	wcd->dev = dev;
  	mutex_init(&wcd->clk_lock);
@@ -203,7 +231,22 @@ in DT the codec works as before.
  	memcpy(wcd->rx_chs, wcd9306_rx_chs, sizeof(wcd9306_rx_chs));
  	memcpy(wcd->tx_chs, wcd9306_tx_chs, sizeof(wcd9306_tx_chs));
  
-@@ -2563,9 +2702,22 @@
+@@ -2552,8 +2718,13 @@
+ {
+ 	struct wcd9306_codec *wcd = dev_get_drvdata(&slim->dev);
+ 
+-	if (wcd)
++	if (wcd) {
+ 		cancel_delayed_work_sync(&wcd->bring_work);
++		if (wcd->jack_irq > 0 && wcd->regmap)
++			regmap_update_bits(wcd->regmap, WCD9306_A_INTR_MASK2,
++					   WCD9306_IRQ2_MBHC_INSERT,
++					   WCD9306_IRQ2_MBHC_INSERT);
++	}
+ }
+ 
+ static const struct slim_device_id wcd9306_slim_id[] = {
+@@ -2563,9 +2734,22 @@
  };
  MODULE_DEVICE_TABLE(slim, wcd9306_slim_id);
  
