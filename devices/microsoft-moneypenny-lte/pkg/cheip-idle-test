@@ -1,0 +1,128 @@
+#!/bin/sh
+# Tries the cores' power-down (SPC) of the Lumia 636 under the watchdog.
+#
+#   cheip-idle-test MINUTES CPU...   run as root: load cheip_idle for the
+#                                    cores named (0-3), let them reach SPC
+#                                    for MINUTES, then unload it
+#   cheip-idle-test                  the last lines of the log, and what the
+#                                    kernel left in pstore after a reset
+#
+# Every 5 s each core named must run a small task within 5 s, and the kernel
+# log must show no new RCU stall; then the hardware watchdog (30 s) is fed.
+# A core that does not answer, or a stall: a FAIL line, and the watchdog is
+# no longer fed, so the phone resets itself and ramoops keeps the kernel's
+# last words (/sys/fs/pstore after the reboot).
+#
+# Exit: 0 pass, 2 refused before loading anything (or the module did not
+# give SPC), 3 ran cleanly but a core never used SPC.
+LOG=/var/log/cheip-idle-test.txt
+CPU=/sys/devices/system/cpu
+# seconds between two checks
+TICK=5
+
+note() {
+	echo "$*"
+	echo "$(date '+%F %T') $*" >> "$LOG"
+}
+
+if [ $# = 0 ]; then
+	tail -n 20 "$LOG" 2>/dev/null
+	echo "pstore:"
+	ls /sys/fs/pstore/
+	exit 0
+fi
+
+refuse() {
+	note "refused: $*"
+	exit 2
+}
+
+minutes=$1
+shift
+case "$minutes" in '' | *[!0-9]*) refuse "minutes: $minutes" ;; esac
+[ "$minutes" -gt 0 ] || refuse "minutes: $minutes"
+[ $# -gt 0 ] || refuse "no core named"
+mask=0
+cpus=
+for c in "$@"; do
+	case "$c" in [0-3]) ;; *) refuse "no core $c (0-3)" ;; esac
+	[ $((mask & (1 << c))) -ne 0 ] || cpus="$cpus $c"
+	mask=$((mask | (1 << c)))
+done
+mask=$(printf 0x%x "$mask")
+
+addr=$(awk '$3 == "kallsyms_lookup_name" { print $1; exit }' /proc/kallsyms)
+case "$addr" in '' | *[!0]*) ;; *) addr= ;; esac
+[ -n "$addr" ] || refuse "no address for kallsyms_lookup_name (not root?)"
+[ ! -e /sys/module/cheip_idle ] || refuse "cheip_idle is already loaded"
+
+note "start: $minutes min, cores$cpus ($mask)"
+out=$(modprobe cheip_idle "lookup=0x$addr" "cpus=$mask" 2>&1) || refuse "modprobe: $out"
+for c in $cpus; do
+	if [ "$(cat $CPU/cpu$c/cpuidle/state1/name 2>/dev/null)" != SPC ]; then
+		rmmod cheip_idle
+		refuse "no SPC state on cpu $c"
+	fi
+done
+
+# from here on the watchdog resets the phone unless it is fed or closed
+command exec 3> /dev/watchdog || {
+	rmmod cheip_idle
+	refuse "cannot open the watchdog"
+}
+
+finish() {
+	trap '' INT TERM HUP
+	for c in $cpus; do echo 1 > $CPU/cpu$c/cpuidle/state1/disable; done
+	rmmod cheip_idle || note "rmmod failed (SPC stays disabled)"
+	printf V >&3
+	exec 3>&-
+}
+
+fail() {
+	trap '' INT TERM HUP
+	note "FAIL $*"
+	sync
+	while :; do sleep 60; done # wait for the watchdog
+}
+
+trap 'note "stopped by a signal"; finish; exit 1' INT TERM HUP
+
+for c in $cpus; do
+	echo "$(cat $CPU/cpu$c/cpuidle/state1/usage) $(cat $CPU/cpu$c/cpuidle/state1/time)" > /run/cheip-idle-test.$c
+done
+stalls=$(dmesg | grep -c 'rcu.*stall')
+for c in $cpus; do echo 0 > $CPU/cpu$c/cpuidle/state1/disable; done
+
+# one check every TICK (5 s)
+round=$((minutes * 12))
+while [ "$round" -gt 0 ]; do
+	for c in $cpus; do
+		timeout 5 taskset -c "$c" true || fail "cpu $c did not run a task within 5 s"
+	done
+	n=$(dmesg | grep -c 'rcu.*stall')
+	[ "$n" -le "$stalls" ] || fail "rcu stall: $(dmesg | grep 'rcu.*stall' | tail -n 1)"
+	printf 1 >&3
+	sleep "$TICK"
+	round=$((round - 1))
+done
+
+# the counts go away with the module
+for c in $cpus; do
+	echo "$(cat $CPU/cpu$c/cpuidle/state1/usage) $(cat $CPU/cpu$c/cpuidle/state1/time)" >> /run/cheip-idle-test.$c
+done
+finish
+line=
+code=0
+for c in $cpus; do
+	{ read -r u0 t0; read -r u1 t1; } < /run/cheip-idle-test.$c
+	rm -f /run/cheip-idle-test.$c
+	if [ "$u1" -gt "$u0" ]; then
+		line="$line cpu$c $((u1 - u0)) times $(awk -v t=$((t1 - t0)) 'BEGIN { printf "%.1f", t / 1e6 }') s,"
+	else
+		note "NOSPC cpu $c"
+		code=3
+	fi
+done
+[ "$code" != 0 ] || note "PASS SPC on${line%,}"
+exit $code
