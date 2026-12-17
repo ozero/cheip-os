@@ -312,10 +312,44 @@ class Sleep(unittest.TestCase):
         self.p.run()
         self.assertIn("; spc 40 2000 s on 4 cpus;", self.p.awake_line())
 
+    def clocks(self, boot, mono_ns):
+        """/proc/uptime (boot time, counts the frozen sleep) and the monotonic
+        clock in /proc/timer_list (stops while frozen), as on the 636"""
+        return (self.p.later("proc/uptime", f"{boot} 100.00\n") + "; " +
+                self.p.later("proc/timer_list", f"Timer List Version: v0.10\nHRTIMER_MAX_CLOCK_BASES: 8\nnow at {mono_ns} nsecs\n"))
+
+    def test_record_counts_spc_while_frozen(self):
+        # in s2idle the kernel counts SPC in state1/s2idle/usage, and its
+        # clock stops: a core that entered once stayed in SPC until the wake.
+        # The 636 on 17/12: 1 entry a core, uptime minus monotonic 3204 s
+        cmds = [self.clocks("8704.16", 5500586840401)]
+        for cpu in range(4):
+            self.p.cpuidle(cpu, 0, "WFI", 7, 7000)
+            self.p.cpuidle(cpu, 1, "SPC", 100, 900000000)
+            os.makedirs(os.path.join(self.p.t, f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1/s2idle"))
+            self.p.write(f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1/s2idle/usage", "5\n")
+            cmds.append(self.p.later(f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1/usage", "304\n"))
+            cmds.append(self.p.later(f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1/time", "907250000\n"))
+            if cpu < 3:
+                cmds.append(self.p.later(f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1/s2idle/usage",
+                                         "7\n" if cpu == 0 else "6\n"))
+        self.p.write("proc/uptime", "5492.54 100.00\n")
+        self.p.write("proc/timer_list", "Timer List Version: v0.10\nnow at 5492536840401 nsecs\n")
+        self.p.naps("600 " + "; ".join(cmds))
+        self.p.run()
+        self.assertIn("; spc 816 29 s on 4 cpus; frozen 3204 s, spc 4 entries on 3 cpus;", self.p.awake_line())
+
+    def test_record_frozen_without_spc(self):
+        self.p.write("proc/uptime", "5492.54 100.00\n")
+        self.p.write("proc/timer_list", "now at 5492536840401 nsecs\n")
+        self.p.naps("600 " + self.clocks("8704.16", 5500586840401))
+        self.p.run()
+        self.assertIn("; spc -; frozen 3204 s;", self.p.awake_line())
+
     def test_record_without_spc_says_so(self):
         self.p.cpuidle(0, 0, "WFI", 7, 7000)
         self.p.run()
-        self.assertIn("; spc -;", self.p.awake_line())
+        self.assertIn("; spc -; frozen -;", self.p.awake_line())
 
     def test_record_names_the_interrupts(self):
         self.p.write("proc/interrupts", INTERRUPTS.format(t=1000, m=5, s=2, r=0, i=10))
@@ -381,6 +415,16 @@ class Sleep(unittest.TestCase):
             "interrupts while asleep: qcom-smd 4, pm8xxx_rtc_alarm 1",
             "battery: 3912 mV -> 3900 mV",
         ])
+
+    def test_report_counts_the_frozen_spc(self):
+        # the 636, 17/12: one sleep of 3212 s with SPC on all four cores
+        self.p.write("var/log/cheip-sleep.txt",
+                     "2026-12-17 16:56:14 report start\n"
+                     "2026-12-17 17:52:36 awake after 3212 s (status 0); vmin 0 0 s; xosd 0 0 s; spc 816 29 s on 4 cpus; frozen 3204 s, spc 4 entries on 4 cpus; irqs mmc0 64, mmc1 57, smd-edge 39; battery 4031 mV\n"
+                     "2026-12-17 18:52:36 awake after 100 s (status 0); vmin 0 0 s; xosd 0 0 s; spc 10 5 s on 4 cpus; frozen 90 s, spc 2 entries on 2 cpus; irqs -; battery 4030 mV\n")
+        self.p.run_args("report")
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertIn("cores in SPC: 13030 s of 13248 (98%)", self.p.out.splitlines())
 
     def test_report_start_appends_the_marker(self):
         self.p.write("var/log/cheip-sleep.txt", "2026-12-17 20:00:00 awake after 100 s (status 0)\n")
