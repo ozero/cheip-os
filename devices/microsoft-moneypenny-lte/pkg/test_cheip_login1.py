@@ -27,12 +27,20 @@ FAKE_MM = r'''
 import os, sys, gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
-log, hold = sys.argv[1], float(sys.argv[2])
+log, hold, who = sys.argv[1], float(sys.argv[2]), sys.argv[3]
 fds = []
 
 def note(s):
     with open(log, "a") as f:
-        f.write(s + "\n")
+        f.write(("" if who == "mm" else who + " ") + s + "\n")
+
+# ModemManager owns its name; another listener of login1 (NetworkManager) does not.
+# The connection is kept: dropped, it would close and take the name with it
+BUS = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+if who == "mm":
+    BUS.call_sync(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+        GLib.Variant("(su)", ("org.freedesktop.ModemManager1", 4)), None, Gio.DBusCallFlags.NONE, -1, None)
 
 def inhibit(proxy):
     def done(p, res):
@@ -187,12 +195,14 @@ class OnTheBus(unittest.TestCase):
         with open(os.path.join(self.t, "cheip-login1"), "w") as f:
             f.write(text.replace('PROC = "/proc"\n', f'PROC = "{d}"\n'))
 
-    def mm(self, hold=0.3):
+    def mm(self, hold=0.3, who="mm"):
         with open(os.path.join(self.t, "fake_mm.py"), "w") as f:
             f.write(FAKE_MM)
-        p = subprocess.Popen([sys.executable, os.path.join(self.t, "fake_mm.py"), self.events, str(hold)], env=self.env)
+        p = subprocess.Popen([sys.executable, os.path.join(self.t, "fake_mm.py"), self.events, str(hold), who],
+                             env=self.env)
         self.addCleanup(self.stop, p)
-        self.wait_for(lambda: "ready" in self.seen(), 10)
+        ready = "ready" if who == "mm" else who + " ready"
+        self.wait_for(lambda: ready in self.seen(), 10)
         return p
 
     def helper(self, pid=None, *args):
@@ -242,6 +252,28 @@ class OnTheBus(unittest.TestCase):
         short.wait()
         self.assertEqual(h.wait(timeout=12), 0)
         self.assertTrue(self.wait_for(lambda: self.seen()[-2:] == ["wake", "inhibit"], 3), self.seen())
+
+    def test_only_modemmanager_hears_of_the_sleep(self):
+        # NetworkManager takes logind's inhibitor too and, told of a sleep,
+        # turns Wi-Fi and mobile data off (seen on the 636, 19 Dec 2026)
+        self.mm(who="nm")
+        self.mm()
+        h = self.helper()
+        self.assertEqual(self.line(h), "quiet")
+        h.send_signal(signal.SIGTERM)
+        self.assertEqual(h.wait(timeout=3), 0)
+        self.assertTrue(self.wait_for(lambda: self.seen()[-2:] == ["wake", "inhibit"], 3), self.seen())
+        nm = [e for e in self.seen() if e.startswith("nm ")]
+        self.assertIn("nm inhibit", nm)
+        self.assertNotIn("nm sleep", nm)
+        self.assertNotIn("nm wake", nm)
+
+    def test_modemmanager_not_on_the_bus(self):
+        self.mm(who="nm")
+        h = self.helper()
+        self.assertEqual(self.line(h), "left alone: ModemManager not on the bus")
+        self.assertEqual(h.wait(timeout=5), 0)
+        self.assertNotIn("nm sleep", self.seen())
 
     def test_modemmanager_that_never_releases(self):
         self.mm(hold=-1)
