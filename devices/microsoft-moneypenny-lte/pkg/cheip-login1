@@ -18,10 +18,16 @@ does what ModemManager uses of it: a delay inhibitor (Inhibit) and the
 signal. It waits until ModemManager has let its inhibitor go (ready to
 sleep), says so on one line, and sends PrepareForSleep(false) at the end.
 
+The signal goes to ModemManager alone, not to everyone as logind sends it:
+NetworkManager listens too and, told of a sleep, turns Wi-Fi and mobile data
+off until the wake-up (seen on the 636, 19 Dec 2026). Its inhibitor, and any
+other program's, gets a pipe and is not waited for.
+
 One line on standard output:
   quiet        ModemManager is ready to sleep
   no answer    it did not let its inhibitor go (or never took one) in time
   left alone: no ModemManager
+  left alone: ModemManager not on the bus
   left alone: ModemManager without --test-quick-suspend-resume
                without it ModemManager would remove the modem on the signal
   left alone: logind is running
@@ -40,6 +46,7 @@ PROC = "/proc"
 NAME = "org.freedesktop.login1"
 PATH = "/org/freedesktop/login1"
 IFACE = "org.freedesktop.login1.Manager"
+MM_NAME = "org.freedesktop.ModemManager1"
 QUICK = b"--test-quick-suspend-resume"
 XML = f"""<node>
   <interface name="{IFACE}">
@@ -83,7 +90,8 @@ class Login1:
         self.conn = None
         self.owned = False
         self.phase = "own"      # own, settle, asleep, waking
-        self.pipes = {}         # read end -> watch
+        self.pipes = {}         # read end -> watch, ModemManager's inhibitors
+        self.others = []        # read ends of other programs' inhibitors
         self.said = False
         self.timer = 0
 
@@ -100,6 +108,10 @@ class Login1:
 
     def name_acquired(self, conn, name):
         self.owned = True
+        if not self.mm_owner():
+            self.say("left alone: ModemManager not on the bus")
+            self.loop.quit()
+            return
         # ModemManager asks for its inhibitor as soon as the name has an owner
         self.timer = GLib.timeout_add(int(self.answer * 1000), self.no_inhibitor)
 
@@ -107,6 +119,16 @@ class Login1:
         if not self.owned:
             self.say("left alone: logind is running")
         self.loop.quit()
+
+    def mm_owner(self):
+        """ModemManager's unique name on the bus, or None"""
+        try:
+            got = self.conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                      "GetNameOwner", GLib.Variant("(s)", (MM_NAME,)), GLib.VariantType("(s)"),
+                                      Gio.DBusCallFlags.NONE, 2000, None)
+        except GLib.Error:
+            return None
+        return got.unpack()[0]
 
     def method_call(self, conn, sender, path, iface, method, params, invocation):
         if method != "Inhibit":
@@ -116,6 +138,11 @@ class Login1:
         fds = Gio.UnixFDList.new()
         idx = fds.append(w)
         os.close(w)
+        if sender != self.mm_owner():
+            # held until this program ends; nobody else hears of the sleep
+            self.others.append(r)
+            invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (idx,)), fds)
+            return
         self.pipes[r] = GLib.io_add_watch(r, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.released)
         invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (idx,)), fds)
         if self.phase == "own":
@@ -127,8 +154,10 @@ class Login1:
             GLib.idle_add(self.done)
 
     def signal(self, start):
-        self.conn.emit_signal(None, PATH, IFACE, "PrepareForSleep", GLib.Variant("(b)", (start,)))
-        self.conn.flush_sync(None)
+        mm = self.mm_owner()
+        if mm:
+            self.conn.emit_signal(mm, PATH, IFACE, "PrepareForSleep", GLib.Variant("(b)", (start,)))
+            self.conn.flush_sync(None)
 
     # Inhibitors
     def released(self, fd, cond):
