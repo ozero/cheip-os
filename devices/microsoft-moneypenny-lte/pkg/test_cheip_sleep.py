@@ -79,6 +79,13 @@ class Phone:
         self.tool("pidof", "exit 1\n")
         self.tool("sync", f'echo sync >> {t}/calls\n')
         self.tool("fake-freeze", FAKE_FREEZE.split("\n", 1)[1] % {"t": t})
+        # cheip-login1: says the line in login1-line, ends on TERM
+        self.write("login1-line", "quiet\n")
+        self.tool("cheip-login1", f'echo "login1 start $*" >> {t}/calls\n'
+                                  f'[ -e {t}/login1-screen-on ] && rm -f {t}/run/cheip-screen-off\n'
+                                  f'trap \'echo "login1 term" >> {t}/calls; [ -e {t}/login1-slow ] && sleep 0.5; echo "login1 exited" >> {t}/calls; exit 0\' TERM\n'
+                                  f'cat {t}/login1-line\n'
+                                  'while :; do sleep 30 & wait $!; done\n')
         with open(SCRIPT) as f:
             text = f.read()
         assert text.count(FREEZE) == 1
@@ -87,6 +94,10 @@ class Phone:
             text = text.replace(p, t + p)
         assert text.count("AWAKE=5\n") == 1
         text = text.replace("AWAKE=5\n", "AWAKE=0\n")
+        assert text.count("LOGIN1=/usr/libexec/cheip/cheip-login1\n") == 1
+        text = text.replace("LOGIN1=/usr/libexec/cheip/cheip-login1\n", f"LOGIN1={t}/bin/cheip-login1\n")
+        assert text.count("LOGIN1_WAIT=50\n") == 1
+        text = text.replace("LOGIN1_WAIT=50\n", "LOGIN1_WAIT=5\n")
         self.write("cheip-sleep", text)
 
     def write(self, path, text):
@@ -273,6 +284,53 @@ class Sleep(unittest.TestCase):
         self.p.naps("100")
         self.p.run()
         self.assertEqual(len(self.p.syncs()), 2)
+
+    def calls(self):
+        return self.p.read("calls").splitlines()
+
+    def test_tells_modemmanager_once_per_series(self):
+        self.p.naps("100", "100")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(len(self.p.sleeps()), 3)
+        self.assertEqual(len([c for c in self.calls() if c.startswith("login1 start --pid ")]), 1, self.calls())
+        log = self.p.read("var/log/cheip-sleep.txt")
+        self.assertEqual(log.count("modem notices: quiet"), 1, log)
+
+    def test_wakes_modemmanager_when_the_series_ends(self):
+        self.p.naps("100")
+        self.p.run()
+        calls = self.calls()
+        self.assertIn("login1 term", calls)
+        last_sleep = max(i for i, c in enumerate(calls) if c.startswith("sleep"))
+        self.assertGreater(calls.index("login1 term"), last_sleep)
+
+    def test_helper_gone_before_cheip_sleep_ends(self):
+        self.p.write("login1-slow", "")
+        self.p.naps("100")
+        self.p.run()
+        self.assertIn("login1 exited", self.calls())
+
+    def test_sleeps_without_the_helper(self):
+        os.remove(os.path.join(self.p.t, "bin", "cheip-login1"))
+        self.p.naps("100")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(len(self.p.sleeps()), 2)
+        self.assertNotIn("modem notices", self.p.read("var/log/cheip-sleep.txt"))
+
+    def test_helper_that_says_nothing(self):
+        self.p.write("login1-line", "")
+        self.p.naps("100")
+        self.p.run()
+        self.assertEqual(len(self.p.sleeps()), 2)
+        self.assertIn("modem notices: -", self.p.read("var/log/cheip-sleep.txt"))
+
+    def test_refused_first_nap_wakes_modemmanager(self):
+        self.p.write("login1-screen-on", "")
+        self.p.run()
+        self.assertEqual(self.p.sleeps(), [])
+        self.assertIn("login1 term", self.calls())
 
     def test_screen_on_ends_it(self):
         self.p.naps(f"100 rm {self.p.t}/run/cheip-screen-off")
