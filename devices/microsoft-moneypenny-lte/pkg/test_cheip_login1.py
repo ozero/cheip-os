@@ -164,6 +164,16 @@ class Started(unittest.TestCase):
         self.assertIn('"$srcdir"/org.freedesktop.ModemManager1.service "$pkgdir"'
                       '/usr/local/share/dbus-1/system-services/org.freedesktop.ModemManager1.service', apkbuild)
 
+    def test_abuild_lets_the_package_use_usr_local(self):
+        # abuild's postcheck stops a package with files under /usr/local
+        # ("Packages must not put anything under /usr/local") unless its
+        # options have !fhs; D-Bus reads /usr/local/share before /usr/share
+        with open(os.path.join(HERE, "APKBUILD")) as f:
+            apkbuild = f.read()
+        self.assertIn('"$pkgdir"/usr/local/', apkbuild)
+        options = apkbuild.split('\noptions="', 1)[1].split('"', 1)[0].split()
+        self.assertIn("!fhs", options)
+
 
 class OnTheBus(unittest.TestCase):
     def setUp(self):

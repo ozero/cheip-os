@@ -7,7 +7,9 @@ url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
 license="GPL-3.0-or-later"
 depends="cheip-shell python3 py3-gobject3"
-options="!check"
+# !fhs: the ModemManager D-Bus file goes in /usr/local/share, which D-Bus
+# reads before /usr/share (abuild refuses /usr/local without it)
+options="!check !fhs"
 source="cheip-sleep cheip-login1 cheip-login1.conf modemmanager.confd org.freedesktop.ModemManager1.service cheip-modem-setup cheip-xtra cheip-phone.initd 78-cheip-ims.rules"
 
 package() {
