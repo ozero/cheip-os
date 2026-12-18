@@ -1,0 +1,8 @@
+# ModemManager on the Lumia 636, when OpenRC starts it (/etc/init.d/modemmanager).
+#
+# --test-quick-suspend-resume: while the phone sleeps ModemManager keeps the
+# modem and only turns off its notices of signal and registration (terse
+# mode); calls and SMS still wake the phone. It takes the sleep from logind's
+# PrepareForSleep, which cheip-login1 sends for a series of sleeps
+# (cheip-sleep). Without the flag ModemManager would drop the modem on sleep.
+modemmanager_opts="--test-quick-suspend-resume"

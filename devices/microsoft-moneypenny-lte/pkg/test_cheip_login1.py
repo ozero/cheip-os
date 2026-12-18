@@ -128,6 +128,35 @@ class Policy(unittest.TestCase):
         self.assertIn({"send_destination": "org.freedesktop.login1"}, allows)
 
 
+class Started(unittest.TestCase):
+    """ModemManager listens to cheip-login1 only with the flag; it starts two ways."""
+
+    def test_modemmanager_gets_quick_suspend_both_ways(self):
+        def lines(name):
+            with open(os.path.join(HERE, name)) as f:
+                return [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+
+        # OpenRC: /etc/init.d/modemmanager passes ${modemmanager_opts}
+        self.assertEqual(lines("modemmanager.confd"), ['modemmanager_opts="--test-quick-suspend-resume"'])
+        # D-Bus activation, which starts it first on the 636
+        service = lines("org.freedesktop.ModemManager1.service")
+        self.assertEqual(service[0], "[D-BUS Service]")
+        self.assertEqual(sorted(service[1:]), [
+            "Exec=/usr/sbin/ModemManager --test-quick-suspend-resume",
+            "Name=org.freedesktop.ModemManager1",
+            "SystemdService=dbus-org.freedesktop.ModemManager1.service",
+            "User=root",
+        ])
+        with open(os.path.join(HERE, "APKBUILD")) as f:
+            apkbuild = f.read()
+        source = apkbuild.split('source="', 1)[1].split('"', 1)[0].split()
+        self.assertIn("modemmanager.confd", source)
+        self.assertIn("org.freedesktop.ModemManager1.service", source)
+        self.assertIn('"$srcdir"/modemmanager.confd "$pkgdir"/etc/conf.d/modemmanager', apkbuild)
+        self.assertIn('"$srcdir"/org.freedesktop.ModemManager1.service "$pkgdir"'
+                      '/usr/local/share/dbus-1/system-services/org.freedesktop.ModemManager1.service', apkbuild)
+
+
 class OnTheBus(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.mkdtemp()
