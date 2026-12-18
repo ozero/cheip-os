@@ -5,11 +5,12 @@
 #                            below needs the phone awake. Run as root
 #
 # Wakes: power key, charger, the clock (RTC), and the modem once cheip_wake
-# is loaded (a call, a packet, a crash). Woken for nothing the screen would
-# show, it sleeps again after AWAKE seconds, until SECONDS are over: the
-# shell would take half a minute to ask again. Wi-Fi leaves the network and
-# comes back about 1.5 s after waking. The cores still only reach WFI (no
-# cpuidle with the parking protocol).
+# is loaded (a call, a text, a packet, a crash; ModemManager stops the
+# modem's other notices for the series, see login1_on). Woken for nothing
+# the screen would show, it sleeps again after AWAKE seconds, until SECONDS
+# are over: the shell would take half a minute to ask again. Wi-Fi leaves
+# the network and comes back about 1.5 s after waking. The cores still only
+# reach WFI (no cpuidle with the parking protocol).
 #
 #   cheip-sleep report       how deep the phone slept since the last mark
 #   cheip-sleep report start  put the mark (before a night, say)
@@ -31,6 +32,10 @@ CALL=/run/cheip-phone.lock
 # awake after each wake-up, so a key press, a packet or a call is handled
 AWAKE=5
 STATE=/var/log/cheip-sleep-state.txt
+# Tells ModemManager the phone sleeps, as logind would (login1_on)
+LOGIN1=/usr/libexec/cheip/cheip-login1
+# How long ModemManager has to get ready, in 0.2 s steps
+LOGIN1_WAIT=50
 QS=/sys/kernel/debug/qcom_stats
 
 note() {
@@ -345,6 +350,38 @@ fwcache_off() {
 	note "firmware cache stays on: ${err:-cheip_fwcache not loaded}"
 }
 
+# ModemManager stops the modem's notices (signal strength, serving network,
+# system info) for this series of sleeps: cheip-login1 sends it logind's
+# PrepareForSleep, and the opposite when this script ends however it ends.
+# On the move those notices woke the phone 70 to 90 times an hour (18 Dec
+# 2026). Calls and texts still wake it. Said once in the log
+login1=
+login1_on() {
+	[ -x "$LOGIN1" ] || return 0
+	: > /run/cheip-login1.out
+	"$LOGIN1" --pid $$ > /run/cheip-login1.out 2>/dev/null 9>&- &
+	login1=$!
+	trap login1_off EXIT
+	trap 'exit 3' INT TERM HUP
+	n=$LOGIN1_WAIT
+	while [ "$n" -gt 0 ] && [ ! -s /run/cheip-login1.out ] && kill -0 "$login1" 2>/dev/null; do
+		sleep 0.2; n=$((n - 1))
+	done
+	note "modem notices: $(head -n 1 /run/cheip-login1.out 2>/dev/null | grep . || echo -)"
+}
+
+# The end: ModemManager gets its notices back. Waited for (it ends within
+# 2 s), so the next run finds the name free
+login1_off() {
+	[ -n "$login1" ] || return 0
+	kill "$login1" 2>/dev/null
+	( sleep 3; kill -9 "$login1" ) > /dev/null 2>&1 9>&- &
+	wd=$!
+	wait "$login1" 2>/dev/null
+	kill "$wd" 2>/dev/null
+	login1=
+}
+
 # A cable, as the charger driver or the USB controller sees it
 cable() {
 	for p in /sys/class/power_supply/*; do
@@ -451,6 +488,8 @@ while :; do
 		note "sleeping (at most $secs s)"
 		fwcache_off
 		trace_setup 2>/dev/null
+		login1_on
+		left=$((end - $(now)))
 	fi
 	if nap "$left"; then
 		first=0
