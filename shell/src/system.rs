@@ -30,7 +30,9 @@ pub fn battery() -> Option<(i32, bool)> {
         }
     }
     // No fuel gauge (Lumia: pm8226 has no BMS driver): estimate from the
-    // battery voltage read by the PMIC ADC, with Nokia's own table
+    // battery voltage read by the PMIC ADC, with Nokia's own table for the
+    // phone's battery
+    let p = battery_profile();
     let plugged = class_dirs("power_supply").iter().any(|d| {
         read_trim(d.join("status")).as_deref() == Some("Charging")
             || (read_trim(d.join("online")).as_deref() == Some("1") && read_trim(d.join("type")).as_deref() != Some("Battery"))
@@ -43,16 +45,17 @@ pub fn battery() -> Option<(i32, bool)> {
         return has_charger.then_some((-1, plugged));
     };
     // While current flows into the battery its terminals read higher than the
-    // resting voltage: about 1 A through ~0.1 ohm (Nokia RBAT at 23 C)
-    // On battery the terminals sag under load (screen, processor): about
-    // 0.14 ohm inside the cell. Without a current sensor (no BMS driver on
+    // resting voltage: the charge current through the cell (Nokia RBAT at 23 C)
+    // On battery the terminals sag under load (screen, processor), through
+    // the same resistance. Without a current sensor (no BMS driver on
     // pm8226) the load is estimated, and the best reading of the last two
     // minutes counts: a busy moment must not show as 20% gone for good
     // (0.5.9: the level fell fast with the screen on and never came back)
-    let ocv = if charging { mv - 90 } else { rested_mv(mv + (est_load_ma() * 0.14) as i32) };
-    // Constant voltage phase: the terminals sit at 4.30 V, so the voltage says
-    // ~90% for the whole last part of the charge (the old cap at 90%). Time in
-    // that phase counts instead: 90% on entering, 100% after ~30 minutes
+    let ocv = if charging { mv - p.charge_drop_mv } else { rested_mv(mv + (est_load_ma() * p.r_ohm) as i32) };
+    // Constant voltage phase: the terminals sit at the charger's top voltage,
+    // so the voltage says ~90% for the whole last part of the charge (the old
+    // cap at 90%). Time in that phase counts instead: 90% on entering, 100%
+    // after ~30 minutes
     let target = soc_from_ocv(ocv).max(cv_floor(plugged, mv));
     // Real fuel gauge when the PMIC current sensor answers: count the charge
     // going in and out, anchored to Nokia's voltage table when it is reliable
@@ -106,9 +109,10 @@ fn cv_floor(plugged: bool, mv: i32) -> i32 {
     use std::sync::Mutex;
     static SINCE: Mutex<Option<web_time::Instant>> = Mutex::new(None);
     let mut g = SINCE.lock().unwrap_or_else(|e| e.into_inner());
-    if !plugged || mv < 4240 {
+    let p = battery_profile();
+    if !plugged || !cv_entered(p, mv) {
         // A short dip (the charge script restarting the charger) keeps the time
-        if !plugged || mv < 4150 {
+        if !plugged || mv < p.cv_keep_mv {
             *g = None;
         }
         return 0;
@@ -117,8 +121,76 @@ fn cv_floor(plugged: bool, mv: i32) -> i32 {
     (90 + (since.elapsed().as_secs() / 180) as i32).min(100)
 }
 
-/// BV-T5A nominal capacity (Lumia 735)
-const BATTERY_MAH: f64 = 2220.0;
+/// The constant voltage phase of the charge: plugged in, terminals this high
+fn cv_entered(p: &BatteryProfile, mv: i32) -> bool {
+    mv >= p.cv_enter_mv
+}
+
+/// A battery's charge curve and charging numbers, chosen by the device tree
+pub struct BatteryProfile {
+    pub name: &'static str,
+    /// Resting voltage in mV for each charge level, ending with (9999, 100)
+    pub ocv: &'static [(i32, i32)],
+    /// Nominal capacity
+    pub mah: f64,
+    /// Resistance inside the cell: the sag under load
+    pub r_ohm: f64,
+    /// How much higher the terminals read while the charge current flows
+    pub charge_drop_mv: i32,
+    /// Plugged in with the terminals at this: constant voltage phase
+    pub cv_enter_mv: i32,
+    /// Below this the phase is over (a short dip above it keeps it)
+    pub cv_keep_mv: i32,
+}
+
+/// Nokia BV-T5A (BATTERY.PROVISION on the Lumia 735, OCV vs SOC at 23 C)
+pub const BV_T5A: BatteryProfile = BatteryProfile {
+    name: "BV-T5A",
+    ocv: &[
+        (3100, 0), (3408, 1), (3519, 2), (3589, 3), (3644, 4), (3675, 5), (3682, 6), (3685, 7), (3686, 8), (3687, 9),
+        (3688, 10), (3715, 15), (3745, 20), (3763, 25), (3773, 30), (3782, 35), (3794, 40), (3810, 45), (3831, 50), (3872, 55),
+        (3917, 60), (3953, 65), (3977, 70), (4040, 75), (4083, 80), (4137, 85), (4191, 90), (4249, 95), (4317, 100), (9999, 100),
+    ],
+    mah: 2220.0,
+    r_ohm: 0.14,
+    charge_drop_mv: 90,
+    cv_enter_mv: 4240,
+    cv_keep_mv: 4150,
+};
+
+/// Nokia BL-5H, the Lumia 630/635/636 battery (BATTERY.PROVISION in the 636's
+/// EFIESP partition, "BL-5H LG & Samsung", 2013-10-18, OCV vs SOC at 23 C):
+/// 1830 mAh, RBAT 126 mohm at 23 C. battery.json there charges it at 850 mA up
+/// to 4.20 V, so the terminals read ~105 mV high while charging and the
+/// constant voltage phase starts just under 4.20 V
+pub const BL_5H: BatteryProfile = BatteryProfile {
+    name: "BL-5H",
+    ocv: &[
+        (3100, 0), (3353, 1), (3470, 2), (3549, 3), (3605, 4), (3641, 5), (3655, 6), (3661, 7), (3665, 8), (3668, 9),
+        (3670, 10), (3696, 15), (3731, 20), (3750, 25), (3761, 30), (3766, 35), (3772, 40), (3782, 45), (3796, 50), (3823, 55),
+        (3863, 60), (3888, 65), (3915, 70), (3945, 75), (3977, 80), (4016, 85), (4059, 90), (4104, 95), (4159, 100), (9999, 100),
+    ],
+    mah: 1830.0,
+    r_ohm: 0.13,
+    charge_drop_mv: 105,
+    cv_enter_mv: 4180,
+    cv_keep_mv: 4100,
+};
+
+/// The battery for a device tree's compatible list (NUL separated):
+/// the Lumia 630/635/636 ("moneypenny") carry a BL-5H, the rest a BV-T5A
+pub fn profile_for(compatible: &[u8]) -> &'static BatteryProfile {
+    if compatible.split(|&b| b == 0).any(|c| c == b"microsoft,moneypenny") {
+        &BL_5H
+    } else {
+        &BV_T5A
+    }
+}
+
+fn battery_profile() -> &'static BatteryProfile {
+    static P: std::sync::OnceLock<&'static BatteryProfile> = std::sync::OnceLock::new();
+    P.get_or_init(|| profile_for(&fs::read("/proc/device-tree/compatible").unwrap_or_default()))
+}
 
 struct Gauge {
     mah: f64,
@@ -159,16 +231,17 @@ pub fn battery_current_ma() -> Option<f64> {
 fn gauge_update(mv: i32, ocv_pct: i32, plugged: bool, _charging: bool) -> Option<i32> {
     let mut lock = GAUGE.lock().unwrap_or_else(|e| e.into_inner());
     let now = web_time::Instant::now();
+    let p = battery_profile();
     if lock.is_none() {
         // Resume from the saved state if it still agrees with the voltage,
         // otherwise start from the voltage table
-        let ocv_mah = ocv_pct as f64 / 100.0 * BATTERY_MAH;
+        let ocv_mah = ocv_pct as f64 / 100.0 * p.mah;
         let saved: Option<(f64, u8, f64)> = gauge_file().and_then(|f| fs::read_to_string(f).ok()).and_then(|t| {
             let v: Vec<&str> = t.split_whitespace().collect();
             Some((v.first()?.parse().ok()?, v.get(1)?.parse().ok()?, v.get(2)?.parse().ok()?))
         });
         let (mah, channel, sign) = match saved {
-            Some((m, c, sg)) if (m - ocv_mah).abs() < BATTERY_MAH * 0.15 => (m, Some(c), sg),
+            Some((m, c, sg)) if (m - ocv_mah).abs() < p.mah * 0.15 => (m, Some(c), sg),
             Some((_, c, sg)) => (ocv_mah, Some(c), sg),
             None => (ocv_mah, None, 0.0),
         };
@@ -206,26 +279,26 @@ fn gauge_update(mv: i32, ocv_pct: i32, plugged: bool, _charging: bool) -> Option
     if !plugged && drain.abs() < 40.0 {
         let since = *g.quiet_since.get_or_insert(now);
         if now.duration_since(since).as_secs() > 15 * 60 {
-            g.mah = 0.7 * g.mah + 0.3 * (ocv_pct as f64 / 100.0 * BATTERY_MAH);
+            g.mah = 0.7 * g.mah + 0.3 * (ocv_pct as f64 / 100.0 * p.mah);
             g.quiet_since = Some(now);
         }
     } else {
         g.quiet_since = None;
     }
-    // Constant voltage phase (the charger holds 4.30 V): the level follows
-    // the charge current as it tapers. Counting alone stopped near 90%
-    // (an aged cell holds less than 2220 mAh), and the charge script restarts
-    // the charger after it ends, so "not charging" never lasted
-    if plugged && mv >= 4240 {
+    // Constant voltage phase (the charger holds its top voltage): the level
+    // follows the charge current as it tapers. Counting alone stopped near 90%
+    // (an aged cell holds less than its rated mAh), and the charge script
+    // restarts the charger after it ends, so "not charging" never lasted
+    if plugged && cv_entered(p, mv) {
         let ich = (-drain).max(0.0);
         let floor = if ich < 120.0 { 1.0 } else { (0.99 - (ich - 120.0) / 880.0 * 0.14).max(0.85) };
-        g.mah = g.mah.max(floor * BATTERY_MAH).max(ocv_pct as f64 / 100.0 * BATTERY_MAH);
+        g.mah = g.mah.max(floor * p.mah).max(ocv_pct as f64 / 100.0 * p.mah);
     }
     // Nearly empty under load: never show more than the voltage allows
     if !plugged && mv < 3500 {
-        g.mah = g.mah.min(0.03 * BATTERY_MAH);
+        g.mah = g.mah.min(0.03 * p.mah);
     }
-    g.mah = g.mah.clamp(0.0, BATTERY_MAH);
+    g.mah = g.mah.clamp(0.0, p.mah);
     if now.duration_since(g.saved).as_secs() > 60 {
         g.saved = now;
         if let Some(f) = gauge_file() {
@@ -233,7 +306,7 @@ fn gauge_update(mv: i32, ocv_pct: i32, plugged: bool, _charging: bool) -> Option
             let _ = fs::write(f, format!("{:.1} {} {}\n", g.mah, channel, g.sign));
         }
     }
-    Some((g.mah / BATTERY_MAH * 100.0).round() as i32)
+    Some((g.mah / p.mah * 100.0).round() as i32)
 }
 
 /// Is a charger cable connected? Cheap sysfs read, for the fast cable watcher
@@ -254,18 +327,18 @@ pub fn charger_online() -> Option<bool> {
     seen.then_some(false)
 }
 
-/// Nokia BV-T5A profile (BATTERY.PROVISION on the Lumia 735, OCV vs SOC at
-/// 23 C): resting voltage in mV for each charge level
+/// Charge level from the resting voltage, with the phone's battery table
 pub fn soc_from_ocv(mv: i32) -> i32 {
-    const T: [(i32, i32); 30] = [
-        (3100, 0), (3408, 1), (3519, 2), (3589, 3), (3644, 4), (3675, 5), (3682, 6), (3685, 7), (3686, 8), (3687, 9),
-        (3688, 10), (3715, 15), (3745, 20), (3763, 25), (3773, 30), (3782, 35), (3794, 40), (3810, 45), (3831, 50), (3872, 55),
-        (3917, 60), (3953, 65), (3977, 70), (4040, 75), (4083, 80), (4137, 85), (4191, 90), (4249, 95), (4317, 100), (9999, 100),
-    ];
-    if mv <= T[0].0 {
+    soc_from_ocv_in(battery_profile(), mv)
+}
+
+/// Charge level from the resting voltage in mV, with one battery's table
+pub fn soc_from_ocv_in(p: &BatteryProfile, mv: i32) -> i32 {
+    let t = p.ocv;
+    if mv <= t[0].0 {
         return 0;
     }
-    for w in T.windows(2) {
+    for w in t.windows(2) {
         let ((v0, p0), (v1, p1)) = (w[0], w[1]);
         if mv <= v1 {
             return (p0 + (p1 - p0) * (mv - v0) / (v1 - v0).max(1)).clamp(0, 100);
@@ -377,7 +450,7 @@ fn cycles_file() -> Option<PathBuf> {
 }
 
 pub fn power_info() -> PowerInfo {
-    let mut info = PowerInfo { capacity_mah: BATTERY_MAH, ..Default::default() };
+    let mut info = PowerInfo { capacity_mah: battery_profile().mah, ..Default::default() };
     let (mah, raw) = {
         let g = GAUGE.lock().ok();
         let g = g.as_ref().and_then(|g| g.as_ref());
@@ -410,7 +483,7 @@ pub fn power_info() -> PowerInfo {
         }
         *e = Some((avg, now, drained));
         info.ma = Some(avg);
-        info.cycles = Some(drained / BATTERY_MAH);
+        info.cycles = Some(drained / battery_profile().mah);
         info.cycles_counted = true;
     }
     for d in class_dirs("power_supply") {
@@ -1949,12 +2022,34 @@ mod tests {
 
     #[test]
     fn nokia_soc_table() {
-        assert_eq!(soc_from_ocv(3000), 0);
-        assert_eq!(soc_from_ocv(3831), 50);
-        assert_eq!(soc_from_ocv(4191), 90);
-        assert_eq!(soc_from_ocv(4317), 100);
-        assert_eq!(soc_from_ocv(4400), 100);
-        assert!((soc_from_ocv(4000) - 72).abs() <= 1);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 3000), 0);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 3831), 50);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 4191), 90);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 4317), 100);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 4400), 100);
+        assert!((soc_from_ocv_in(&BV_T5A, 4000) - 72).abs() <= 1);
+    }
+
+    #[test]
+    fn bl5h_table() {
+        assert_eq!(soc_from_ocv_in(&BL_5H, 3100), 0);
+        assert_eq!(soc_from_ocv_in(&BL_5H, 3796), 50);
+        assert_eq!(soc_from_ocv_in(&BL_5H, 4159), 100);
+        assert_eq!(soc_from_ocv_in(&BL_5H, 4300), 100);
+        assert_eq!(soc_from_ocv_in(&BL_5H, 3685), 12);
+    }
+
+    #[test]
+    fn battery_profile_by_device_tree() {
+        assert_eq!(profile_for(b"microsoft,moneypenny\0qcom,msm8926\0qcom,msm8226\0").name, "BL-5H");
+        assert_eq!(profile_for(b"microsoft,superman-lte\0qcom,msm8926\0").name, "BV-T5A");
+        assert_eq!(profile_for(b"").name, "BV-T5A");
+    }
+
+    #[test]
+    fn charge_phase_by_battery() {
+        assert!(cv_entered(&BL_5H, 4190));
+        assert!(!cv_entered(&BV_T5A, 4190));
     }
 
     #[test]
