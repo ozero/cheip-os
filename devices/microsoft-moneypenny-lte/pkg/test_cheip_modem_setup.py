@@ -2,10 +2,12 @@
 import contextlib
 import io
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 
@@ -74,6 +76,59 @@ class Log(unittest.TestCase):
             self.assertFalse(m.step("APN", slow))
         self.assertIn("TimeoutExpired", err.getvalue())
         self.assertNotIn("secret", err.getvalue())
+
+
+class LteOnly(unittest.TestCase):
+    def test_japanese_home_networks(self):
+        self.assertTrue(m.wants_lte_only(440))
+        self.assertTrue(m.wants_lte_only(441))
+        self.assertFalse(m.wants_lte_only(222))
+        self.assertFalse(m.wants_lte_only(None))
+
+    def test_mode_preference_tlv(self):
+        self.assertEqual(m.lte_only_payload(), bytes([0x11, 0x02, 0x00, 0x10, 0x00]))
+
+    def test_reads_the_home_mcc(self):
+        self.assertEqual(m.parse_home_mcc({0x01: struct.pack("<HHB", 440, 11, 0)}), 440)
+        self.assertIsNone(m.parse_home_mcc({}))
+        self.assertIsNone(m.parse_home_mcc({0x01: struct.pack("<H", 440)}))
+
+
+class Main(unittest.TestCase):
+    def run_main(self, mcc, lte_ok=True):
+        with tempfile.NamedTemporaryFile() as dev, \
+                mock.patch.object(sys, "argv", ["cheip-modem-setup", "-d", dev.name]), \
+                mock.patch.object(m, "saved_gsm", return_value={"apn": "example.jp"}), \
+                mock.patch.object(m, "set_profile", return_value=True), \
+                mock.patch.object(m, "set_data_centric", return_value=True), \
+                mock.patch.object(m, "home_mcc", return_value=mcc), \
+                mock.patch.object(m, "set_lte_only", return_value=lte_ok) as lte:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = m.main()
+        return rc, out.getvalue().splitlines(), lte
+
+    def test_main_sets_lte_only_in_japan(self):
+        rc, lines, lte = self.run_main(440)
+        lte.assert_called_once()
+        self.assertIn("modem setup: 4G only: ok", lines)
+        self.assertEqual(rc, 0)
+        rc, lines, _ = self.run_main(441, lte_ok=False)
+        self.assertIn("modem setup: 4G only: refused", lines)
+        self.assertEqual(rc, 1)
+
+    def test_main_leaves_modes_alone_abroad(self):
+        rc, lines, lte = self.run_main(222)
+        lte.assert_not_called()
+        self.assertIn("modem setup: home network not in Japan, modes stay", lines)
+        self.assertFalse(any("222" in l for l in lines))
+        self.assertEqual(rc, 0)
+
+    def test_main_home_network_unknown(self):
+        rc, lines, lte = self.run_main(None)
+        lte.assert_not_called()
+        self.assertIn("modem setup: home network unknown, modes stay", lines)
+        self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":
