@@ -1,0 +1,234 @@
+#!/usr/bin/python3
+"""Lumia 636: tell ModemManager the phone is going to sleep, as logind would.
+
+    cheip-login1 --pid PID      cheip-sleep starts it before the first sleep
+                                of a series; it ends when told (TERM) or
+                                when PID is gone
+
+ModemManager (1.25.95, started with --test-quick-suspend-resume) can stop the
+modem's notices while the phone sleeps: signal strength, serving network,
+system info, data system status. Only calls and texts still come ("terse").
+It wakes up from them again, and reads the state again, when the phone does.
+It listens for logind's PrepareForSleep signal on D-Bus, and Cheip OS has no
+logind: on the 636 those notices woke the phone 70 to 90 times an hour on
+the move (18 Dec 2026).
+
+So for one series of sleeps this program owns org.freedesktop.login1 and
+does what ModemManager uses of it: a delay inhibitor (Inhibit) and the
+signal. It waits until ModemManager has let its inhibitor go (ready to
+sleep), says so on one line, and sends PrepareForSleep(false) at the end.
+
+One line on standard output:
+  quiet        ModemManager is ready to sleep
+  no answer    it did not let its inhibitor go (or never took one) in time
+  left alone: no ModemManager
+  left alone: ModemManager without --test-quick-suspend-resume
+               without it ModemManager would remove the modem on the signal
+  left alone: logind is running
+"""
+import argparse
+import os
+import signal
+import sys
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+PROC = "/proc"
+NAME = "org.freedesktop.login1"
+PATH = "/org/freedesktop/login1"
+IFACE = "org.freedesktop.login1.Manager"
+QUICK = b"--test-quick-suspend-resume"
+XML = f"""<node>
+  <interface name="{IFACE}">
+    <method name="Inhibit">
+      <arg type="s" name="what" direction="in"/>
+      <arg type="s" name="who" direction="in"/>
+      <arg type="s" name="why" direction="in"/>
+      <arg type="s" name="mode" direction="in"/>
+      <arg type="h" name="pipe_fd" direction="out"/>
+    </method>
+    <signal name="PrepareForSleep">
+      <arg type="b" name="start"/>
+    </signal>
+  </interface>
+</node>"""
+
+
+def mm_mode(proc=PROC):
+    """"quick" or "full" for a running ModemManager, None when there is none"""
+    found = None
+    for d in os.listdir(proc):
+        if not d.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, d, "cmdline"), "rb") as f:
+                argv = f.read().split(b"\0")
+        except OSError:
+            continue
+        if os.path.basename(argv[0]) != b"ModemManager":
+            continue
+        if QUICK in argv:
+            return "quick"
+        found = "full"
+    return found
+
+
+class Login1:
+    def __init__(self, pid, settle, answer):
+        self.pid, self.settle, self.answer = pid, settle, answer
+        self.loop = GLib.MainLoop()
+        self.conn = None
+        self.owned = False
+        self.phase = "own"      # own, settle, asleep, waking
+        self.pipes = {}         # read end -> watch
+        self.said = False
+        self.timer = 0
+
+    def say(self, line):
+        if not self.said:
+            self.said = True
+            print(line, flush=True)
+
+    # D-Bus
+    def bus_acquired(self, conn, name):
+        self.conn = conn
+        info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+        conn.register_object(PATH, info, self.method_call, None, None)
+
+    def name_acquired(self, conn, name):
+        self.owned = True
+        # ModemManager asks for its inhibitor as soon as the name has an owner
+        self.timer = GLib.timeout_add(int(self.answer * 1000), self.no_inhibitor)
+
+    def name_lost(self, conn, name):
+        if not self.owned:
+            self.say("left alone: logind is running")
+        self.loop.quit()
+
+    def method_call(self, conn, sender, path, iface, method, params, invocation):
+        if method != "Inhibit":
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+            return
+        r, w = os.pipe()
+        fds = Gio.UnixFDList.new()
+        idx = fds.append(w)
+        os.close(w)
+        self.pipes[r] = GLib.io_add_watch(r, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.released)
+        invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (idx,)), fds)
+        if self.phase == "own":
+            self.cancel_timer()
+            # after the answer has gone out
+            GLib.idle_add(self.sleep)
+        elif self.phase == "waking":
+            self.cancel_timer()
+            GLib.idle_add(self.done)
+
+    def signal(self, start):
+        self.conn.emit_signal(None, PATH, IFACE, "PrepareForSleep", GLib.Variant("(b)", (start,)))
+        self.conn.flush_sync(None)
+
+    # Inhibitors
+    def released(self, fd, cond):
+        try:
+            data = os.read(fd, 64)
+        except OSError:
+            data = b""
+        if data and not cond & (GLib.IO_HUP | GLib.IO_ERR):
+            return True
+        os.close(fd)
+        del self.pipes[fd]
+        if self.phase == "settle" and not self.pipes:
+            self.cancel_timer()
+            self.say("quiet")
+            self.phase = "asleep"
+        return False
+
+    def cancel_timer(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+
+    # Phases
+    def no_inhibitor(self):
+        self.timer = 0
+        if self.phase == "own":
+            self.sleep()
+            self.timer = GLib.timeout_add(1000, self.not_ready)
+        elif self.phase == "waking":
+            self.done()
+        return False
+
+    def sleep(self):
+        self.phase = "settle"
+        self.signal(True)
+        if not self.timer:
+            if self.pipes:
+                self.timer = GLib.timeout_add(int(self.settle * 1000), self.not_ready)
+            else:
+                self.timer = GLib.timeout_add(1000, self.not_ready)
+        return False
+
+    def not_ready(self):
+        self.timer = 0
+        self.say("no answer")
+        self.phase = "asleep"
+        return False
+
+    def wake(self, *args):
+        if self.phase in ("settle", "asleep"):
+            self.cancel_timer()
+            self.phase = "waking"
+            self.signal(False)
+            # ModemManager takes a new inhibitor; answered, the program ends
+            self.timer = GLib.timeout_add(int(self.answer * 1000), self.no_inhibitor)
+        elif self.phase != "waking":
+            self.loop.quit()
+        return True
+
+    def watch_pid(self):
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            self.wake()
+            return False
+        except PermissionError:
+            pass
+        return True
+
+    def done(self):
+        # the answer to the last Inhibit must leave before the name goes
+        self.conn.flush_sync(None)
+        self.loop.quit()
+        return False
+
+    def run(self):
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            GLib.unix_signal_add(GLib.PRIORITY_HIGH, s, self.wake)
+        GLib.timeout_add_seconds(5, self.watch_pid)
+        Gio.bus_own_name(Gio.BusType.SYSTEM, NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+                         self.bus_acquired, self.name_acquired, self.name_lost)
+        self.loop.run()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Tell ModemManager the phone sleeps, as logind would")
+    ap.add_argument("--pid", type=int, required=True, help="end when this process is gone")
+    ap.add_argument("--settle", type=float, default=6, help="seconds ModemManager has to get ready")
+    ap.add_argument("--answer", type=float, default=2, help="seconds to wait for its inhibitor")
+    a = ap.parse_args(argv)
+    mode = mm_mode()
+    if mode is None:
+        print("left alone: no ModemManager", flush=True)
+        return 0
+    if mode != "quick":
+        print("left alone: ModemManager without --test-quick-suspend-resume", flush=True)
+        return 0
+    Login1(a.pid, a.settle, a.answer).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
