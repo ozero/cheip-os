@@ -124,8 +124,9 @@ def parse_home_mcc(tlvs):
     return struct.unpack_from("<H", raw)[0] if len(raw) >= 4 else None
 
 
-def home_mcc(device, tries=5, pause=2.0):
-    """The SIM's home MCC; at boot the modem may not have read the SIM yet"""
+def home_mcc(device, tries=15, pause=2.0):
+    """The SIM's home MCC; at boot the modem may not have read the SIM yet
+    (one boot on the 636 still had not after 5 tries, 19 Dec 2026)"""
     for n in range(tries):
         if n:
             time.sleep(pause)
@@ -135,7 +136,9 @@ def home_mcc(device, tries=5, pause=2.0):
             continue
         mcc = parse_home_mcc(got) if got else None
         if mcc is not None:
+            print(f"modem setup: home network read on try {n + 1}", file=sys.stderr)
             return mcc
+    print(f"modem setup: home network not read in {tries} tries", file=sys.stderr)
     return None
 
 
