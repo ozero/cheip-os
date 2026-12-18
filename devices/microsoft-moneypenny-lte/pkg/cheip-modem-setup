@@ -13,9 +13,13 @@ radio has been on once they no longer help until the next restart:
   3. LTE only, when the SIM's home network is Japanese (MCC 440/441): Japan
      has no 2G and its 3G is closing, so looking for them only wakes the
      phone (signal and registration notices while it sleeps). A foreign SIM,
-     or one whose home network cannot be read, keeps the modem's modes
+     or one whose home network cannot be read, keeps the modem's modes.
+     This one also works with the radio on, and at boot the modem may need
+     half a minute before it knows the home network: a run of its own
+     (--lte-only) waits up to 2 minutes for it, not holding up the rest
 
-Exit codes: 0 done or nothing to do, 1 the modem refused something.
+Exit codes: 0 done or nothing to do, 1 the modem refused something (for 3,
+in the --lte-only run).
 """
 import argparse
 import configparser
@@ -142,6 +146,24 @@ def set_lte_only(device):
     return nas_call(device, QMI_NAS_SET_SYSTEM_SELECTION_PREFERENCE, lte_only_payload()) is not None
 
 
+def spawn_lte_only(device):
+    """Step 3 in a run of its own, not waited for; its lines go to the same log"""
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--lte-only", "-d", device],
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def lte_only(device):
+    # the MCC is not printed: with the MNC it says which operator the SIM is
+    mcc = home_mcc(device, tries=60)
+    if mcc is None:
+        print("modem setup: home network unknown, modes stay")
+        return True
+    if not wants_lte_only(mcc):
+        print("modem setup: home network not in Japan, modes stay")
+        return True
+    return step("4G only", set_lte_only, device)
+
+
 def step(name, call, *args):
     try:
         ok = call(*args)
@@ -156,23 +178,20 @@ def step(name, call, *args):
 def main():
     ap = argparse.ArgumentParser(description="Prepare the Lumia 636 modem before its radio goes on")
     ap.add_argument("-d", "--device", default="/dev/wwan0qmi0")
-    device = ap.parse_args().device
+    ap.add_argument("--lte-only", action="store_true", help="only step 3, waiting for the home network")
+    a = ap.parse_args()
+    device = a.device
     if not os.path.exists(device):
         print(f"modem setup: {device} not found")
         return 0
+    if a.lte_only:
+        return 0 if lte_only(device) else 1
     arg = profile_arg(saved_gsm())
     if arg is None:
         print("modem setup: no usable saved APN, the modem keeps its own")
     ok = arg is None or step("APN", set_profile, device, arg)
     ok = step("data centric", set_data_centric, device) and ok
-    # the MCC is not printed: with the MNC it says which operator the SIM is
-    mcc = home_mcc(device)
-    if mcc is None:
-        print("modem setup: home network unknown, modes stay")
-    elif not wants_lte_only(mcc):
-        print("modem setup: home network not in Japan, modes stay")
-    else:
-        ok = step("4G only", set_lte_only, device) and ok
+    spawn_lte_only(device)
     return 0 if ok else 1
 
 
