@@ -28,6 +28,19 @@ depend() {
 # steps marked below; other phones skip them
 lumia() { grep -qaE 'qcom,msm8(2|9)26' /proc/device-tree/compatible 2>/dev/null; }
 
+# The battery's charge current, from the device tree dtb-lumia.py wrote:
+# 1 A for the 735's BV-T5A, 850 mA for the 636's BL-5H (Nokia's battery.json).
+# 1 A when it cannot be read
+CHARGER_DT=/proc/device-tree/soc/spmi@fc4cf000/pm8226@0/charger@1000
+charge_ua() {
+	set -- $(od -An -tu1 "$CHARGER_DT/qcom,fast-charge-current-limit" 2>/dev/null)
+	if [ $# -eq 4 ]; then
+		echo $(( ($1 << 24) | ($2 << 16) | ($3 << 8) | $4 ))
+	else
+		echo 1000000
+	fi
+}
+
 start_pre() {
 	sysctl -q -p /etc/sysctl.d/90-cheip.conf 2>/dev/null || true
 	# Boot files: if an update put back the stock device tree, this boot came up
@@ -76,7 +89,8 @@ start_pre() {
 	# Charger, battery ADC and power key drivers (no-op if built in or missing)
 	for m in qcom_smbb qcom_spmi_vadc pm8941_pwrkey; do modprobe "$m" 2>/dev/null; done
 	# Charging: the charger may start with the 100 mA USB default, less than the
-	# phone uses. Allow 1 A from USB/wall and 1 A into the 2220 mAh battery (0.45 C)
+	# phone uses. Allow 1 A from USB/wall and the device tree's current into the
+	# battery (charge_ua: 1 A into the 735's 2220 mAh, 0.45 C)
 	# The PMIC goes back to its low default limit every time the cable is plugged
 	# in, so the limits are applied again every 10 s, not only at boot
 	# (these two loops once per boot: a restart of the service started a new
@@ -84,13 +98,14 @@ start_pre() {
 	if [ ! -e /run/cheip-loops-started ]; then
 	touch /run/cheip-loops-started
 	( sleep 8
+	  ua=$(charge_ua)
 	  while :; do
 		for p in smbb-usbin smbb-dcin; do
 			f=/sys/class/power_supply/$p/charge_control_limit
 			[ -w "$f" ] && [ "$(cat "$f" 2>/dev/null)" != 1000000 ] && echo 1000000 > "$f"
 		done
 		f=/sys/class/power_supply/smbb-bif/current_max
-		[ -w "$f" ] && [ "$(cat "$f" 2>/dev/null)" != 1000000 ] && echo 1000000 > "$f"
+		[ -w "$f" ] && [ "$(cat "$f" 2>/dev/null)" != "$ua" ] && echo "$ua" > "$f"
 		for p in /sys/class/power_supply/smbb-*; do
 			echo "$(basename "$p"): limit $(cat "$p"/charge_control_limit 2>/dev/null) max $(cat "$p"/current_max 2>/dev/null) status $(cat "$p"/status 2>/dev/null) health $(cat "$p"/health 2>/dev/null) type $(cat "$p"/charge_type 2>/dev/null) online $(cat "$p"/online 2>/dev/null)"
 		done > /var/log/cheip-charger.txt
