@@ -2,6 +2,7 @@
 """Lumia 636 (RM-1027) device tree, from the kernel's Lumia 630 DTB.
 
 Usage: dtb.py qcom-msm8226-microsoft-moneypenny.dtb out.dtb
+       dtb.py --charger in.dtb out.dtb   (step 10 only, on a finished tree)
 
 The 636 is the MSM8926 (LTE) member of the Lumia 630/635/636/638 family
 ("moneypenny"): same board as the 630, the SoC of the Lumia 735. Starting
@@ -35,6 +36,12 @@ Then scripts/dtb-lumia.py adds what every MSM8x26 Lumia needs (SMP through
 the parking protocol, GPU, Wi-Fi, audio). The parking mailboxes in the 636
 ACPI MADT are the 735's (0x301000 + n * 0x1000).
 
+10. Charging as Nokia's BL-5H profile says (battery.json in the 636's UEFI
+    partition: 850 mA, 4.20 V, maintenance from 4.10 V at 10-45 C) instead
+    of the 735's values dtb-lumia.py writes. Done after dtb-lumia.py, in the
+    binary tree, without changing its length (see below); --charger does
+    only this, so it can be run on the tree a phone already boots.
+
 The edits are made on the stock tree, before dtb-lumia.py: decompiling a
 patched DTB turns cpu-release-addr into a string and the phone boots on
 one core.
@@ -46,12 +53,20 @@ kxcjk-1013 probe fails with -EINVAL.
 """
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LUMIA = os.path.join(HERE, "..", "..", "scripts", "dtb-lumia.py")
+
+CHARGER = "/soc/spmi@fc4cf000/pm8226@0/charger@1000"
+BL5H_CHARGER = {
+    "qcom,fast-charge-high-threshold-voltage": 4200000,
+    "qcom,auto-recharge-threshold-voltage": 4100000,
+    "qcom,fast-charge-current-limit": 850000,
+}
 
 HOG = (
     "\t\t\ttouchscreen-reset-hog {\n"
@@ -239,7 +254,58 @@ def edit(dts):
     return replace_once(dts, anchor, cam_mclk_pin + HOG + anchor)
 
 
+def set_u32(dtb, path, values):
+    """The tree with the named one-cell values of node path changed, same length"""
+    out = bytearray(dtb)
+    off_struct, off_strings = struct.unpack_from(">II", dtb, 8)
+    pos, stack, found = off_struct, [], None
+    while True:
+        token = struct.unpack_from(">I", dtb, pos)[0]
+        pos += 4
+        if token == 1:  # BEGIN_NODE, its name to the NUL, padded to 4
+            end = dtb.index(b"\0", pos)
+            stack.append(dtb[pos:end].decode())
+            pos = (end + 4) & ~3
+            if found is None and "/" + "/".join(stack[1:]) == path:
+                found = set()
+        elif token == 2:  # END_NODE
+            stack.pop()
+        elif token == 3:  # PROP: length, name offset, value padded to 4
+            size, nameoff = struct.unpack_from(">II", dtb, pos)
+            start = off_strings + nameoff
+            name = dtb[start:dtb.index(b"\0", start)].decode()
+            here = found is not None and "/" + "/".join(stack[1:]) == path
+            if here and name in values:
+                if size != 4:
+                    raise ValueError(f"{path} {name} is {size} bytes long, not one cell")
+                struct.pack_into(">I", out, pos + 8, values[name])
+                found.add(name)
+            pos += 8 + ((size + 3) & ~3)
+        elif token == 4:  # NOP
+            pass
+        elif token == 9:  # END
+            break
+        else:
+            raise ValueError(f"unknown token {token:#x} at {pos - 4:#x}")
+    if found is None:
+        raise ValueError(f"{path} not in the device tree")
+    missing = sorted(set(values) - found)
+    if missing:
+        raise ValueError(f"{path} has no {', '.join(missing)}")
+    return bytes(out)
+
+
+def set_charger(src, dst):
+    with open(src, "rb") as f:
+        dtb = set_u32(f.read(), CHARGER, BL5H_CHARGER)
+    with open(dst, "wb") as f:
+        f.write(dtb)
+
+
 def main():
+    if sys.argv[1] == "--charger":
+        set_charger(sys.argv[2], sys.argv[3])
+        return
     src, dst = sys.argv[1], sys.argv[2]
     check_dtc()
     dts = subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", src],
@@ -249,6 +315,7 @@ def main():
         subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", stock, "-"],
                        input=edit(dts), check=True, text=True)
         subprocess.run([sys.executable, LUMIA, stock, dst], check=True)
+    set_charger(dst, dst)
 
 
 if __name__ == "__main__":
