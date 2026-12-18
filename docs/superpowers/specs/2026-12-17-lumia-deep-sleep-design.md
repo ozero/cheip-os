@@ -210,11 +210,16 @@ VDD-min / XO シャットダウン (水晶発振を止め、電圧を最低ま�
     `cheip-sleep` が止まる) に `PrepareForSleep(false)` を送る。
   - ModemManager が `--test-quick-suspend-resume` なしで動いている時は何もしない (なしだと、ModemManager は
     眠りの合図でモデムを外してしまう)。本物の logind が名前を持っている時も何もしない。
+  - `PrepareForSleep` は ModemManager にだけ送る (宛先つきのシグナル)。logind のように全員に送ると、
+    NetworkManager も聞いていて、眠りの間ずっと Wi-Fi とモバイルデータを切ってしまう (2026-12-19 に 636 で
+    見た)。ほかのプログラムの `Inhibit` には管を渡すが、待たない。
   - ModemManager は、OpenRC から (`/etc/conf.d/modemmanager`) も、D-Bus の起動 (今の 636 の起動はこちら) から
     (`/usr/local/share/dbus-1/system-services/`) も、この設定で起動する。ModemManager のパッケージは変えない。
 - **LTE だけ**: 2G/3G/4G を全部待ち受けていた。日本には 2G も 3G もない (2026-03 にすべて終わった)。モデムは
   再起動で設定を忘れる (rmtfs が読み取り専用) ので、`cheip-modem-setup` が起動のたびに、SIM のホーム網が日本
   (MCC 440、441) の時だけ LTE だけにする。ほかの国の SIM や、ホーム網が読めない時は今までどおり。
+  - 起動の時、モデムがホーム網を知るまで 20〜30 秒かかる。LTE だけは電波を止めずに変えられるので、APN と
+    使い方の後、別の実行 (`--lte-only`) が 2 分まで待って変える。ほかの起動の処理は待たせない。
 - **電池 BL-5H の表**: 636 の EFIESP に Nokia の BL-5H の表があった (`BATTERY.PROVISION`、2013-10-18、LG と
   Samsung のセル): 1830 mAh、満充電 4.20 V、23 ℃ の開放電圧と残量の表、内部抵抗 126 mΩ。シェルは今、735 の
   BV-T5A の表 (2220 mAh) を使っている。シェルが device tree の `microsoft,moneypenny` を見て BL-5H の表を選ぶ。
@@ -224,6 +229,11 @@ VDD-min / XO シャットダウン (水晶発振を止め、電圧を最低ま�
   安全上限で 4.23 V に抑えられていた。Nokia の BL-5H の値 (`battery.json`) にする: 4.20 V、再充電は 4.10 V から、
   電流 850 mA。`dtb.py` が `dtb-lumia.py` の後で、値の長さを変えずに書き換える (逆コンパイルし直すと
   `cpu-release-addr` が壊れる)。温度で上限を下げる部分 (10 ℃ 未満と 45 ℃ 以上は 4.10 V) は今回はしない。
+  - `dtb-lumia.py` は 636 の上でも動き直す (cheip-helper の `oc_dtb`: グラフィックのオーバークロックか
+    deep sleep を切り替えた時、cheip-bootfix: カーネルの更新の後)。そこで 735 の値に戻らないよう、
+    `dtb-lumia.py` も `microsoft,moneypenny` の木には BL-5H の値を書く。
+  - `cheip-shell.initd` が 10 秒ごとに充電の電流を 1 A に戻していた (ケーブルを挿すと PMIC が忘れるため)。
+    device tree の値 (735 は 1 A、636 は 850 mA) を戻すようにする。
 - 合格: 持ち歩いた記録で、1 回の目覚めが中央値 7 秒以下。一続きの眠りの間に NAS の通知 (`0x0051`、`0x0024`、
   `0x004e`) が起こした原因に出ない。着信と SMS は今までどおり起こす。起動の後に LTE だけで、`VOLTAGE_MAX` が
   4200000。
@@ -319,6 +329,12 @@ VDD-min / XO シャットダウン (水晶発振を止め、電圧を最低ま�
 - 充電は BL-5H の Nokia の値。4.20 V は持ち主の了承。再充電 4.10 V は 4.20 V にすると要る (同じなら満充電の
   直後から充電し直し続ける)。電流 850 mA は持ち主が言ったのではなく、同じ `battery.json` の値に合わせた。
 - BL-5H の表のシェルへの組み込みは、書いて試すまで。636 に入れるのは別に決める。
+- `PrepareForSleep` は ModemManager にだけ送る。logind と同じに全員に送ると、NetworkManager がネットを
+  止める。眠りの合図を聞くべきほかのプログラムは、今は知られていない。
+- 充電の値は `dtb-lumia.py` にも持たせた (`dtb.py` の値と同じかを試験で確かめる)。`cheip-shell.initd` の
+  電流は device tree から読む。どちらも 735 では今までと同じ値になる。
+- LTE だけにする処理は、起動の処理から切り離して 2 分まで待つ。起動の時に Python がもう 1 つ (約 15 MB)
+  2 分まで動く。
 
 ## 12. 分かっていないこと
 
@@ -430,3 +446,50 @@ Lumia 636 (RM-1027)、`linux-postmarketos-qcom-msm8226` 6.16.12-r6039、`cheip-s
 - モデムが起こしたものは、ほぼ全部が ModemManager の NAS の通知。動いている時は 1 時間に 70〜90 回。
 - 待ち受けは 2G/3G/4G のすべて (4G 優先) だった。2026-12-19 02:4x に `mmcli --set-allowed-modes=4g` で LTE だけ
   にした。モバイルデータと IMS の登録はそのまま続いた。再起動で元に戻る (`cheip-modem-setup` の注記のとおり)。
+
+### 2026-12-19: 段階 4 の 2 歩目 (636 に入れて確かめた)
+
+Lumia 636 (RM-1027)、カーネル 6.16.12-r6039、`cheip-shell` 0.6.35-r0、ModemManager 1.25.95_git20261117、
+NetworkManager 1.58.1-r1。ブランチ `rm1027-deepsleep` の `ce41352..1a30414`。2026-12-19 03:44〜04:55、
+ケーブルあり。入れたもの (sha256 の頭 16 桁):
+
+| ファイル | sha256 | コミット |
+|---|---|---|
+| `/usr/libexec/cheip/cheip-sleep` | `2e09042a7bd89038` | `498a7bd` |
+| `/usr/libexec/cheip/cheip-login1` | `7c14a5bd9fa955ee` | `fa8cf00` |
+| `/usr/share/dbus-1/system.d/cheip-login1.conf` | `91a3ff1ab4b5e069` | `07678bd` |
+| `/etc/conf.d/modemmanager` | `0242a7224d536ba4` | `8b9084d` |
+| `/usr/local/share/dbus-1/system-services/org.freedesktop.ModemManager1.service` | `be64d660adf38397` | `8b9084d` |
+| `/usr/libexec/cheip/cheip-modem-setup` | `a43d3a71681ec1f9` | `1a30414` |
+| `/usr/libexec/cheip/dtb-lumia.py` | `c8f05a6458264c8b` | `5585676` |
+| `/etc/init.d/cheip-shell` | `366df1d23b90a7d0` | `ce882b4` |
+| `/boot/qcom-msm8926-microsoft-superman-lte.dtb` と `/var/lib/cheip/superman-patched.dtb` | `f6054f12bef620f6` | `b724a08` |
+
+元のものは `*.bak3`、device tree は `….dtb.pre-bl5h` に残した。シェルの BL-5H の表 (`11394f7`) は入れていない。
+
+| 確かめたこと | 結果 |
+|---|---|
+| ModemManager の起動 (D-Bus から) | `--test-quick-suspend-resume` つき。D-Bus は `/usr/local/share` を先に読む |
+| 全員に送る `PrepareForSleep` (03:45〜03:57) | ModemManager は準備を終えた (`quiet`) が、NetworkManager が `network off` になり、Wi-Fi とモバイルデータが眠りの間ずっと切れていた。2 回目の一続きは `no answer` (NetworkManager の準備が 6 秒を超えたと見ている。確かめてはいない) |
+| ModemManager にだけ送る形 (`fa8cf00`、04:05、眠らせずに 20 秒) | `quiet`。NetworkManager、Wi-Fi、モバイルデータ、ModemManager は `connected` のまま |
+| ModemManager のログ (04:10、syslogd を一時的に動かし DEBUG) | `system is about to suspend` → terse モード → 登録と電波の通知を止める → `ready to sleep` まで 1 秒以内。起きた時 `system is resuming` → `syncing modem state` → `synchronization finished` |
+| 続けての一続き (04:16、シェルが 30 秒後に始めたもの) | `quiet` まで 2 秒 |
+| 5 分の眠り (04:49、ケーブルあり) | `quiet` まで 2 秒、304 秒眠ってモデムに一度も起こされず、起こしたのは時計だけ。起きた後 Wi-Fi とモバイルデータは生きていた |
+| 再起動の後 (04:41、4 回目) | 4 コア、`VOLTAGE_MAX` 4200000、`CURRENT_MAX` 850000、`4G only: ok` (ホーム網は 13 回目、約 24 秒で読めた)、モードは `allowed: 4g`、ModemManager の旗、IMS の登録 |
+
+入れる途中で見つけて直したもの:
+
+- 全員に送る合図で NetworkManager がネットを止めた → ModemManager にだけ送る (`fa8cf00`)。
+- `oc_dtb` と cheip-bootfix が `dtb-lumia.py` を動かし直すと充電の値が 735 のものに戻る → `dtb-lumia.py` も
+  BL-5H の値を書く (`5585676`)。636 の上で動かすと、違いは充電の 3 つの値だけだった。
+- `cheip-shell.initd` が電流を 10 秒ごとに 1 A に戻していた → device tree の値を戻す (`ce882b4`)。
+- 起動の時のホーム網: 1 回目の起動は 5 回以内、2 回目は 5 回 (10 秒) で読めず、3 回目は 15 回目 → 別の実行が
+  2 分まで待つ (`21157ea`、`1a30414`)。
+
+まだのこと:
+
+- 1 回の目覚めが中央値 7 秒以下か: 今夜の試しでは一続きの途中で起こされなかったので、測れていない。ケーブル
+  なしで家に置いた記録と、持ち歩いた記録で見る。
+- 着信と SMS で起きるか (持ち主の OK の後)。
+- `dtb-lumia.py` と `/etc/init.d/cheip-shell` は `cheip-shell` のパッケージのもの。シェルを更新すると、この
+  変更がそのビルドに入るまで元に戻る。
