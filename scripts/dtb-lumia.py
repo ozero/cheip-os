@@ -24,6 +24,25 @@ import sys
 FIRMWARE = "qcom/msm8926/microsoft/superman/wcnss.mbn"
 ADSP_FIRMWARE = "qcom/msm8926/microsoft/superman/adsp.mbn"
 
+# Where the charge stops and starts again, and its current (see 2b). The
+# Lumia 630/635/636 ("moneypenny") carry a BL-5H: Nokia's battery.json in
+# the 636's EFIESP charges it at 850 mA up to 4.20 V, again from 4.10 V
+CHARGER_BVT5A = {
+    "qcom,fast-charge-high-threshold-voltage": 4300000,
+    "qcom,auto-recharge-threshold-voltage": 4200000,
+    "qcom,fast-charge-current-limit": 1000000,
+}
+CHARGER_BL5H = {
+    "qcom,fast-charge-high-threshold-voltage": 4200000,
+    "qcom,auto-recharge-threshold-voltage": 4100000,
+    "qcom,fast-charge-current-limit": 850000,
+}
+
+
+def charger_values(dts):
+    """The charge values for this tree's battery"""
+    return CHARGER_BL5H if '"microsoft,moneypenny"' in dts else CHARGER_BVT5A
+
 
 def block(dts, start):
     """End index (after the closing '};') of the node whose '{' is at or after start."""
@@ -393,13 +412,16 @@ def main():
     # battery.json / BATTERY.PROVISION): VBAT max 4350 mV, IBAT max 1100 mA,
     # 1050 mA between 10 and 45 C, input collapse limit 4300 mV. The stop
     # voltage is kept at 4300 mV (about 98%) in case the battery is not original.
+    # The 636's BL-5H gets its own stop, restart and current (charger_values):
+    # this script runs again on the phone (overclock switch, new kernel)
+    charge = charger_values(dts)
+
     def charger(body):
         body = set_prop(body, "qcom,fast-charge-safe-voltage", "<4350000>")
-        body = set_prop(body, "qcom,fast-charge-high-threshold-voltage", "<4300000>")
         body = set_prop(body, "qcom,fast-charge-safe-current", "<1050000>")
-        body = set_prop(body, "qcom,auto-recharge-threshold-voltage", "<4200000>")
         body = set_prop(body, "qcom,minimum-input-voltage", "<4300000>")
-        body = set_prop(body, "qcom,fast-charge-current-limit", "<1000000>")
+        for name, value in charge.items():
+            body = set_prop(body, name, f"<{value}>")
         return set_prop(body, "usb-charge-current-limit", "<1000000>")
     dts, _ = edit_node(dts, r"^\t+charger@1000 \{", charger)
 
