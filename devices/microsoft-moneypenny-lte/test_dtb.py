@@ -113,5 +113,32 @@ class Charger(unittest.TestCase):
                 self.assertEqual(f.read(), fdt(tree(m.BL5H_CHARGER)))
 
 
+class SharedScript(unittest.TestCase):
+    """dtb-lumia.py runs again on the phone (cheip-helper's oc_dtb when the
+    graphics overclock or deep sleep is switched, cheip-bootfix after a kernel
+    update): it must write the BL-5H values on the 636 too, or they go back"""
+
+    def lumia(self):
+        path = os.path.join(HERE, "..", "..", "scripts", "dtb-lumia.py")
+        loader = SourceFileLoader("dtb_lumia", path)
+        mod = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(mod)
+        return mod
+
+    def test_dtb_lumia_keeps_the_bl5h_values(self):
+        lumia = self.lumia()
+        moneypenny = '\tcompatible = "microsoft,moneypenny", "qcom,msm8926", "qcom,msm8226";\n'
+        self.assertEqual(lumia.charger_values(moneypenny), m.BL5H_CHARGER)
+
+    def test_dtb_lumia_leaves_the_735_alone(self):
+        lumia = self.lumia()
+        superman = '\tcompatible = "microsoft,superman-lte", "qcom,msm8926", "qcom,msm8226";\n'
+        self.assertEqual(lumia.charger_values(superman), {
+            "qcom,fast-charge-high-threshold-voltage": 4300000,
+            "qcom,auto-recharge-threshold-voltage": 4200000,
+            "qcom,fast-charge-current-limit": 1000000,
+        })
+
+
 if __name__ == "__main__":
     unittest.main()
