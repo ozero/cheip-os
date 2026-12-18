@@ -116,18 +116,36 @@ class HomeNetwork(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
-    def run_main(self, mcc, lte_ok=True):
+    def run_main(self, mcc, lte_ok=True, lte_run=True):
         with tempfile.NamedTemporaryFile() as dev, \
-                mock.patch.object(sys, "argv", ["cheip-modem-setup", "-d", dev.name]), \
+                mock.patch.object(sys, "argv", ["cheip-modem-setup", "-d", dev.name] + (["--lte-only"] if lte_run else [])), \
                 mock.patch.object(m, "saved_gsm", return_value={"apn": "example.jp"}), \
-                mock.patch.object(m, "set_profile", return_value=True), \
+                mock.patch.object(m, "set_profile", return_value=True) as profile, \
                 mock.patch.object(m, "set_data_centric", return_value=True), \
-                mock.patch.object(m, "home_mcc", return_value=mcc), \
-                mock.patch.object(m, "set_lte_only", return_value=lte_ok) as lte:
+                mock.patch.object(m, "home_mcc", return_value=mcc) as home, \
+                mock.patch.object(m, "set_lte_only", return_value=lte_ok) as lte, \
+                mock.patch.object(m, "spawn_lte_only") as spawn:
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 rc = m.main()
+            self.device = dev.name
+        self.profile, self.home, self.spawn = profile, home, spawn
         return rc, out.getvalue().splitlines(), lte
+
+    def test_main_hands_lte_only_to_a_background_run(self):
+        # 4G only needs no radio off, and the home network may take a while
+        # at boot: APN and usage are written, then a run of its own waits
+        rc, lines, lte = self.run_main(440, lte_run=False)
+        self.spawn.assert_called_once_with(self.device)
+        self.home.assert_not_called()
+        lte.assert_not_called()
+        self.assertIn("modem setup: data centric: ok", lines)
+        self.assertEqual(rc, 0)
+
+    def test_lte_only_run_waits_two_minutes(self):
+        self.run_main(440)
+        self.home.assert_called_once_with(self.device, tries=60)
+        self.profile.assert_not_called()
 
     def test_main_sets_lte_only_in_japan(self):
         rc, lines, lte = self.run_main(440)
