@@ -8,7 +8,7 @@ arch="noarch"
 license="GPL-3.0-or-later"
 depends="cheip-shell python3 py3-gobject3"
 options="!check"
-source="cheip-sleep cheip-login1 cheip-login1.conf cheip-modem-setup cheip-xtra cheip-phone.initd 78-cheip-ims.rules"
+source="cheip-sleep cheip-login1 cheip-login1.conf modemmanager.confd org.freedesktop.ModemManager1.service cheip-modem-setup cheip-xtra cheip-phone.initd 78-cheip-ims.rules"
 
 package() {
 	# Sleep with the screen off: the shell asks for it (ctl_sleep.rs)
@@ -17,6 +17,9 @@ package() {
 	# part ModemManager uses (cheip-sleep starts it for a series of sleeps)
 	install -Dm755 "$srcdir"/cheip-login1 "$pkgdir"/usr/libexec/cheip/cheip-login1
 	install -Dm644 "$srcdir"/cheip-login1.conf "$pkgdir"/usr/share/dbus-1/system.d/cheip-login1.conf
+	# ModemManager started with --test-quick-suspend-resume, by OpenRC or by D-Bus
+	install -Dm644 "$srcdir"/modemmanager.confd "$pkgdir"/etc/conf.d/modemmanager
+	install -Dm644 "$srcdir"/org.freedesktop.ModemManager1.service "$pkgdir"/usr/local/share/dbus-1/system-services/org.freedesktop.ModemManager1.service
 	# The modem's APN and usage, before its radio goes on (cheip-firmware)
 	install -Dm755 "$srcdir"/cheip-modem-setup "$pkgdir"/usr/libexec/cheip/cheip-modem-setup
 	# Qualcomm XTRA satellite predictions for faster GPS fixes
