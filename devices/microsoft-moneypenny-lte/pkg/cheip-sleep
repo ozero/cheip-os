@@ -401,8 +401,13 @@ needed() {
 nap() {
 	[ "$first" = 0 ] || state_snapshot
 	# Written out now and not by the kernel on the way to sleep: up to 9 s on
-	# a slow card, time for the screen to come back on unseen (12 Dec 2026)
-	sync
+	# a slow card, time for the screen to come back on unseen (12 Dec 2026).
+	# Only before the first sleep of a series: on the 636's SD card a sync
+	# takes 4.5 to 15 s even with 40 kB to write, and it made each wake-up
+	# last 13-15 s instead of AWAKE (19 Dec 2026). The price: if the battery
+	# runs out in the middle, what the short wake-ups wrote (this log, the
+	# system log) may be lost
+	[ "$first" = 0 ] || sync
 	# A wake-up event from here on makes the write further down fail
 	count=$(timeout 5 cat /sys/power/wakeup_count) || { why="a wake-up event is being handled"; return 3; }
 	# Screen on again since the shell asked (power key just pressed)

@@ -77,6 +77,7 @@ class Phone:
                               f'[ -e {t}/modprobe-fails-$1 ] && {{ echo "modprobe: ERROR: could not insert \'$1\': Invalid argument" >&2; exit 1; }}\n'
                               f'mkdir -p {t}/sys/module/$1\n')
         self.tool("pidof", "exit 1\n")
+        self.tool("sync", f'echo sync >> {t}/calls\n')
         self.tool("fake-freeze", FAKE_FREEZE.split("\n", 1)[1] % {"t": t})
         with open(SCRIPT) as f:
             text = f.read()
@@ -139,6 +140,9 @@ class Phone:
 
     def sleeps(self):
         return [int(line.split()[1]) for line in self.read("calls").splitlines() if line.startswith("sleep")]
+
+    def syncs(self):
+        return [line for line in self.read("calls").splitlines() if line == "sync"]
 
     def modprobes(self):
         return [line for line in self.read("calls").splitlines() if line.startswith("modprobe")]
@@ -255,6 +259,20 @@ class Sleep(unittest.TestCase):
         self.p.run()
         self.assertEqual(self.p.code, 0, self.p.out)
         self.assertEqual(self.p.sleeps(), [600, 500, 300])
+
+    def test_syncs_once_per_series(self):
+        self.p.naps("100", "100")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(len(self.p.sleeps()), 3)
+        self.assertEqual(len(self.p.syncs()), 1)
+
+    def test_each_run_syncs_again(self):
+        self.p.naps("100")
+        self.p.run()
+        self.p.naps("100")
+        self.p.run()
+        self.assertEqual(len(self.p.syncs()), 2)
 
     def test_screen_on_ends_it(self):
         self.p.naps(f"100 rm {self.p.t}/run/cheip-screen-off")
