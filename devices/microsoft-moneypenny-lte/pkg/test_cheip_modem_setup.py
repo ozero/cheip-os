@@ -94,6 +94,19 @@ class LteOnly(unittest.TestCase):
         self.assertIsNone(m.parse_home_mcc({0x01: struct.pack("<H", 440)}))
 
 
+class HomeNetwork(unittest.TestCase):
+    def test_waits_for_the_sim(self):
+        # at boot the modem answers "unknown" for a while after the SIM is
+        # activated: one boot on the 636 (19 Dec 2026) still did after 5 tries
+        answers = [None] * 9 + [{0x01: struct.pack("<HHB", 440, 11, 0)}]
+        err = io.StringIO()
+        with mock.patch.object(m, "nas_call", side_effect=answers), \
+                mock.patch.object(m.time, "sleep") as sleep, contextlib.redirect_stderr(err):
+            self.assertEqual(m.home_mcc("/dev/x"), 440)
+        self.assertEqual(sleep.call_count, 9)
+        self.assertIn("home network read on try 10", err.getvalue())
+
+
 class Main(unittest.TestCase):
     def run_main(self, mcc, lte_ok=True):
         with tempfile.NamedTemporaryFile() as dev, \
