@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Shapes } from "shapes.slint";
 import { Sys, AppEntry, Style, Shell, AppOpts, DetoxG } from "data.slint";
+import { Kbd } from "kbd.slint";
 
 export { Icons, Shapes }
 
@@ -390,6 +391,8 @@ export component Field inherits Rectangle {
     in property <InputType> kind: InputType.text;
     callback accepted(string);
     callback edited(string);
+    // Plain letters only: no Japanese typing here
+    in property <bool> latin: root.kind != InputType.text;
     // Password fields: the eye button shows the text in clear
     property <bool> secret: root.kind == InputType.password;
     property <bool> reveal: false;
@@ -422,6 +425,10 @@ export component Field inherits Rectangle {
         selection-background-color: Theme.primary.with-alpha(0.35);
         accepted => { root.accepted(self.text); }
         edited => { root.edited(self.text); }
+        changed has-focus => {
+            if (root.latin) { Kbd.latin-fields = max(0, Kbd.latin-fields + (self.has-focus ? 1 : -1)); }
+            Kbd.reset();
+        }
     }
     // hidden password: one dot per character, drawn as shapes (the UI font
     // has no password dot glyph, so a password TextInput showed nothing)

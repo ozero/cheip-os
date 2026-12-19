@@ -42,6 +42,7 @@ use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::{channel, generic::Generic, EventLoop, Interest, PostAction};
+use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::ContentPurpose;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::{wl_buffer, wl_output, wl_seat, wl_shm, wl_surface::WlSurface};
@@ -108,6 +109,9 @@ pub enum ToUi {
     Closed { id: u32 },
     /// The app wants text (a field got focus) or not any more
     Keyboard(bool),
+    /// The app moved to another field: is it one for plain letters (a
+    /// password, a number, an address), where Japanese typing is off
+    Field { latin: bool },
     /// A new GPU frame of the window, shown without a copy: the shell makes
     /// it a texture. Give `token` back (ToWl::Release) once it is replaced
     Dma { id: u32, w: i32, h: i32, fourcc: u32, modifier: u64, fd: std::os::fd::OwnedFd, offset: u32, stride: u32, token: u64 },
@@ -291,6 +295,8 @@ struct State {
     ti_seen: usize,
     ti_focus: Option<WlSurface>,
     kb_wanted: bool,
+    /// the app's active field as the shell was last told
+    ti_field: Option<(u32, ContentPurpose)>,
     /// the frame last handed to the shell: window, when, and whether the
     /// shell got anything to draw (frame callbacks wait for it)
     awaiting: Option<(u32, Instant, bool)>,
@@ -1215,6 +1221,11 @@ impl State {
             self.ti_focus = focus;
             self.ti_seen = n;
         }
+        let field = ti.active_field();
+        if field != self.ti_field {
+            self.ti_field = field;
+            (self.ui)(ToUi::Field { latin: !matches!(field, Some((_, ContentPurpose::Normal | ContentPurpose::Alpha | ContentPurpose::Name))) });
+        }
         // a menu or a dropdown open: no keyboard over it (GTK keeps the text
         // field active behind its popovers, and the keyboard covered the list)
         let want = self.text_active() && self.popups.is_empty();
@@ -1451,6 +1462,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 ti_seen: 0,
                 ti_focus: None,
                 kb_wanted: false,
+                ti_field: None,
                 awaiting: None,
                 last_layout: Vec::new(),
             };

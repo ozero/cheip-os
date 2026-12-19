@@ -283,6 +283,8 @@ export global Shell {
     in-out property <bool> wl-scene: false;
     // on-screen keyboard for the outside app (no text-input protocol yet)
     in-out property <bool> wl-kb: false;
+    // the outside app's field takes plain letters only (a password, a number)
+    in-out property <bool> wl-latin: true;
     callback wl-touch(int, int, length, length);
     // back inside the outside app (Android back key, browser history)
     callback wl-back();

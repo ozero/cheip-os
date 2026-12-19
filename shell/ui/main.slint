@@ -731,6 +731,7 @@ export component AppWindow inherits Window {
                 height: 50px; border-radius: 25px; background: Theme.container-highest;
                 border-width: qi.has-focus ? 2px : 0px; border-color: Theme.primary;
                 qi := TextInput {
+                    changed has-focus => { Kbd.reset(); }
                     x: 18px; width: parent.width - 76px; height: parent.height; vertical-alignment: center; single-line: true;
                     color: Theme.on-surface; font-family: Theme.body; font-size: 16px;
                     accepted => { if (self.text != "") { Shell.notif-reply(Shell.quick-reply.id, self.text); Shell.quick-reply-open = false; } }
@@ -912,11 +913,15 @@ export component AppWindow inherits Window {
     changed app-now => { kb-sink.focus(); }
     changed screen-now => { kb-sink.focus(); }
     changed off-now => { kb-sink.focus(); }
+    property <bool> kb-now: root.kb-open;
+    changed kb-now => { if (!self.kb-now) { Kbd.latin-fields = 0; Kbd.reset(); } }
     kb := Keyboard {
         // the check key closes it for outside apps too (GTK keeps its field
         // focused and never says so)
         done => { kb-sink.focus(); Shell.wl-kb = false; }
         compact: root.width > root.height && root.height < 500px;
+        // a password of an outside app, the code editor: plain letters
+        latin: (Shell.wl-app && Shell.app-open && Shell.wl-latin) || (Shell.app-open && Shell.app-id == "code");
         width: root.width;
         y: root.kb-open ? root.height - self.height : root.height;
         animate y { duration: Theme.fast; easing: Theme.ease; }

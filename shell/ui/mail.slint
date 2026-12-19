@@ -80,7 +80,7 @@ component MailSetup inherits Rectangle {
             }
             Rectangle { height: 4px; }
             Field {
-                placeholder: @tr("Email address"); kind: InputType.text;
+                placeholder: @tr("Email address"); kind: InputType.text; latin: true;
                 edited(t) => { root.email = t; MailG.email-typed(t); }
             }
             Field {
