@@ -691,6 +691,17 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
     起動の時に `cheip-firmware` の `audio_defaults` が UCM (`alsaucm … _verb HiFi … Speaker … Mic`) で入れる
     だけなので、付け直すと off のまま。23:3x に同じ `alsaucm` を当てて on に戻し、録音の PCM が開けることを
     確かめた (直す前は同じ確認が `Invalid argument`)。SPC と眠りの変更とは関係ない。
-    **音声カードを外したら、必ず UCM を当て直す。**
+  - 2 回目の眠りからの着信 (14:34 UTC、持ち主): 636 の声は相手に届いたが、相手の声が受話口から出なかった。
+    cheip-phone は `rx ALSA error: ALSA open cheipsystem: Invalid argument`、カーネルは
+    `wcd9306-slim … no SLIMbus port routed to this DAI` と `hw_params() on wcd9306_rx1` の -22。
+    原因は WCD9306 のドライバ (`kernel/0008`): カードを付け直すと `wcd9306_codec_probe` がポートの一覧を
+    空にし、TX の控え (`tx_port_value`) も -1 に戻すが、RX の控え (`rx_port_value`) は 1 (AIF1_PB) のまま残る。
+    UCM が同じ 1 を書いても `slim_rx_mux_put` は値が同じなので何もせず、RX のポートは一覧に入らない。
+    `SLIM RX1 MUX` と `SLIM RX2 MUX` を一度 ZERO にしてから AIF1_PB に戻して直した (14:4x UTC)。
+    `SPK DAC Switch` を切った無音の確認で、`hw:L735,0` 48 kHz 2ch と `cheipsystem` 16 kHz 1ch が
+    どちらも `aplay` 終了コード 0、カーネルのエラーなし。
+    **音声カードを外したら、UCM を当て直す前に RX の MUX を ZERO にする。** ドライバの穴 (component の
+    probe で `rx_port_value` を 0 に戻していない) は、ADSP が落ちて立ち上がり直したときにも同じ形で
+    出るはず (未確認)。直すかは持ち主と決める。
   - ケーブルを挿す: `woke chg-gone`、充電のバイブ (持ち主)。
-- まだのこと: 直したあとの眠りからの着信、1 時間ごとのアラーム (今夜の記録)、一晩か外出の記録、ADSP の原因。
+- まだのこと: RX も直したあとの眠りからの着信、1 時間ごとのアラーム (今夜の記録)、一晩か外出の記録、ADSP の原因。
