@@ -674,12 +674,23 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
 | 再起動 (22:50) のあと | ADSP (LPSS) は起動中に 16 回眠り、起動から約 170 秒で起きて、それから起きたまま (23:20 まで)。着信とは関係がない |
 | ADSP と AP のやり取り | 起きたままの間、ADSP からの割り込み (smd-edge、smp2p-adsp) は 20 秒で 0 回。静かに起きている |
 | slimbus の電源を入れて切る (`power/control` を on から auto) | 変わらず起きたまま |
-| 音声カードを外す (`msm-snd-apq8096` の unbind、90 秒) と付け直す | 変わらず起きたまま。付け直したカードは `/proc/asound/cards` に戻った |
+| 音声カードを外す (`msm-snd-apq8096` の unbind、90 秒) と付け直す | 変わらず起きたまま。付け直したカードは `/proc/asound/cards` に戻ったが、**ミキサーの経路が初期値 (off) に戻った** (下) |
 
 - 起動の時、センサーの設定 (`qcom/sensors/sns.reg*`) がなく `qcom_sns_reg` が失敗し、`qcom_smgr` は ADSP から
   センサーの一覧をもらえず時間切れ (`-ETIMEDOUT`) になっている。ADSP のセンサーの部分が待ち続けている、
   というのが次の見立て (確かめていない)。Windows はこの部分を `qcSensors8626.dll` で扱っていた。
 - 2 回の着信の終わりの `q6asm-dai … command[0x10bdb] not expecting rsp` は、cheip-phone が録音の PCM
   (`plughw:L735,1`) と再生の PCM を `snd_pcm_drop` で止めた時のものと見ている。ADSP が起きたままの原因ではない。
-- まだのこと: ケーブルなしでの確認 (電源ボタン、1 時間ごとのアラーム、ケーブルを挿す、眠りからの着信。音と
-  振動が出るので持ち主の OK のあと)、一晩か外出の記録、ADSP の原因。
+- ケーブルなしの確認 (23:20〜23:28、持ち主の OK のあと、`report start` 23:20:37): 4 回の眠りすべてで
+  `spc 4 entries on 4 cpus` (凍結 68、23、51、116 秒)、`awake through: apss, lpss`。
+  - 電源ボタン: `woke pm8941_pwrkey`、画面がつくまで約 5 秒 (持ち主)。
+  - 眠りからの着信: `woke smd-edge/57: wds 0x0001 ind`、着信と切断はできたが、**声は両方向とも出なかった**。
+    cheip-phone のログに `ALSA open plughw:L735,1: Invalid argument` と `ALSA open cheipsystem: Invalid argument`、
+    カーネルに `MultiMedia1: ASoC: no backend DAIs enabled … missing ALSA mixer-based routing`。原因は上の
+    音声カードの付け直し: 経路 (`SLIMBUS_0_RX Audio Mixer MultiMedia1`、`MultiMedia2 Mixer SLIMBUS_0_TX`) は
+    起動の時に `cheip-firmware` の `audio_defaults` が UCM (`alsaucm … _verb HiFi … Speaker … Mic`) で入れる
+    だけなので、付け直すと off のまま。23:3x に同じ `alsaucm` を当てて on に戻し、録音の PCM が開けることを
+    確かめた (直す前は同じ確認が `Invalid argument`)。SPC と眠りの変更とは関係ない。
+    **音声カードを外したら、必ず UCM を当て直す。**
+  - ケーブルを挿す: `woke chg-gone`、充電のバイブ (持ち主)。
+- まだのこと: 直したあとの眠りからの着信、1 時間ごとのアラーム (今夜の記録)、一晩か外出の記録、ADSP の原因。
