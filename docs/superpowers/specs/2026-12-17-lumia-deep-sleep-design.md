@@ -702,6 +702,18 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
     どちらも `aplay` 終了コード 0、カーネルのエラーなし。
     **音声カードを外したら、UCM を当て直す前に RX の MUX を ZERO にする。** ドライバの穴 (component の
     probe で `rx_port_value` を 0 に戻していない) は、ADSP が落ちて立ち上がり直したときにも同じ形で
-    出るはず (未確認)。直すかは持ち主と決める。
+    出るはず (未確認)。
+  - 3 回目の眠りからの着信 (14:53 UTC、RX の MUX を直したあと): 声は両方向とも出た (持ち主「大成功」)。
+    `rx summary (AMR-WB): played 403, filled 0, lost 0, dropped 0`。
+  - ドライバの穴は持ち主の了承「カーネル差し替えて直しちゃおう」で直した。パッチ
+    `kernel/0020-ASoC-codecs-wcd9306-reset-RX-routing-on-component-probe.patch` (component の probe で
+    `rx_port_value` を 0 に戻す。`rm1027-jack` a92b6db、0008 だけの木にも 0008+0018 にも当たる)。636 の
+    WCD9306 はカーネル本体ではなく `/lib/modules/6.16.12/extra/cheip/snd-soc-wcd9306.ko` (`rm1027-jack` の
+    0008+0018 から作ったもの、9df1686f…) なので、それを作り直して入れ替えた (d8903c56…、build-id
+    9a4645f6…、前のものは `/var/lib/cheip/snd-soc-wcd9306.ko.jack-9df1686f`)。起動イメージは替えていない。
+  - 確かめ方: `handoffs/2026-12-19-lumia-deep-sleep/rxrebind-check.sh` (カードを外して付け直し、起動時の UCM、
+    スピーカーの出口を切って `hw:L735,0`・`cheipsystem`・`plughw:L735,1` を無音で開く)。前のモジュールで
+    FAIL (14:57 UTC、再生 2 つが `no SLIMbus port routed`)、14:59 に再起動 (知らせてから)、新しいモジュールで
+    PASS を 2 回 (15:04 UTC)。ジャックの入力デバイスは 1 つのまま、cheip-jack も動いている。IMS 登録と LTE も戻った。
   - ケーブルを挿す: `woke chg-gone`、充電のバイブ (持ち主)。
-- まだのこと: RX も直したあとの眠りからの着信、1 時間ごとのアラーム (今夜の記録)、一晩か外出の記録、ADSP の原因。
+- まだのこと: 新しい WCD9306 での眠りからの着信とヘッドホンの抜き差し (持ち主の OK のあと)、1 時間ごとのアラーム (今夜の記録)、一晩か外出の記録、ADSP の原因。
