@@ -4,8 +4,8 @@
 #   cheip-sleep SECONDS      sleep at most SECONDS (0: a day), if nothing
 #                            below needs the phone awake. Run as root
 #
-# Wakes: power key, charger, the clock (RTC), and the modem once cheip_wake
-# is loaded (a call, a text, a packet, a crash; ModemManager stops the
+# Wakes: power key, the cable going in or out once cheip_plug is loaded,
+# the clock (RTC), and the modem once cheip_wake is loaded (a call, a text, a packet, a crash; ModemManager stops the
 # modem's other notices for the series, see login1_on). Woken for nothing
 # the screen would show, it sleeps again after AWAKE seconds, until SECONDS
 # are over: the shell would take half a minute to ask again. Wi-Fi leaves
@@ -350,6 +350,21 @@ fwcache_off() {
 	note "firmware cache stays on: ${err:-cheip_fwcache not loaded}"
 }
 
+# The charger driver (qcom_smbb) arms none of its interrupts for wakeup: a
+# cable plugged in while asleep went unseen until the power key (19/12, no
+# charge vibration, no USB link). kernel/plug/cheip_plug.c arms chg-gone and
+# usb-valid while it is loaded (kernel/0019 does the same in the driver).
+# Not loaded: the phone sleeps as before, said once a boot
+CHARGER_DT=/proc/device-tree/soc/spmi@fc4cf000/pm8226@0/charger@1000
+plug_wake() {
+	[ -d "$CHARGER_DT" ] || return 0
+	[ ! -d /sys/module/cheip_plug ] || return 0
+	err=$(modprobe cheip_plug 2>&1) && return 0
+	[ ! -e /run/cheip-plug-noted ] || return 0
+	: > /run/cheip-plug-noted
+	note "a cable plugged in will not wake the phone: ${err:-cheip_plug not loaded}"
+}
+
 # ModemManager stops the modem's notices (signal strength, serving network,
 # system info) for this series of sleeps: cheip-login1 sends it logind's
 # PrepareForSleep, and the opposite when this script ends however it ends.
@@ -487,6 +502,7 @@ while :; do
 		rm -f /run/cheip-sleep-why
 		note "sleeping (at most $secs s)"
 		fwcache_off
+		plug_wake
 		trace_setup 2>/dev/null
 		login1_on
 		left=$((end - $(now)))
