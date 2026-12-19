@@ -98,8 +98,11 @@ class Phone:
             text = f.read()
         assert text.count(FREEZE) == 1
         text = text.replace(FREEZE, "fake-freeze")
+        # /proc/sys/ (the boot id) holds "/sys/": moved once, as a whole
+        text = text.replace("/proc/sys/", "\0procsys\0")
         for p in ("/sys/", "/run/", "/var/", "/proc/"):
             text = text.replace(p, t + p)
+        text = text.replace("\0procsys\0", t + "/proc/sys/")
         assert text.count("AWAKE=5\n") == 1
         text = text.replace("AWAKE=5\n", "AWAKE=0\n")
         assert text.count("LOGIN1=/usr/libexec/cheip/cheip-login1\n") == 1
@@ -865,6 +868,139 @@ class Sleep(unittest.TestCase):
     def test_report_rpm_nobody_awake_through(self):
         out = self.report_lines("rpm apss 3, mpss 50, lpss 1, pronto 2; awake through: -; woke -; prep -")
         self.assertIn("awake through a whole sleep: nobody of 1", out)
+
+    # --- the cores power down (SPC) while asleep: stage 2 (19/12) ---
+
+    SAW_DT = "proc/device-tree/soc/power-manager@f9089000"
+    BOOT = "4f9d0c1e-6a7b-4c2d-9e8f-0a1b2c3d4e5f"
+
+    def spc_states(self):
+        """cheip_idle's states on the four cores (SPC off), the 636's tree,
+        this boot's id, kallsyms; sync and each nap note what they see"""
+        t = self.p.t
+        for cpu in range(4):
+            self.p.cpuidle(cpu, 0, "WFI", 7, 7000)
+            self.p.cpuidle(cpu, 1, "SPC", 0, 0)
+            self.p.write(f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1/disable", "1\n")
+        os.makedirs(os.path.join(t, self.SAW_DT))
+        os.makedirs(os.path.join(t, "proc/sys/kernel/random"))
+        self.p.write("proc/sys/kernel/random/boot_id", self.BOOT + "\n")
+        self.p.write("proc/kallsyms", self.KALLSYMS)
+        self.p.tool("sync", f'echo "sync guard=$(cat {t}/var/lib/cheip/spc-sleeping 2>/dev/null)" >> {t}/calls\n')
+
+    def seen_asleep(self):
+        """A nap command: the SPC switches and the guard as they are while asleep"""
+        t = self.p.t
+        return (f"echo \"asleep disable=$(cat {t}/sys/devices/system/cpu/cpu[0-3]/cpuidle/state1/disable | tr -d '\\n')"
+                f" guard=$(cat {t}/var/lib/cheip/spc-sleeping 2>/dev/null)\" >> {t}/calls")
+
+    def disables(self):
+        return "".join(self.p.read(f"sys/devices/system/cpu/cpu{c}/cpuidle/state1/disable").strip() for c in range(4))
+
+    def idle_probes(self):
+        return [m for m in self.p.modprobes() if "cheip_idle" in m]
+
+    def notes(self, text):
+        return [l for l in self.p.read("var/log/cheip-sleep.txt").splitlines() if text in l]
+
+    def test_spc_on_only_while_frozen(self):
+        self.spc_states()
+        self.p.naps("300 " + self.seen_asleep(), "300 " + self.seen_asleep())
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.idle_probes(), ["modprobe cheip_idle lookup=0xc0210cf8"])
+        asleep = [l for l in self.p.read("calls").splitlines() if l.startswith("asleep")]
+        self.assertEqual(len(asleep), 2, asleep)
+        for line in asleep:
+            self.assertIn("disable=0000 ", line)
+        self.assertEqual(self.disables(), "1111")
+
+    def test_spc_guard_written_before_the_sync_and_removed(self):
+        self.spc_states()
+        self.p.naps("600 " + self.seen_asleep())
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertIn("sync guard=" + self.BOOT, self.p.read("calls").splitlines())
+        self.assertFalse(os.path.exists(os.path.join(self.p.t, "var/lib/cheip/spc-sleeping")))
+
+    def test_spc_off_after_a_boot_that_ended_asleep(self):
+        # stuck asleep with SPC and restarted with the keys (or out of battery)
+        self.spc_states()
+        self.p.write("var/lib/cheip/spc-sleeping", "0a0a0a0a-old-boot\n")
+        self.p.naps("300 " + self.seen_asleep())
+        self.p.run()
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        # asked: 600, then the 300 left; the second run 600
+        self.assertEqual(self.p.sleeps(), [600, 300, 600])
+        self.assertEqual(self.idle_probes(), [])
+        self.assertIn("disable=1111 ", [l for l in self.p.read("calls").splitlines() if l.startswith("asleep")][0])
+        self.assertTrue(os.path.exists(os.path.join(self.p.t, "var/lib/cheip/spc-off")))
+        self.assertFalse(os.path.exists(os.path.join(self.p.t, "var/lib/cheip/spc-sleeping")))
+        notes = self.notes("SPC off")
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("the boot before ended asleep with it (stuck, or the battery ran out)", notes[0])
+        self.assertIn("var/lib/cheip/spc-off to use it again", notes[0])
+
+    def test_spc_off_file_keeps_it_off(self):
+        self.spc_states()
+        self.p.write("var/lib/cheip/spc-off", "2026-12-19 off\n")
+        self.p.run()
+        self.p.run()
+        self.assertEqual(self.p.sleeps(), [600, 600])
+        self.assertEqual(self.idle_probes(), [])
+        self.assertEqual(len(self.notes("SPC off (")), 1)
+        self.assertEqual(self.disables(), "1111")
+
+    def test_same_boot_guard_is_not_a_crash(self):
+        # left by a run of this boot that was killed: not a stuck sleep
+        self.spc_states()
+        self.p.write("var/lib/cheip/spc-sleeping", self.BOOT + "\n")
+        self.p.naps("600 " + self.seen_asleep())
+        self.p.run()
+        self.assertEqual(self.idle_probes(), ["modprobe cheip_idle lookup=0xc0210cf8"])
+        self.assertIn("disable=0000 ", self.p.read("calls"))
+        self.assertFalse(os.path.exists(os.path.join(self.p.t, "var/lib/cheip/spc-off")))
+
+    def test_no_spc_when_the_module_will_not_load(self):
+        self.spc_states()
+        open(os.path.join(self.p.t, "modprobe-fails-cheip_idle"), "w").close()
+        self.p.run()
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps(), [600, 600])
+        notes = self.notes("cores without SPC:")
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("Invalid argument", notes[0])
+        self.assertNotIn("sync guard=" + self.BOOT, self.p.read("calls"))
+
+    def test_no_spc_state_after_loading(self):
+        self.spc_states()
+        for cpu in range(4):
+            shutil.rmtree(os.path.join(self.p.t, f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state1"))
+        self.p.run()
+        self.assertEqual(self.p.sleeps(), [600])
+        self.assertEqual(len(self.notes("cores without SPC:")), 1)
+        self.assertNotIn("sync guard=" + self.BOOT, self.p.read("calls"))
+
+    def test_spc_back_off_when_ended_by_a_signal(self):
+        self.spc_states()
+        # TERM to cheip-sleep (the parent of the freeze) while asleep
+        self.p.naps("300 " + self.seen_asleep() + "; kill -TERM $(awk '{print $4}' /proc/$PPID/stat)", "300")
+        self.p.run()
+        self.assertEqual(self.p.code, 3, self.p.out)
+        self.assertEqual(self.p.sleeps(), [600])
+        self.assertIn("disable=0000 ", self.p.read("calls"))
+        self.assertEqual(self.disables(), "1111")
+        self.assertFalse(os.path.exists(os.path.join(self.p.t, "var/lib/cheip/spc-sleeping")))
+        self.assertIn("login1 term", self.p.read("calls"))
+
+    def test_no_spc_without_the_saw_node(self):
+        self.spc_states()
+        shutil.rmtree(os.path.join(self.p.t, self.SAW_DT))
+        self.p.run()
+        self.assertEqual(self.idle_probes(), [])
+        self.assertEqual(self.disables(), "1111")
 
 if __name__ == "__main__":
     unittest.main()

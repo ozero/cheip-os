@@ -9,8 +9,9 @@
 # modem's other notices for the series, see login1_on). Woken for nothing
 # the screen would show, it sleeps again after AWAKE seconds, until SECONDS
 # are over: the shell would take half a minute to ask again. Wi-Fi leaves
-# the network and comes back about 1.5 s after waking. The cores still only
-# reach WFI (no cpuidle with the parking protocol).
+# the network and comes back about 1.5 s after waking. Asleep, the cores
+# power down (SPC, kernel/idle/cheip_idle.c); awake they only wait for
+# interrupts (WFI). After a boot that ended asleep with SPC it stays off.
 #
 #   cheip-sleep report       how deep the phone slept since the last mark
 #   cheip-sleep report start  put the mark (before a night, say)
@@ -26,6 +27,8 @@
 # /var/lib/cheip/sleep-plugged  sleep even with a cable in (testing)
 # /run/cheip-phone.lock         the phone program locks it (flock) during a
 #                               call: no sleep then
+# /var/lib/cheip/spc-off        no SPC (written after a boot that ended
+#                               asleep with it; remove it to use SPC again)
 LOG=/var/log/cheip-sleep.txt
 RTC=/sys/class/rtc/rtc0
 CALL=/run/cheip-phone.lock
@@ -40,6 +43,10 @@ QS=/sys/kernel/debug/qcom_stats
 # The RPM's count of each processor's sleeps (the kernel's rpm_master_stats)
 MS=/sys/kernel/debug/qcom_rpm_master_stats
 MASTERS_DT=/proc/device-tree/remoteproc/master-stats
+# The first core's power controller (SAW): the 636's tree, where SPC was tried
+SAW_DT=/proc/device-tree/soc/power-manager@f9089000
+SPC_GUARD=/var/lib/cheip/spc-sleeping
+SPC_OFF=/var/lib/cheip/spc-off
 
 note() {
 	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
@@ -431,6 +438,62 @@ plug_wake() {
 	note "a cable plugged in will not wake the phone: ${err:-cheip_plug not loaded}"
 }
 
+# The cores' power-down (SPC) while asleep (kernel/idle/cheip_idle.c): each
+# core's power goes off and s2idle freezes (the kernel's clock stops). The
+# 636 passed with it on 17/12: an hour asleep, the alarm, a call. Only from
+# "freeze" to the wake: awake and with the screen on the cores stay at WFI.
+# A core stuck in SPC would leave the phone asleep for good, and asleep the
+# watchdog is stopped too: the guard holds this boot's id from before the
+# first sleep (the sync writes it out) to the end of the series. Found with
+# another boot's id, the boot before ended asleep with SPC (restarted with
+# the keys, or the battery ran out): spc-off, and no SPC until it is removed.
+# Not loaded: the phone sleeps as before, said once a boot
+spc=
+spc_on() {
+	[ -d "$SAW_DT" ] || return 0
+	boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+	[ -n "$boot" ] || { spc_noted "cores without SPC: no boot id"; return 0; }
+	if [ -e "$SPC_GUARD" ] && [ ! -e "$SPC_OFF" ] && [ "$(cat "$SPC_GUARD" 2>/dev/null)" != "$boot" ]; then
+		echo "$(date '+%F %T') the boot before ended asleep with SPC (stuck, or the battery ran out)" > "$SPC_OFF"
+		rm -f "$SPC_GUARD"
+		: > /run/cheip-spc-noted
+		note "SPC off: the boot before ended asleep with it (stuck, or the battery ran out); remove $SPC_OFF to use it again"
+	fi
+	[ ! -e "$SPC_OFF" ] || { spc_noted "SPC off ($SPC_OFF)"; return 0; }
+	if [ ! -d /sys/module/cheip_idle ]; then
+		addr=$(awk '$3 == "kallsyms_lookup_name" {print $1; exit}' /proc/kallsyms 2>/dev/null)
+		case "$addr" in '' | *[!0]*) ;; *) addr= ;; esac
+		[ -n "$addr" ] || { spc_noted "cores without SPC: no address for kallsyms_lookup_name"; return 0; }
+		err=$(modprobe cheip_idle "lookup=0x$addr" 2>&1) || { spc_noted "cores without SPC: ${err:-cheip_idle not loaded}"; return 0; }
+	fi
+	for f in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state[0-9]*/name; do
+		[ "$(cat "$f" 2>/dev/null)" != SPC ] || spc="$spc ${f%name}disable"
+	done
+	[ -n "$spc" ] || { spc_noted "cores without SPC: cheip_idle gave no SPC state"; return 0; }
+	echo "$boot" > "$SPC_GUARD"
+}
+
+spc_noted() {
+	[ ! -e /run/cheip-spc-noted ] || return 0
+	: > /run/cheip-spc-noted
+	note "$*"
+}
+
+# 0: SPC allowed, 1: not
+spc_set() {
+	for f in $spc; do echo "$1" > "$f"; done 2>/dev/null
+}
+
+# However the run ends: no SPC, no guard, no screen watcher left, and
+# ModemManager gets its notices back
+watch=
+finish() {
+	[ -z "$watch" ] || kill "$watch" 2>/dev/null
+	spc_set 1
+	[ -z "$spc" ] || rm -f "$SPC_GUARD"
+	login1_off
+}
+
 # ModemManager stops the modem's notices (signal strength, serving network,
 # system info) for this series of sleeps: cheip-login1 sends it logind's
 # PrepareForSleep, and the opposite when this script ends however it ends.
@@ -442,8 +505,6 @@ login1_on() {
 	: > /run/cheip-login1.out
 	"$LOGIN1" --pid $$ > /run/cheip-login1.out 2>/dev/null 9>&- &
 	login1=$!
-	trap login1_off EXIT
-	trap 'exit 3' INT TERM HUP
 	n=$LOGIN1_WAIT
 	while [ "$n" -gt 0 ] && [ ! -s /run/cheip-login1.out ] && kill -0 "$login1" 2>/dev/null; do
 		sleep 0.2; n=$((n - 1))
@@ -549,9 +610,12 @@ nap() {
 	  [ "$early" -le 0 ] || echo "+=-$early" > "$RTC/wakealarm" ) 2>/dev/null 9>&- &
 	watch=$!
 	trace_start 2>/dev/null
+	spc_set 0
 	echo freeze > /sys/power/state
 	status=$?
+	spc_set 1
 	kill "$watch" 2>/dev/null
+	watch=
 	echo 1 > /sys/power/sync_on_suspend 2>/dev/null
 	echo 0 > "$RTC/wakealarm" 2>/dev/null
 	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)")$(rpm_since "$m0" "$(masters)")$(trace_woke); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)"
@@ -568,9 +632,12 @@ while :; do
 	if [ "$first" = 1 ]; then
 		rm -f /run/cheip-sleep-why
 		note "sleeping (at most $secs s)"
+		trap finish EXIT
+		trap 'exit 3' INT TERM HUP
 		fwcache_off
 		plug_wake
 		rpm_stats_on
+		spc_on
 		trace_setup 2>/dev/null
 		login1_on
 		left=$((end - $(now)))
