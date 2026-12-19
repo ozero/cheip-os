@@ -65,6 +65,28 @@ impl Drop for DynLib {
     }
 }
 
+/// What a call opens, loaded once as the daemon starts and never let go:
+/// with mlockall in force their pages stay in RAM, so answering never waits
+/// for the SD card. Opened only at the call, the codecs were read from the
+/// card while it was writing and the voice started 7 s late (636, 19 Dec
+/// 2026: a 54 KB library took 1.4-8.3 s to read during a sync, 0.003 s idle)
+pub const CALL_LIBS: &[&str] = &["libasound.so.2", "libopencore-amrnb.so.0", "libopencore-amrwb.so.0", "libvo-amrwbenc.so.0"];
+
+/// Loads the libraries for the life of the program; the names it could not load
+pub fn keep_loaded(names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|n| match DynLib::open(n) {
+            Ok(lib) => {
+                std::mem::forget(lib);
+                false
+            }
+            Err(_) => true,
+        })
+        .map(|n| n.to_string())
+        .collect()
+}
+
 // --- ALSA PCM via libasound.so.2 --------------------------------------------
 
 type FnPcmOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int, c_int) -> c_int;
@@ -758,5 +780,41 @@ impl Drop for CallAudio {
             let _ = h.join();
         }
         // `self.route` drops right after and restores ALSA mixer state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn still_loaded(name: &str) -> bool {
+        let c = CString::new(name).unwrap();
+        let h = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+        if h.is_null() {
+            return false;
+        }
+        unsafe { libc::dlclose(h) };
+        true
+    }
+
+    #[test]
+    fn a_kept_library_stays_loaded() {
+        // glibc's libanl: present on the test machines, linked by nothing here
+        let lib = "libanl.so.1";
+        assert!(!still_loaded(lib), "{lib} must not be loaded before the test");
+        assert!(keep_loaded(&[lib]).is_empty());
+        assert!(still_loaded(lib), "{lib} was let go again");
+    }
+
+    #[test]
+    fn a_missing_library_is_named_not_fatal() {
+        assert_eq!(keep_loaded(&["libcheip-not-there.so.9"]), vec!["libcheip-not-there.so.9".to_string()]);
+    }
+
+    #[test]
+    fn every_library_a_call_opens_is_kept() {
+        for name in ["libasound.so.2", "libopencore-amrnb.so.0", "libopencore-amrwb.so.0", "libvo-amrwbenc.so.0"] {
+            assert!(CALL_LIBS.contains(&name), "{name} is opened during a call but not kept");
+        }
     }
 }

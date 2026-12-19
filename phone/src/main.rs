@@ -1,4 +1,4 @@
-use cheip_phone::audio::CallAudio;
+use cheip_phone::audio::{keep_loaded, CallAudio, CALL_LIBS};
 use cheip_phone::crypto::{build_udp_v6, Esp};
 use cheip_phone::engine::{EngineEvent, ImsConfig, ImsEngine, SimAuth, Wire, PORT_UC, PORT_US, RTP_PORT};
 use cheip_phone::ipc::{CallInfo, IpcRequest, IpcResponse, IpcServer, DEFAULT_SOCK_PATH};
@@ -551,6 +551,11 @@ fn run_daemon() -> i32 {
     log::init(Some("/var/log/cheip-phone.log"));
     if !lock_memory() {
         log_info!("warning: mlockall failed");
+    }
+    // after mlockall, so their pages are locked in RAM too
+    let missing = keep_loaded(CALL_LIBS);
+    if !missing.is_empty() {
+        log_info!("not kept in RAM, read at the call instead: {}", missing.join(", "));
     }
     let ipc = match IpcServer::bind(Path::new(DEFAULT_SOCK_PATH)) {
         Ok(s) => s,
