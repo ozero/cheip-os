@@ -909,15 +909,114 @@ pub fn timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
         }),
     );
     let sms = slint::Timer::default();
+    let mut look = SmsCheck::new(Local::now().timestamp_millis());
     sms.start(
         slint::TimerMode::Repeated,
-        std::time::Duration::from_secs(15),
+        std::time::Duration::from_secs(1),
         with!(ui, st, |ui, s| {
-            if s.modem_ok {
+            if look.tick(Local::now().timestamp_millis()) && s.modem_ok {
                 let list = modem::received_sms();
                 store_incoming(&ui, &mut s, list);
             }
         }),
     );
     vec![status, calls, sms]
+}
+
+/// When to look for new texts: every 15 s of the wall clock while awake, and
+/// once on the second tick after the phone wakes from sleep. Timers count
+/// only awake time, and a phone woken by a text is awake about 5 s before it
+/// sleeps again: a 15 s timer found the text at the next press of the power
+/// key (636, 19 Dec 2026). The wait leaves ModemManager time to read the
+/// text off the modem; one look costs about 0.05 s, once per wake.
+pub struct SmsCheck {
+    last_tick: i64,
+    last_look: i64,
+    after_wake: u8,
+}
+
+impl SmsCheck {
+    const EVERY_MS: i64 = 15_000;
+    /// A gap between one-second ticks longer than this: the phone slept
+    const SLEPT_MS: i64 = 3_000;
+
+    pub fn new(now_ms: i64) -> Self {
+        Self { last_tick: now_ms, last_look: now_ms, after_wake: 0 }
+    }
+
+    /// Called every second with the wall clock in ms: true when it is time to look
+    pub fn tick(&mut self, now_ms: i64) -> bool {
+        let slept = now_ms - self.last_tick > Self::SLEPT_MS;
+        self.last_tick = now_ms;
+        // a clock set back would hold the next look for as long
+        if now_ms < self.last_look {
+            self.last_look = now_ms;
+        }
+        let due = if slept {
+            self.after_wake = 2;
+            false
+        } else if self.after_wake > 0 {
+            self.after_wake -= 1;
+            self.after_wake == 0
+        } else {
+            now_ms - self.last_look >= Self::EVERY_MS
+        };
+        if due {
+            self.last_look = now_ms;
+        }
+        due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SmsCheck;
+
+    /// Ticks once a second from `from` (ms) for `secs` seconds; the seconds
+    /// at which it looked for texts
+    fn run(c: &mut SmsCheck, from: i64, secs: i64) -> Vec<i64> {
+        (1..=secs).filter(|i| c.tick(from + i * 1000)).map(|i| from / 1000 + i).collect()
+    }
+
+    #[test]
+    fn awake_it_looks_every_15_s() {
+        let mut c = SmsCheck::new(0);
+        assert_eq!(run(&mut c, 0, 46), vec![15, 30, 45]);
+    }
+
+    #[test]
+    fn after_a_sleep_it_looks_on_the_second_tick() {
+        let mut c = SmsCheck::new(0);
+        assert_eq!(run(&mut c, 0, 5), Vec::<i64>::new());
+        // frozen 600 s: the first tick after the wake sees the clock jump
+        assert!(!c.tick(605_000), "not at once: ModemManager is still reading the text");
+        assert!(!c.tick(606_000));
+        assert!(c.tick(607_000));
+        // then every 15 s again while it stays awake
+        assert_eq!(run(&mut c, 607_000, 15), vec![622]);
+    }
+
+    #[test]
+    fn short_wakes_each_get_one_look() {
+        // awake 5 s, asleep 60 s, again and again: one look per wake
+        let mut c = SmsCheck::new(0);
+        let mut looks = 0;
+        let mut t = 0;
+        for _ in 0..10 {
+            t += 60_000;
+            for _ in 0..5 {
+                t += 1000;
+                looks += c.tick(t) as i32;
+            }
+        }
+        assert_eq!(looks, 10);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_stop_the_looks() {
+        let mut c = SmsCheck::new(10_000_000);
+        assert_eq!(run(&mut c, 10_000_000, 5), Vec::<i64>::new());
+        // the clock goes back an hour (network time)
+        assert_eq!(run(&mut c, 10_000_000 - 3_600_000, 16), vec![6416]);
+    }
 }
