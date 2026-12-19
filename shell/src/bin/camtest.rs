@@ -40,12 +40,12 @@ fn main() {
             Err(e) => println!("cam{i} preview failed: {e}"),
         }
         let t = Instant::now();
-        match Still::grab(cam, 8) {
+        match Still::grab_rgb(cam, 8) {
             Ok((w, h, d)) => {
                 let grabbed = t.elapsed().as_secs_f32();
                 let dst = out.join(format!("camtest-still{i}.jpg"));
-                let r = camera::save_jpeg(w, h, d, cam.rotation, &dst);
-                println!("cam{i} still {w}x{h}: grabbed in {grabbed:.1} s, saved in {:.1} s: {:?}", t.elapsed().as_secs_f32() - grabbed, r.map(|t| (t.0, t.1)));
+                let r = camera::save_jpeg_rgb(w, h, d, cam.rotation, &dst);
+                println!("cam{i} still {w}x{h}: grabbed in {grabbed:.2} s, saved in {:.2} s, total {:.2} s: {:?}", t.elapsed().as_secs_f32() - grabbed, t.elapsed().as_secs_f32(), r.map(|t| (t.0, t.1)));
             }
             Err(e) => println!("cam{i} still failed: {e}"),
         }
