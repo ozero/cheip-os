@@ -20,6 +20,7 @@ only the device tree is its own. Status: **port**, tested on 0.6.35.
 | Wi-Fi, Bluetooth media audio | |
 | Mobile data, SMS receive, GPS with XTRA (`cheip-xtra`) | |
 | Automatic sleep (`s2idle`) with modem wake (`cheip_wake.ko`) | |
+| USB cable plugged in wakes it from sleep (`cheip_plug.ko`, or kernel patch 0019) | |
 | VoLTE calls over userspace IMS (`phone/` -> `cheip-phone`, AMR / AMR-WB) | |
 
 ## Install
@@ -157,6 +158,10 @@ On the phone (replace `<kver>` with `uname -r`):
 doas install -Dm644 cheip_wake.ko "/lib/modules/<kver>/extra/cheip/cheip_wake.ko"
 doas depmod -a
 ```
+
+`kernel/plug/cheip_plug.ko` (the USB cable wakes the phone; `cheip-sleep`
+loads it) is built and installed the same way, with `M="$PWD/kernel/plug"`.
+Not needed with a kernel that has `kernel/0019-power-supply-qcom_smbb-wake-on-usb-plug.patch`.
 
 ### 4. Optional: build VFE 4.0 HW ISP camera modules (`lumia-vfe40-isp-kernel`)
 

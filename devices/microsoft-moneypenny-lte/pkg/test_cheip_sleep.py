@@ -530,6 +530,46 @@ class Sleep(unittest.TestCase):
         self.assertEqual(self.p.sleeps(), [600])
         self.assertIn("firmware cache stays on:", self.p.read("var/log/cheip-sleep.txt"))
 
+    # --- a cable plugged in wakes the phone (19/12) ---
+
+    CHARGER = "proc/device-tree/soc/spmi@fc4cf000/pm8226@0/charger@1000"
+
+    def plug_probes(self):
+        return [m for m in self.p.modprobes() if "cheip_plug" in m]
+
+    def test_cable_wakes_the_phone(self):
+        # 19/12: qcom_smbb arms no interrupt, a cable plugged in during sleep
+        # went unseen until the power key; cheip_plug arms chg-gone/usb-valid
+        os.makedirs(os.path.join(self.p.t, self.CHARGER))
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.plug_probes(), ["modprobe cheip_plug"])
+        self.assertEqual(self.p.sleeps(), [600])
+
+    def test_cable_wake_already_on(self):
+        os.makedirs(os.path.join(self.p.t, self.CHARGER))
+        os.makedirs(os.path.join(self.p.t, "sys/module/cheip_plug"))
+        self.p.run()
+        self.assertEqual(self.plug_probes(), [])
+        self.assertEqual(self.p.sleeps(), [600])
+
+    def test_no_charger_no_cable_wake(self):
+        self.p.run()
+        self.assertEqual(self.plug_probes(), [])
+        self.assertEqual(self.p.sleeps(), [600])
+
+    def test_sleeps_when_the_cable_cannot_wake_it(self):
+        os.makedirs(os.path.join(self.p.t, self.CHARGER))
+        open(os.path.join(self.p.t, "modprobe-fails-cheip_plug"), "w").close()
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps(), [600, 600])
+        notes = [l for l in self.p.read("var/log/cheip-sleep.txt").splitlines() if "will not wake the phone:" in l]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("Invalid argument", notes[0])
+
     # --- what woke the phone (stage 4, first step) ---
 
     def asleep(self, *events, start=100.0, frozen=300.0):
