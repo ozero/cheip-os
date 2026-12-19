@@ -210,9 +210,11 @@ doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 ```
 
 For headphone jack plug detection, apply
-`kernel/0018-ASoC-codecs-wcd9306-headphone-jack-detection.patch` to the phone's
-Linux tree (`6.16.12-r6039`), build `snd-soc-wcd9306.ko`, and install it under
-`/lib/modules/<kver>/extra/cheip/` (followed by `doas depmod -a`).
+`kernel/0018-ASoC-codecs-wcd9306-headphone-jack-detection.patch` and
+`kernel/0020-ASoC-codecs-wcd9306-reset-RX-routing-on-component-probe.patch`
+to the phone's Linux tree (`6.16.12-r6039`), build `snd-soc-wcd9306.ko`, and
+install it under `/lib/modules/<kver>/extra/cheip/` (followed by
+`doas depmod -a`).
 
 ### 6. Host tests
 
@@ -260,6 +262,11 @@ python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
   (RM-1027, 0.6.35-r0, kernel 6.16.12-r6039 with 0018 as a module): music
   follows plug in / out, volume keys work. A plug left in at boot and one
   moved during sleep are handled in the code but not yet seen on the phone.
+- Sound card bound again (after unbinding it by hand, for example): the
+  mixer routing is set only at boot, so apply the UCM profile again
+  (`alsaucm -c "Lumia 735" set _verb HiFi set _enadev Speaker set _enadev
+  Mic`). Without patch `0020` the earpiece and speaker then stay silent,
+  because the codec keeps reporting its RX channels as routed.
 - The tree is stored as `qcom-msm8926-microsoft-superman-lte.dtb`, the name
   `extlinux.conf`, `cheip-bootfix` and `cheip-helper` expect. A kernel
   update over the air brings the stock 735 tree back and `cheip-bootfix`
