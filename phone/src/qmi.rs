@@ -594,12 +594,42 @@ pub struct ModemProxy {
     uim_cid: u8,
 }
 
+/// NAS Set Event Report with every report off. The signal strength report
+/// needs one threshold even to go off: the 636 refuses an empty list.
+pub fn nas_reports_off() -> Vec<u8> {
+    let mut b = tlv(0x10, &[0, 1, (-80i8) as u8]);
+    for (tag, len) in [(0x11, 1), (0x12, 1), (0x13, 2), (0x14, 2), (0x15, 2), (0x16, 2), (0x17, 1), (0x18, 2), (0x1B, 3), (0x1C, 2)] {
+        b.extend(tlv(tag, &vec![0u8; len]));
+    }
+    b
+}
+
+/// NAS Register Indications with every indication off.
+pub fn nas_indications_off() -> Vec<u8> {
+    [0x10, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18, 0x19, 0x1A, 0x1D, 0x1E, 0x20]
+        .iter()
+        .flat_map(|&tag| tlv(tag, &[0]))
+        .collect()
+}
+
 impl ModemProxy {
     pub fn open() -> Result<Self, String> {
-        let mut qmi = QmiClient::open_proxy(QMI_DEV)?;
+        Self::over(QmiClient::open_proxy(QMI_DEV)?)
+    }
+
+    /// The modem keeps a NAS client's reports after the client is released
+    /// and passes them on with the same id (Lumia 636, 2026-12-19). This
+    /// client only asks, so every report and indication it might have been
+    /// handed is turned off: each one would wake a sleeping phone.
+    fn over(mut qmi: QmiClient) -> Result<Self, String> {
         let dms_cid = qmi.allocate_cid(SVC_DMS)?;
         let nas_cid = qmi.allocate_cid(SVC_NAS)?;
         let uim_cid = qmi.allocate_cid(SVC_UIM)?;
+        for (msg, body, what) in [(0x0002, nas_reports_off(), "NAS reports off"), (0x0003, nas_indications_off(), "NAS indications off")] {
+            if let Err(e) = qmi.req(SVC_NAS, nas_cid, msg, &body).and_then(|r| qmi_ok(&r, what).map(|_| ())) {
+                log_info!("{e}; the modem may wake the phone more often");
+            }
+        }
         Ok(Self { qmi, dms_cid, nas_cid, uim_cid })
     }
 
@@ -1004,6 +1034,95 @@ mod tests {
         let apps = parse_card_status_apps(&b);
         assert_eq!(apps.usim, Some(vec![0xA0, 0x01]));
         assert_eq!(apps.isim, Some(vec![0xA0, 0x04]));
+    }
+
+    /// A modem on the other end of a socket pair: hands out client ids,
+    /// answers every request (refusing the messages in `refuse`) and
+    /// returns what it was asked, as (service, client, message, TLVs).
+    fn fake_modem(refuse: &'static [u16]) -> (QmiClient, std::thread::JoinHandle<Vec<(u8, u8, u16, Vec<u8>)>>) {
+        use std::os::unix::io::IntoRawFd;
+        use std::os::unix::net::UnixStream;
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let file = unsafe { fs::File::from_raw_fd(ours.into_raw_fd()) };
+        let client = QmiClient { tr: Transport::Proxy(file), tx: 0 };
+        let modem = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            let mut next_cid = 2u8;
+            loop {
+                let mut h = [0u8; 3];
+                if theirs.read_exact(&mut h).is_err() {
+                    return asked;
+                }
+                let mut p = vec![0u8; u16::from_le_bytes([h[1], h[2]]) as usize - 2];
+                theirs.read_exact(&mut p).unwrap();
+                let (svc, cid) = (p[1], p[2]);
+                let (tx, msg, tlvs) = if svc == SVC_CTL {
+                    (p[4] as u16, u16::from_le_bytes([p[5], p[6]]), p[9..].to_vec())
+                } else {
+                    (u16::from_le_bytes([p[4], p[5]]), u16::from_le_bytes([p[6], p[7]]), p[10..].to_vec())
+                };
+                asked.push((svc, cid, msg, tlvs.clone()));
+                let mut out = if refuse.contains(&msg) { tlv(2, &[1, 0, 0x08, 0]) } else { tlv(2, &[0, 0, 0, 0]) };
+                if svc == SVC_CTL && msg == 0x0022 {
+                    out.extend(tlv(1, &[tlvs[3], next_cid]));
+                    next_cid += 1;
+                }
+                let mut sdu = Vec::new();
+                if svc == SVC_CTL {
+                    sdu.extend([1u8, tx as u8]);
+                } else {
+                    sdu.push(2);
+                    sdu.extend(tx.to_le_bytes());
+                }
+                sdu.extend(msg.to_le_bytes());
+                sdu.extend((out.len() as u16).to_le_bytes());
+                sdu.extend(out);
+                let mut f = vec![1u8];
+                f.extend(((sdu.len() + 5) as u16).to_le_bytes());
+                f.extend([0x80, svc, cid]);
+                f.extend(sdu);
+                theirs.write_all(&f).unwrap();
+            }
+        });
+        (client, modem)
+    }
+
+    #[test]
+    fn a_new_nas_client_turns_off_the_reports_it_may_inherit() {
+        // Lumia 636, 2026-12-19: a released NAS client id keeps its reports,
+        // and cheip-phone, handed the same id, woke the phone every 2-17 s
+        // with LTE RSRP changes of 1 dB it never asked for
+        let (client, modem) = fake_modem(&[]);
+        let proxy = ModemProxy::over(client).unwrap();
+        let nas = proxy.nas_cid;
+        drop(proxy);
+        let asked = modem.join().unwrap();
+        let sent = |msg: u16| {
+            let (_, _, _, t) = asked.iter().find(|(s, c, m, _)| *s == SVC_NAS && *c == nas && *m == msg).unwrap_or_else(|| panic!("no NAS {msg:#06x} on the phone's own client"));
+            parse_tlvs(t)
+        };
+        let reports = sent(0x0002);
+        for tag in [0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x1B, 0x1C] {
+            assert_eq!(reports.get(&tag).map(|v| v[0]), Some(0), "event report {tag:#04x} not turned off");
+        }
+        let indications = sent(0x0003);
+        for tag in [0x10, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18, 0x19, 0x1A, 0x1D, 0x1E, 0x20] {
+            assert_eq!(indications.get(&tag).map(|v| v.as_slice()), Some(&[0u8][..]), "indication {tag:#04x} not turned off");
+        }
+    }
+
+    #[test]
+    fn the_signal_strength_report_goes_off_with_one_threshold() {
+        // The 636 refuses "off" with an empty threshold list (error 8)
+        let t = parse_tlvs(&nas_reports_off());
+        assert_eq!(t.get(&0x10).map(|v| (v[0], v[1], v.len())), Some((0, 1, 3)));
+    }
+
+    #[test]
+    fn a_modem_that_refuses_to_go_quiet_still_opens() {
+        let (client, modem) = fake_modem(&[0x0002, 0x0003]);
+        assert!(ModemProxy::over(client).is_ok());
+        modem.join().unwrap();
     }
 
     #[test]
