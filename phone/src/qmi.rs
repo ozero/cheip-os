@@ -604,11 +604,14 @@ pub fn nas_reports_off() -> Vec<u8> {
     b
 }
 
-/// NAS Register Indications with every indication off.
+/// NAS Register Indications with every indication the 636 knows off: TLVs
+/// 0x10-0x2A (no 0x11, 0x16), 0x21 (network reject) two bytes. Among them
+/// 0x2A, SSAC barring (0x008D), which comes on each cell change.
 pub fn nas_indications_off() -> Vec<u8> {
-    [0x10, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18, 0x19, 0x1A, 0x1D, 0x1E, 0x20]
-        .iter()
-        .flat_map(|&tag| tlv(tag, &[0]))
+    [0x10, 0x12, 0x13, 0x14, 0x15]
+        .into_iter()
+        .chain(0x17..=0x2A)
+        .flat_map(|tag| tlv(tag, if tag == 0x21 { &[0, 0] } else { &[0] }))
         .collect()
 }
 
@@ -1109,6 +1112,20 @@ mod tests {
         for tag in [0x10, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18, 0x19, 0x1A, 0x1D, 0x1E, 0x20] {
             assert_eq!(indications.get(&tag).map(|v| v.as_slice()), Some(&[0u8][..]), "indication {tag:#04x} not turned off");
         }
+    }
+
+    #[test]
+    fn every_indication_the_636_knows_goes_off() {
+        // Lumia 636, 2026-12-19: SSAC barring notices (0x008D, turned on by
+        // TLV 0x2A) woke the phone 112 times in 2 h 19 min on the move. The
+        // modem accepts TLVs 0x10-0x2A; from 0x2B on it answers error 17
+        let t = parse_tlvs(&nas_indications_off());
+        let tags: Vec<u8> = [0x10, 0x12, 0x13, 0x14, 0x15].into_iter().chain(0x17..=0x2A).collect();
+        for tag in &tags {
+            let len = if *tag == 0x21 { 2 } else { 1 };
+            assert_eq!(t.get(tag).map(|v| v.as_slice()), Some(&[0u8, 0][..len]), "indication {tag:#04x} not turned off");
+        }
+        assert_eq!(t.len(), tags.len(), "a TLV the 636 does not know");
     }
 
     #[test]
