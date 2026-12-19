@@ -16,8 +16,8 @@
 #   cheip-sleep report start  put the mark (before a night, say)
 #
 # Each sleep leaves a line in the log with how deep it went: the RPM's
-# deepest states (vmin, xosd: lowest voltage, crystal off), the cores'
-# power-down (SPC), what woke it, the interrupts that came, the battery
+# deepest states (vmin, xosd: lowest voltage, crystal off), which
+# processors told the RPM they slept, the cores' power-down (SPC), what woke it, the interrupts that came, the battery
 # voltage, and how long the kernel took to get ready for it. There is
 # no current meter: the depth is what decides the drain. The first sleep of
 # a series also writes the rails and clocks still on to the state file.
@@ -37,6 +37,9 @@ LOGIN1=/usr/libexec/cheip/cheip-login1
 # How long ModemManager has to get ready, in 0.2 s steps
 LOGIN1_WAIT=50
 QS=/sys/kernel/debug/qcom_stats
+# The RPM's count of each processor's sleeps (the kernel's rpm_master_stats)
+MS=/sys/kernel/debug/qcom_rpm_master_stats
+MASTERS_DT=/proc/device-tree/remoteproc/master-stats
 
 note() {
 	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
@@ -94,6 +97,40 @@ depth() {
 		if ($8 == "-" || $(n + 8) == "-" || split($(n + 8), a, ",") != k) exit
 		for (j = 1; j <= k; j++) if (a[j] > b[j]) {c++; e += a[j] - b[j]}
 		printf ", spc %d entries on %d cpus", e, c
+	}'
+}
+
+# Which processors told the RPM they slept: the RPM goes to vmin or xosd only
+# when every one of them sleeps (on the 636 on 19/12 the apps never had, and
+# the ADSP had stayed awake for 8 hours). "<count> <asleep 0|1> " for the
+# apps (APSS), the modem (MPSS), the ADSP (LPSS) and Wi-Fi (PRONTO), "- - "
+# for one not shown. Asleep: its last shutdown came after its last bringup
+masters() {
+	for m in APSS MPSS LPSS PRONTO; do
+		if [ -r "$MS/$m" ]; then
+			awk '/Last shutdown @/ {s = $4} /Last bringup req @/ {b = $5} /Shutdown count:/ {c = $3}
+				END {if (c == "") printf "- - "; else printf "%s %d ", c, (s + 0 > b + 0)}' "$MS/$m"
+		else
+			printf -- '- - '
+		fi
+	done
+}
+
+# The sleeps each one told the RPM of between two masters lines, and those
+# awake from the start to the end: "; rpm apss 0, mpss 812, lpss 0, pronto
+# 12; awake through: apss, lpss", "; rpm -" with none shown
+rpm_since() {
+	echo "$1 $2" | awk '{
+		split("apss mpss lpss pronto", name, " ")
+		for (i = 1; i <= 4; i++) {
+			c0 = $(2 * i - 1); a0 = $(2 * i); c1 = $(8 + 2 * i - 1)
+			if (c0 == "-" || c1 == "-") {r = r (i > 1 ? ", " : "") name[i] " -"; continue}
+			shown++
+			r = r (i > 1 ? ", " : "") name[i] " " (c1 - c0)
+			if (a0 == 0 && c1 == c0) w = w (w != "" ? ", " : "") name[i]
+		}
+		if (!shown) printf "; rpm -"
+		else printf "; rpm %s; awake through: %s", r, (w != "" ? w : "-")
 	}'
 }
 
@@ -261,6 +298,26 @@ report() {
 			printf "vmin: %d s (%.0f%%), xosd: %d s (%.0f%%)\n", vmin, slept ? 100 * vmin / slept : 0, xosd, slept ? 100 * xosd / slept : 0
 			printf "cores in SPC: %d s of %d (%.0f%%)\n", spc, cores, cores ? 100 * spc / cores : 0
 		}'
+	# the sleeps each processor told the RPM of, and how often one stayed
+	# awake through a whole sleep (then the RPM cannot go deep)
+	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
+		{for (i = 2; i <= NF; i++) {
+			if ($i ~ /^rpm / && $i != "rpm -") {
+				n++; k = split(substr($i, 5), p, ", ")
+				for (j = 1; j <= k; j++) {split(p[j], q, " "); if (q[2] != "-") c[q[1]] += q[2]}
+			}
+			if ($i ~ /^awake through: /) {k = split(substr($i, 16), p, ", "); for (j = 1; j <= k; j++) a[p[j]]++}
+		}}
+		END {
+			if (!n) {print "rpm sleeps: -"; print "awake through a whole sleep: -"; exit}
+			split("apss mpss lpss pronto", name, " ")
+			for (i = 1; i <= 4; i++) {
+				r = r (i > 1 ? ", " : "") name[i] " " ((name[i] in c) ? c[name[i]] : "-")
+				if (a[name[i]]) w = w (w != "" ? ", " : "") name[i] " " a[name[i]]
+			}
+			printf "rpm sleeps: %s (%d sleeps)\n", r, n
+			printf "awake through a whole sleep: %s of %d\n", (w != "" ? w : "nobody"), n
+		}'
 	# what woke it, with the first message after: most first, five at most,
 	# the same count in the order they came
 	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
@@ -355,6 +412,15 @@ fwcache_off() {
 # charge vibration, no USB link). kernel/plug/cheip_plug.c arms chg-gone and
 # usb-valid while it is loaded (kernel/0019 does the same in the driver).
 # Not loaded: the phone sleeps as before, said once a boot
+rpm_stats_on() {
+	[ -d "$MASTERS_DT" ] || return 0
+	[ ! -d /sys/module/rpm_master_stats ] && [ ! -d "$MS" ] || return 0
+	err=$(modprobe rpm_master_stats 2>&1) && return 0
+	[ ! -e /run/cheip-masters-noted ] || return 0
+	: > /run/cheip-masters-noted
+	note "RPM master stats not shown: ${err:-rpm_master_stats not loaded}"
+}
+
 CHARGER_DT=/proc/device-tree/soc/spmi@fc4cf000/pm8226@0/charger@1000
 plug_wake() {
 	[ -d "$CHARGER_DT" ] || return 0
@@ -469,6 +535,7 @@ nap() {
 	echo "+$1" > "$RTC/wakealarm" || { why="cannot set the wake-up alarm"; return 3; }
 	echo "$count" > /sys/power/wakeup_count 2>/dev/null || { echo 0 > "$RTC/wakealarm"; why="a wake-up event just came"; return 3; }
 	s0=$(stats)
+	m0=$(masters)
 	irq_counts > /run/cheip-sleep-irqs
 	before=$(now)
 	echo 0 > /sys/power/sync_on_suspend 2>/dev/null
@@ -487,7 +554,7 @@ nap() {
 	kill "$watch" 2>/dev/null
 	echo 1 > /sys/power/sync_on_suspend 2>/dev/null
 	echo 0 > "$RTC/wakealarm" 2>/dev/null
-	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)")$(trace_woke); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)"
+	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)")$(rpm_since "$m0" "$(masters)")$(trace_woke); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)"
 	return 0
 }
 
@@ -503,6 +570,7 @@ while :; do
 		note "sleeping (at most $secs s)"
 		fwcache_off
 		plug_wake
+		rpm_stats_on
 		trace_setup 2>/dev/null
 		login1_on
 		left=$((end - $(now)))

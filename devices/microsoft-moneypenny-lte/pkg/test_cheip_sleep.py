@@ -35,6 +35,14 @@ def rpm_text(count, ticks):
             f"Accumulated Duration: {ticks}\nClient Votes: 0x0\n")
 
 
+def master_text(name, count, shutdown, bringup):
+    return (f"{name}:\n\tLast shutdown @ {shutdown}\n\tLast bringup req @ {bringup}\n"
+            f"\tLast bringup ack @ {bringup + 5}\n\tLast wakeup idx: 0\n\tLast XO shutdown enter @ 0\n"
+            f"\tLast XO shutdown exit @ 0\n\tXO total duration: 0\n\tLast sleep transition duration: 0\n"
+            f"\tLast wake transition duration: 0\n\tXO shutdown count: 0\n\tWakeup reason: 0x0\n"
+            f"\tShutdown count: {count}\n\tActive cores bitmask: 0x1\n")
+
+
 INTERRUPTS = """           CPU0       CPU1       CPU2       CPU3       
  18:       {t}       {t}       {t}       {t}     GIC-0  27 Level     arch_timer
  19:          {m}          0          0          0     GIC-0  35 Edge      arch_mem_timer
@@ -164,6 +172,12 @@ class Phone:
     def rpm(self, name, count, ticks):
         os.makedirs(os.path.join(self.t, "sys/kernel/debug/qcom_stats"), exist_ok=True)
         self.write("sys/kernel/debug/qcom_stats/" + name, rpm_text(count, ticks))
+
+    def master(self, name, count, shutdown, bringup):
+        """One file of the kernel's rpm_master_stats, as the 636 shows it"""
+        d = os.path.join(self.t, "sys/kernel/debug/qcom_rpm_master_stats")
+        os.makedirs(d, exist_ok=True)
+        self.write("sys/kernel/debug/qcom_rpm_master_stats/" + name, master_text(name, count, shutdown, bringup))
 
     def cpuidle(self, cpu, state, name, usage, time):
         d = f"sys/devices/system/cpu/cpu{cpu}/cpuidle/state{state}"
@@ -684,7 +698,7 @@ class Sleep(unittest.TestCase):
         self.p.run()
         self.assertEqual(self.p.code, 0, self.p.out)
         self.assertEqual(self.p.sleeps(), [600])
-        self.assertIn("; frozen -; woke -; prep -; irqs", self.p.awake_line())
+        self.assertIn("; frozen -; rpm -; woke -; prep -; irqs", self.p.awake_line())
 
     def test_battery_from_the_pmic_adc(self):
         # the 636: smbb-bif has no voltage; the shell's sys::vbat_mv() reads
@@ -738,6 +752,8 @@ class Sleep(unittest.TestCase):
             "2 sleeps, 1000 s asleep",
             "vmin: 300 s (30%), xosd: 100 s (10%)",
             "cores in SPC: 2000 s of 2400 (83%)",
+            "rpm sleeps: -",
+            "awake through a whole sleep: -",
             "woken by: -",
             "prep: -",
             "interrupts while asleep: qcom-smd 4, pm8xxx_rtc_alarm 1",
@@ -788,6 +804,67 @@ class Sleep(unittest.TestCase):
         self.assertEqual(self.p.code, 0, self.p.out)
         self.assertTrue(self.p.read("var/log/cheip-sleep.txt").splitlines()[-1].endswith(" report start"))
         self.assertEqual(self.p.sleeps(), [])
+
+    # --- which processors told the RPM they slept (before stage 3, 19/12) ---
+
+    MASTERS_DT = "proc/device-tree/remoteproc/master-stats"
+
+    def test_record_rpm_masters(self):
+        # the 636, 19/12: the apps never sleep, the ADSP stayed awake for hours
+        self.p.master("APSS", 0, 0, 0)
+        self.p.master("MPSS", 100, 1000, 2000)
+        self.p.master("LPSS", 33, 614323494188, 614445803041)
+        self.p.master("PRONTO", 5, 9000, 8000)
+        self.p.naps("600 " + self.p.later("sys/kernel/debug/qcom_rpm_master_stats/MPSS",
+                                          master_text("MPSS", 150, 5000, 6000)))
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertIn("; rpm apss 0, mpss 50, lpss 0, pronto 0; awake through: apss, lpss;", self.p.awake_line())
+
+    def test_record_rpm_master_missing(self):
+        self.p.master("APSS", 0, 0, 0)
+        self.p.master("MPSS", 7, 100, 200)
+        self.p.run()
+        self.assertIn("; rpm apss 0, mpss 0, lpss -, pronto -; awake through: apss, mpss;", self.p.awake_line())
+
+    def test_record_without_master_stats(self):
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertIn("; rpm -; woke", self.p.awake_line())
+
+    def test_loads_master_stats_where_the_tree_has_them(self):
+        os.makedirs(os.path.join(self.p.t, self.MASTERS_DT))
+        self.p.run()
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.modprobes(), ["modprobe cheip_wake", "modprobe rpm_master_stats"])
+        self.assertEqual(self.p.sleeps(), [600, 600])
+
+    def test_no_master_stats_without_the_tree(self):
+        self.p.run()
+        self.assertEqual([m for m in self.p.modprobes() if "rpm_master_stats" in m], [])
+
+    def test_master_stats_not_loaded_said_once(self):
+        os.makedirs(os.path.join(self.p.t, self.MASTERS_DT))
+        open(os.path.join(self.p.t, "modprobe-fails-rpm_master_stats"), "w").close()
+        self.p.run()
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps(), [600, 600])
+        notes = [l for l in self.p.read("var/log/cheip-sleep.txt").splitlines() if "RPM master stats not shown:" in l]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("Invalid argument", notes[0])
+
+    def test_report_rpm_masters(self):
+        out = self.report_lines("rpm apss 0, mpss 50, lpss 0, pronto 2; awake through: apss, lpss; woke -; prep -",
+                                "rpm apss 0, mpss 30, lpss 1, pronto -; awake through: apss; woke -; prep -",
+                                "rpm -; woke -; prep -")
+        self.assertIn("rpm sleeps: apss 0, mpss 80, lpss 1, pronto 2 (2 sleeps)", out)
+        self.assertIn("awake through a whole sleep: apss 2, lpss 1 of 2", out)
+
+    def test_report_rpm_nobody_awake_through(self):
+        out = self.report_lines("rpm apss 3, mpss 50, lpss 1, pronto 2; awake through: -; woke -; prep -")
+        self.assertIn("awake through a whole sleep: nobody of 1", out)
 
 if __name__ == "__main__":
     unittest.main()
