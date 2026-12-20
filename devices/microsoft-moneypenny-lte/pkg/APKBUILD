@@ -1,18 +1,23 @@
 # Device files for Cheip OS on the Lumia 636 (RM-1027, microsoft-moneypenny-lte)
 pkgname=cheip-device-microsoft-moneypenny-lte
-pkgver=0.1
-pkgrel=0
+pkgver=0.2
+pkgrel=1
 pkgdesc="Cheip OS: Lumia 636 (microsoft-moneypenny-lte) device files"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
 license="GPL-3.0-or-later"
 depends="cheip-shell"
 options="!check"
-source="cheip-sleep cheip-modem-setup"
+source="cheip-sleep cheip-modem-setup cheip-jack cheip-jack.initd"
 
 package() {
 	# Sleep with the screen off: the shell asks for it (ctl_sleep.rs)
 	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
 	# The modem's APN and usage, before its radio goes on (cheip-firmware)
 	install -Dm755 "$srcdir"/cheip-modem-setup "$pkgdir"/usr/libexec/cheip/cheip-modem-setup
+	# Headphone jack: the sound follows the plug (needs kernel/0018)
+	install -Dm755 "$srcdir"/cheip-jack "$pkgdir"/usr/libexec/cheip/cheip-jack
+	install -Dm755 "$srcdir"/cheip-jack.initd "$pkgdir"/etc/init.d/cheip-jack
+	mkdir -p "$pkgdir"/etc/runlevels/default
+	ln -s /etc/init.d/cheip-jack "$pkgdir"/etc/runlevels/default/cheip-jack
 }
