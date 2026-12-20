@@ -493,6 +493,24 @@ class Sleep(unittest.TestCase):
         self.assertTrue(all(s <= 100 for s in self.p.sleeps()), self.p.sleeps())
         self.assertEqual(self.p.pets()[:1], [1])
 
+    def test_on_a_charger_the_record_says_whether_it_was_still_charging(self):
+        # the charge stopped during a sleep shows here: the watchdog bit
+        self.p.usb("powered", 1, "03")
+        self.p.write("sys/class/power_supply/battery/voltage_now", "3912000\n")
+        self.p.write("sys/class/power_supply/battery/status", "Charging\n")
+        self.p.run()
+        self.assertTrue(self.p.awake_line().endswith("; battery 3912 mV; charge Charging"), self.p.awake_line())
+        self.p.write("sys/class/power_supply/battery/status", "Discharging\n")
+        self.p.run()
+        self.assertTrue(self.p.awake_lines()[-1].endswith("; charge Discharging"), self.p.awake_lines()[-1])
+
+    def test_unplugged_the_record_has_no_charge_field(self):
+        self.p.usb("not attached", 0, "04")
+        self.p.write("sys/class/power_supply/battery/voltage_now", "3912000\n")
+        self.p.write("sys/class/power_supply/battery/status", "Discharging\n")
+        self.p.run()
+        self.assertTrue(self.p.awake_line().endswith("; battery 3912 mV"), self.p.awake_line())
+
     def test_unplugged_it_sleeps_long_and_pets_nothing(self):
         self.p.usb("not attached", 0, "04")
         self.p.run()
