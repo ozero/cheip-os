@@ -199,6 +199,33 @@ fn prewarm_android() {
     });
 }
 
+/// How readily the kernel closes an app the shell starts when memory runs
+/// out: before the services that keep the phone online (dbus,
+/// NetworkManager, ModemManager, the call daemon: 0 or below) and after
+/// nothing the user would miss. The shell runs at -800 and a child inherits
+/// that, so without this the browser's engine was the last thing killed and
+/// a heavy page took Wi-Fi, mobile data and dbus with it (20/12, Lumia 636:
+/// NetworkManager, wpa_supplicant, qmi-proxy, cheip-phone and the system
+/// bus killed, WebKit kept). Raising the value needs no privilege; it is
+/// set in the child before exec so every process the app starts inherits it
+pub const APP_OOM_SCORE_ADJ: &[u8] = b"300";
+
+pub fn app_oom(c: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only open/write/close between fork and exec (async-signal
+    // safe, no allocation); a failure leaves the inherited value
+    unsafe {
+        c.pre_exec(|| {
+            let fd = libc::open(b"/proc/self/oom_score_adj\0".as_ptr() as *const libc::c_char, libc::O_WRONLY | libc::O_CLOEXEC);
+            if fd >= 0 {
+                libc::write(fd, APP_OOM_SCORE_ADJ.as_ptr() as *const libc::c_void, APP_OOM_SCORE_ADJ.len());
+                libc::close(fd);
+            }
+            Ok(())
+        });
+    }
+}
+
 /// An Android window is on screen (never frozen under it)
 static ANDROID_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -209,7 +236,9 @@ pub fn open_url(ui: &AppWindow, url: &str) {
     let socket = WL.with(|w| w.borrow().handle.as_ref().map(|h| h.socket.clone()));
     let Some(socket) = socket else { return };
     let running = WL.with(|w| w.borrow().windows.contains_key("browser"));
-    let _ = std::process::Command::new(prog)
+    let mut c = std::process::Command::new(prog);
+    app_oom(&mut c);
+    let _ = c
         .args(if running && !prog.ends_with("cheip-web") { vec!["--new-tab", url] } else { vec![url] })
         .env("XDG_RUNTIME_DIR", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/0".into()))
         .env("WAYLAND_DISPLAY", &socket)
@@ -1165,6 +1194,7 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
     }
     // own process group, so a low-memory close takes every process
     std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    app_oom(&mut c);
     match c.spawn() {
         Ok(mut child) => {
             PIDS.lock().unwrap_or_else(|e| e.into_inner()).push((app.to_string(), child.id()));
