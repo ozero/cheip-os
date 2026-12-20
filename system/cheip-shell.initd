@@ -127,9 +127,12 @@ start_pre() {
 	# wpa_supplicant, qmi-proxy, the call daemon and the system bus, and
 	# nothing came back without a reboot (20/12). Checked again every 10 s
 	# (60 s with the screen off) for services that restart or start late
-	# (ModemManager is started by dbus when it is first asked for)
+	# (ModemManager is started by dbus when it is first asked for). The USB
+	# link to a computer too (gadget, its DHCP and ssh): a second heavy page
+	# took it down with the browser and the phone could not be reached
+	# from the computer until a reboot (20/12)
 	( while :; do
-		for name in dbus-daemon NetworkManager ModemManager wpa_supplicant qmi-proxy rmtfs cheip-phone udevd; do
+		for name in dbus-daemon NetworkManager ModemManager wpa_supplicant qmi-proxy rmtfs cheip-phone udevd cheip-usb udhcpd unudhcpd dropbear; do
 			for p in $(pidof "$name"); do
 				# the system bus only, not the session bus of the user
 				[ "$name" = dbus-daemon ] && ! tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q -- --system && continue
