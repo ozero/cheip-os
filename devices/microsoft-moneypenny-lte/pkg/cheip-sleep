@@ -588,6 +588,17 @@ charging() {
 	usb_online || usb_valid
 }
 
+# What the charger says about the battery, for the sleeps on power from USB:
+# a charge that stopped while it slept shows here ("Discharging")
+charge_note() {
+	charging || return 0
+	for p in /sys/class/power_supply/*; do
+		[ "$(cat "$p/type" 2>/dev/null)" = Battery ] || continue
+		echo "; charge $(cat "$p/status" 2>/dev/null || echo -)"
+		return
+	done
+}
+
 # The charger's watchdog stops the charge when nobody pets it (0x1064 = 80)
 # within 127 s, and cheip-charge pets it only while the phone is awake
 charger_pet() {
@@ -657,7 +668,7 @@ nap() {
 	watch=
 	echo 1 > /sys/power/sync_on_suspend 2>/dev/null
 	echo 0 > "$RTC/wakealarm" 2>/dev/null
-	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)")$(rpm_since "$m0" "$(masters)")$(trace_woke); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)"
+	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)")$(rpm_since "$m0" "$(masters)")$(trace_woke); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)$(charge_note)"
 	return 0
 }
 
