@@ -887,7 +887,7 @@ pub fn radio(kind: &str, on: bool) {
                 if on {
                     // the mobile connection with the operator's APN, made once
                     crate::modem::ensure_data_connection();
-                    run("nmcli", &["connection", "up", "Mobile data"]);
+                    run("nmcli", &["connection", "up", crate::modem::DATA_CONNECTION]);
                 }
             });
         }
