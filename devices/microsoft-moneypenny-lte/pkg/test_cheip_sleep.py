@@ -402,6 +402,7 @@ class Sleep(unittest.TestCase):
                 ("configured", 0, "03", "the charger driver says no cable"),
                 ("configured", 1, "01", "the PMIC says no power"),
                 ("configured", 1, "04", "the PMIC says no power (unplugged, 20/12)"),
+                ("configured", 1, "07", "the PMIC says unplugged: bit 1 stays set, bit 2 is set (20/12 12:48)"),
                 ("configured", 1, None, "the PMIC cannot be read"),
                 ("not attached", 1, "03", "the controller says nothing is attached"),
         ):
@@ -411,7 +412,8 @@ class Sleep(unittest.TestCase):
                 p.usb(udc, online, pmic)
                 p.run()
                 self.assertEqual(p.code, 0, p.out)
-                self.assertEqual(p.sleeps()[:1], [100], p.out)
+                # the nap is the short one only when the charger driver sees a cable
+                self.assertEqual(p.sleeps()[:1], [100 if online else 600], p.out)
 
     def test_charger_without_a_computer_lets_it_sleep(self):
         # any state but "configured": a wall charger or a power bank (powered),
@@ -437,9 +439,8 @@ class Sleep(unittest.TestCase):
         self.p.naps(f"100 echo configured > {self.p.t}/sys/class/udc/ci_hdrc.0/state; "
                     f"echo 1 > {self.p.t}/sys/class/power_supply/usb/online")
         self.p.run()
-        # power from the PMIC alone at the start: the nap is the short one
         self.assertEqual(self.p.code, 0, self.p.out)
-        self.assertEqual(self.p.sleeps(), [100])
+        self.assertEqual(self.p.sleeps(), [600])
 
     def test_charger_alone_after_waking_does_not_end_it(self):
         self.p.naps(f"100 echo 1 > {self.p.t}/sys/class/power_supply/usb/online")
@@ -484,14 +485,20 @@ class Sleep(unittest.TestCase):
         self.assertEqual(len(self.p.sleeps()), 6)
         self.assertTrue(all(s <= 100 for s in self.p.sleeps()), self.p.sleeps())
 
-    def test_charger_known_from_the_pmic_alone(self):
-        # the charger driver misses a cable put back in (12/15)
-        self.p.usb("powered", 0, "03")
-        self.p.run()
-        self.assertEqual(self.p.code, 0, self.p.out)
-        self.assertEqual(len(self.p.sleeps()), 6)
-        self.assertTrue(all(s <= 100 for s in self.p.sleeps()), self.p.sleeps())
-        self.assertEqual(self.p.pets()[:1], [1])
+    def test_the_pmic_alone_is_not_a_charger(self):
+        # 20 Dec 12:48: the cable out, the PMIC's 0x1310 read 07 (bit 1 set)
+        # while the charger driver said offline and cheip-charge "cable out":
+        # only the charger driver decides whether there is power to pet for
+        for pmic in ("03", "07"):
+            with self.subTest(pmic):
+                p = Phone()
+                self.addCleanup(shutil.rmtree, p.t)
+                p.usb("suspended", 0, pmic)
+                p.run()
+                self.assertEqual(p.code, 0, p.out)
+                self.assertEqual(p.sleeps(), [600])
+                self.assertEqual(p.pets(), [0])
+                self.assertNotIn("; charge", p.awake_line())
 
     def test_on_a_charger_the_record_says_whether_it_was_still_charging(self):
         # the charge stopped during a sleep shows here: the watchdog bit
