@@ -247,7 +247,19 @@ impl Store {
         }
         let mut st = Store { path: Some(path), data };
         st.ensure_ids();
+        st.repair_sms();
         st
+    }
+
+    /// Older versions saved received messages the way mmcli escapes them
+    /// ("\303\250" for "è"): put back once, the modem no longer has them
+    fn repair_sms(&mut self) {
+        if self.data.prefs.insert("sms_unescaped".into(), "1".into()).is_some() {
+            return;
+        }
+        for m in self.data.messages.iter_mut().filter(|m| !m.outgoing) {
+            m.text = crate::modem::unescape(&m.text);
+        }
     }
 
     /// Events without an id (older files) get one
@@ -589,6 +601,24 @@ mod tests {
         assert!(!s.data.messages.iter().find(|m| m.text == "b").unwrap().read);
         // the other conversation is not touched
         assert_eq!(s.threads().iter().find(|t| t.0 == "+392").unwrap().2, 1);
+    }
+
+    #[test]
+    fn old_escaped_messages_are_repaired_once() {
+        let dir = std::env::temp_dir().join(format!("cheip-sms-repair-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old = Data { messages: vec![sms("1417", r"\347\235\200\n1", 1, false), sms("1417", r"C:\new", 2, true)], ..Default::default() };
+        fs::write(dir.join("data.json"), serde_json::to_string(&old).unwrap()).unwrap();
+        let mut s = Store::open(dir.clone());
+        assert_eq!(s.data.messages[0].text, "着\n1");
+        assert_eq!(s.data.messages[1].text, r"C:\new");
+        // what arrives from now on is already right and stays as it is
+        s.add_message(sms("1417", r"C:\new", 3, false));
+        s.save();
+        let s = Store::open(dir.clone());
+        assert_eq!(s.data.messages[2].text, r"C:\new");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
