@@ -58,7 +58,8 @@ SPC_GUARD=/var/lib/cheip/spc-sleeping
 SPC_OFF=/var/lib/cheip/spc-off
 
 note() {
-	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
+	# Full: kept as the older log (.1) for a while, not lost with what it had
+	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || mv -f "$LOG" "$LOG.1"
 	echo "$(date '+%F %T') $*" >> "$LOG"
 }
 
