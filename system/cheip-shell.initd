@@ -141,6 +141,24 @@ start_pre() {
 		# hour old, fine for a phone that is asleep)
 		n=$((n + 1)); if [ -e /run/cheip-screen-off ]; then sleep 60; else sleep 10; fi
 	  done ) >/dev/null 2>&1 &
+	# Memory runs out: the services that keep the phone online and able to
+	# take calls are the last things the kernel kills, after the apps (300,
+	# set by the shell when it starts them) and the shell (-800). With them
+	# at 0, one heavy page in the browser killed NetworkManager,
+	# wpa_supplicant, qmi-proxy, the call daemon and the system bus, and
+	# nothing came back without a reboot (20/12). Checked again every 10 s
+	# (60 s with the screen off) for services that restart or start late
+	# (ModemManager is started by dbus when it is first asked for)
+	( while :; do
+		for name in dbus-daemon NetworkManager ModemManager wpa_supplicant qmi-proxy rmtfs cheip-phone udevd; do
+			for p in $(pidof "$name"); do
+				# the system bus only, not the session bus of the user
+				[ "$name" = dbus-daemon ] && ! tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q -- --system && continue
+				[ "$(cat /proc/$p/oom_score_adj 2>/dev/null)" = -900 ] || echo -900 > /proc/$p/oom_score_adj 2>/dev/null
+			done
+		done
+		if [ -e /run/cheip-screen-off ]; then sleep 60; else sleep 10; fi
+	  done ) >/dev/null 2>&1 &
 	fi
 	# Fastest CPU clock available: the UI renders on the CPU. cpufreq-dt may load
 	# late, so try again in the background for a minute
