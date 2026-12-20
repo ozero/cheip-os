@@ -1,0 +1,116 @@
+#!/usr/bin/python3
+"""Lumia 636: prepare the modem before its radio goes on for the first time.
+
+cheip-firmware runs this at every start. The modem forgets both settings at
+each restart (rmtfs keeps its partitions read-only), and written after the
+radio has been on once they no longer help until the next restart:
+
+  1. the APN of the first LTE connection (modem profile 1) follows the saved
+     mobile connection; otherwise the modem goes on with an old operator's
+  2. usage preference "data centric": the default, voice centric, gives up
+     LTE on a network with no 2G/3G for calls. Calls over 2G/3G, where a
+     network still has them, stay possible
+
+Exit codes: 0 done or nothing to do, 1 the modem refused something.
+"""
+import argparse
+import configparser
+import glob
+import os
+import re
+import struct
+import subprocess
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+CONNECTIONS = "/etc/NetworkManager/system-connections"
+SIM_ACTIVATE = "/usr/libexec/cheip/cheip-sim-activate"
+
+QMI_SVC_NAS = 0x03
+QMI_NAS_SET_SYSTEM_SELECTION_PREFERENCE = 0x0033
+TLV_USAGE_PREFERENCE = 0x21
+USAGE_DATA_CENTRIC = 2
+
+
+def saved_gsm(folder=CONNECTIONS):
+    """The [gsm] part of the saved mobile connection, the shell's one first"""
+    found = []
+    for path in sorted(glob.glob(os.path.join(folder, "*"))):
+        c = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            c.read(path, encoding="utf-8")
+        except (configparser.Error, UnicodeDecodeError, OSError):
+            continue
+        if c.get("connection", "type", fallback="") == "gsm" and c.has_section("gsm"):
+            found.append((c.get("connection", "id", fallback="") != "Mobile data", dict(c["gsm"])))
+    return min(found, key=lambda f: f[0])[1] if found else None
+
+
+def profile_arg(gsm):
+    """What qmicli --wds-modify-profile takes, or None to leave the modem alone"""
+    gsm = gsm or {}
+    apn, user, password = (gsm.get(k, "") for k in ("apn", "username", "password"))
+    if not re.fullmatch(r"[A-Za-z0-9.-]{1,100}", apn):
+        return None
+    arg = f"3gpp,1,apn={apn},pdp-type=IPV4V6"
+    if not user:
+        # the modem refuses an empty user name, so it is not sent
+        return arg + ",auth=NONE"
+    # a comma, a quote or a space would end the value
+    if not all(re.fullmatch(r"[^\s,'\"=]*", v) for v in (user, password)):
+        return None
+    arg += f",auth=BOTH,username={user}"
+    return f"{arg},password={password}" if password else arg
+
+
+def set_profile(device, arg):
+    r = subprocess.run(["qmicli", "-p", "-d", device, f"--wds-modify-profile={arg}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    return r.returncode == 0
+
+
+def set_data_centric(device):
+    loader = SourceFileLoader("cheip_sim_activate", SIM_ACTIVATE)
+    sim = module_from_spec(spec_from_loader(loader.name, loader))
+    loader.exec_module(sim)
+    with sim.QmiUimClient(device) as q:
+        got = q._send_recv(sim.QMI_SVC_CTL, 0, sim.QMI_CTL_ALLOC_CID, sim.tlv(0x01, bytes([QMI_SVC_NAS])))
+        if sim.qmi_result(got)[0] != 0 or 0x01 not in got:
+            return False
+        cid = got[0x01][1]
+        try:
+            res = q._send_recv(QMI_SVC_NAS, cid, QMI_NAS_SET_SYSTEM_SELECTION_PREFERENCE,
+                               sim.tlv(TLV_USAGE_PREFERENCE, struct.pack("<I", USAGE_DATA_CENTRIC)))
+            return sim.qmi_result(res)[0] == 0
+        finally:
+            q._send_recv(sim.QMI_SVC_CTL, 0, sim.QMI_CTL_RELEASE_CID, sim.tlv(0x01, bytes([QMI_SVC_NAS, cid])))
+
+
+def step(name, call, *args):
+    try:
+        ok = call(*args)
+    except Exception as e:
+        # only the kind: the text of a timeout holds the whole command, password too
+        print(f"modem setup: {name}: {type(e).__name__}", file=sys.stderr)
+        return False
+    print(f"modem setup: {name}: {'ok' if ok else 'refused'}")
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Prepare the Lumia 636 modem before its radio goes on")
+    ap.add_argument("-d", "--device", default="/dev/wwan0qmi0")
+    device = ap.parse_args().device
+    if not os.path.exists(device):
+        print(f"modem setup: {device} not found")
+        return 0
+    arg = profile_arg(saved_gsm())
+    if arg is None:
+        print("modem setup: no usable saved APN, the modem keeps its own")
+    ok = arg is None or step("APN", set_profile, device, arg)
+    return 0 if step("data centric", set_data_centric, device) and ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

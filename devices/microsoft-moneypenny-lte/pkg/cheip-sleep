@@ -1,0 +1,100 @@
+#!/bin/sh
+# Sleep (s2idle) of the Lumia 636, for the Cheip OS automatic sleep.
+#
+#   cheip-sleep SECONDS      sleep at most SECONDS (0: a day), if nothing
+#                            below needs the phone awake. Run as root
+#
+# Wakes: power key, charger, the clock (RTC). Wi-Fi leaves the network and
+# comes back about 1.5 s after waking. The cores still only reach WFI (no
+# cpuidle with the parking protocol).
+#
+# /var/lib/cheip/no-sleep       never sleep
+# /var/lib/cheip/sleep-plugged  sleep even with a cable in (testing)
+LOG=/var/log/cheip-sleep.txt
+RTC=/sys/class/rtc/rtc0
+secs=${1:-}
+case "$secs" in ""|*[!0-9]*) echo "usage: cheip-sleep SECONDS" >&2; exit 2 ;; esac
+[ "$secs" -gt 0 ] || secs=86400
+
+note() {
+	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
+	echo "$(date '+%F %T') $*" >> "$LOG"
+}
+# refused: said once, the shell asks again every half minute
+no() {
+	echo "$*"
+	[ "$(cat /run/cheip-sleep-why 2>/dev/null)" = "$*" ] || { echo "$*" > /run/cheip-sleep-why; note "awake: $*"; }
+	exit 3
+}
+
+# One at a time: two would switch off each other's wake-up alarm
+exec 9> /run/cheip-sleep.lock
+flock -n 9 || { echo "already going to sleep" >&2; exit 3; }
+
+[ ! -e /var/lib/cheip/no-sleep ] || no "switched off (/var/lib/cheip/no-sleep)"
+
+# The boot framebuffer in the display's power domain: the kernel switches the
+# domain off in every sleep and the screen stays black after it. dtb.py takes
+# it out, but a kernel update can bring the 735's tree back
+for fb in /proc/device-tree/chosen/framebuffer@*; do
+	[ ! -e "$fb/power-domains" ] || no "not the 636's device tree, the screen would not come back"
+done
+
+# On a cable (charger or computer): nothing to save, and USB stays usable
+if [ ! -e /var/lib/cheip/sleep-plugged ]; then
+	for p in /sys/class/power_supply/*; do
+		[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
+		[ "$(cat "$p/online" 2>/dev/null)" != 1 ] || no "plugged in"
+	done
+fi
+
+# Anything playing or recording, on the phone or on Bluetooth headphones
+# (their stream never shows in /proc/asound)
+! grep -qs RUNNING /proc/asound/card*/pcm*/sub*/status || no "sound is playing or recording"
+for p in $(timeout 5 bluealsactl -q list-pcms 2>/dev/null); do
+	! timeout 5 bluealsactl -q info "$p" 2>/dev/null | grep -q "Running: true" || no "Bluetooth sound is playing"
+done
+
+# Installing or updating
+! pidof apk >/dev/null || no "packages are being installed"
+
+# On the mobile network: not known to wake the phone, calls would be lost
+if command -v mmcli >/dev/null && timeout 5 mmcli -m any -K 2>/dev/null | grep -qE '^modem\.generic\.state +: (registered|connecting|connected|disconnecting)'; then
+	no "the modem is in use, it may not wake the phone"
+fi
+
+# Written out now and not by the kernel on the way to sleep: up to 9 s on a
+# slow card, time for the screen to come back on unseen (12 Dec 2026)
+sync
+# A wake-up event from here on makes the write further down fail
+count=$(timeout 5 cat /sys/power/wakeup_count) || no "a wake-up event is being handled"
+
+# Screen on again since the shell asked (power key just pressed)
+[ -e /run/cheip-screen-off ] || no "the screen is on"
+
+# The alarm counts on the clock chip itself, so its wrong date does not matter
+echo 0 > "$RTC/wakealarm" 2>/dev/null
+echo "+$secs" > "$RTC/wakealarm" || no "cannot set the wake-up alarm"
+
+echo "$count" > /sys/power/wakeup_count 2>/dev/null || { echo 0 > "$RTC/wakealarm"; no "a wake-up event just came"; }
+rm -f /run/cheip-sleep-why
+before=$(cat "$RTC/since_epoch")
+note "sleeping (at most $secs s)"
+echo 0 > /sys/power/sync_on_suspend 2>/dev/null
+# The screen turned on in the two or three seconds before everything stops:
+# the alarm is brought forward and calls the sleep off (or ends it) at once.
+# Without this the phone slept with the screen on and no answer to touch.
+# One write ("+=-N"), never off and on again: stopped in between, the phone
+# would sleep with no alarm at all
+( while [ -e /run/cheip-screen-off ]; do sleep 0.2; done
+  early=$(($(cat "$RTC/wakealarm") - $(cat "$RTC/since_epoch") - 2))
+  [ "$early" -le 0 ] || echo "+=-$early" > "$RTC/wakealarm" ) 2>/dev/null 9>&- &
+watch=$!
+echo freeze > /sys/power/state
+status=$?
+kill "$watch" 2>/dev/null
+echo 1 > /sys/power/sync_on_suspend 2>/dev/null
+slept=$(($(cat "$RTC/since_epoch") - before))
+echo 0 > "$RTC/wakealarm" 2>/dev/null
+note "awake after $slept s (status $status)"
+exit $status
