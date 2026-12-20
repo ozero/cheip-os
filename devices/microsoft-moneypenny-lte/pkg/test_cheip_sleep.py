@@ -530,6 +530,16 @@ class Sleep(unittest.TestCase):
         self.p.run()
         self.assertEqual(self.p.sleeps()[:2], [600, 100])
 
+    def test_a_full_log_is_kept_as_the_older_one(self):
+        # 20 Dec: the log reached its size and the sleeps of the minutes
+        # before, the ones being checked, were gone with it
+        old = "2026-12-20 13:00:00 the oldest line\n" + "x" * 199990 + "\n"
+        self.p.write("var/log/cheip-sleep.txt", old)
+        self.p.run()
+        self.assertEqual(self.p.read("var/log/cheip-sleep.txt.1"), old)
+        self.assertNotIn("the oldest line", self.p.read("var/log/cheip-sleep.txt"))
+        self.assertIn("sleeping", self.p.read("var/log/cheip-sleep.txt"))
+
     def test_no_alarm_left_behind(self):
         self.p.naps("100", "200")
         self.p.run()
