@@ -59,6 +59,10 @@ wr 1293 00
 sec 10ed; wr 10ed 00
 sec 10e3; wr 10e3 00
 sec 10ee; wr 10ee 00
+# The watchdog time at its longest (the register has 7 bits: 127 s; the
+# driver's 160 is cut to 0x20). cheip-sleep pets the watchdog before each
+# nap on a charger, and its naps are shorter than this
+wr 1062 7f
 log "start"
 
 was=""

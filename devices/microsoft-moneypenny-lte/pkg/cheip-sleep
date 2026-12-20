@@ -4,6 +4,11 @@
 #   cheip-sleep SECONDS      sleep at most SECONDS (0: a day), if nothing
 #                            below needs the phone awake. Run as root
 #
+# Awake only with a computer on USB (its data link set up: files, ssh); on a
+# charger, a power bank or no cable it sleeps. On power from USB each nap is
+# short and starts with a pet of the charger's watchdog, or the charge stops
+# (charging, charger_pet).
+#
 # Wakes: power key, the cable going in or out once cheip_plug is loaded,
 # the clock (RTC), and the modem once cheip_wake is loaded (a call, a text, a packet, a crash; ModemManager stops the
 # modem's other notices for the series, see login1_on). Woken for nothing
@@ -24,7 +29,7 @@
 # a series also writes the rails and clocks still on to the state file.
 #
 # /var/lib/cheip/no-sleep       never sleep
-# /var/lib/cheip/sleep-plugged  sleep even with a cable in (testing)
+# /var/lib/cheip/sleep-plugged  sleep even with a computer on USB (testing)
 # /run/cheip-phone.lock         the phone program locks it (flock) during a
 #                               call: no sleep then
 # /var/lib/cheip/spc-off        no SPC (written after a boot that ended
@@ -34,6 +39,10 @@ RTC=/sys/class/rtc/rtc0
 CALL=/run/cheip-phone.lock
 # awake after each wake-up, so a key press, a packet or a call is handled
 AWAKE=5
+# On power from USB each nap ends before the charger's watchdog does (127 s
+# at most, cheip-charge sets it): seconds
+CHARGE_NAP=100
+PMIC=/sys/kernel/debug/regmap/0-00/registers
 STATE=/var/log/cheip-sleep-state.txt
 # Tells ModemManager the phone sleeps, as logind would (login1_on)
 LOGIN1=/usr/libexec/cheip/cheip-login1
@@ -524,46 +533,75 @@ login1_off() {
 	login1=
 }
 
-# A cable, as the charger driver or the USB controller sees it
-cable() {
+# The charger driver says there is power on the USB connector
+usb_online() {
 	for p in /sys/class/power_supply/*; do
 		[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
 		[ "$(cat "$p/online" 2>/dev/null)" != 1 ] || return 0
-	done
-	# The charger driver sees a cable go but not come back (no usb-valid
-	# interrupt on the 636, 12/15): the USB controller sees it. With the
-	# cable out it says "suspended", never "not attached"
-	for u in /sys/class/udc/*/state; do
-		case "$(cat "$u" 2>/dev/null)" in ""|"not attached"|suspended) ;; *) return 0 ;; esac
 	done
 	return 1
 }
 
 # Power on the USB connector, from the PMIC itself: the usb-valid line of the
-# charger's USB path (0x1310 bit 1; 03 with a cable in, 16 Dec). One line of
-# the regmap in debugfs, "1310: vv": never the whole file, that reads all
-# 65536 addresses and froze the phone (cheip-charge). Unreadable: yes, as
-# before this check
-usb_power() {
-	v=$(dd if=/sys/kernel/debug/regmap/0-00/registers bs=9 skip=$((0x1310)) count=1 2>/dev/null)
-	case "$v" in "1310: "[0-9a-f][0-9a-f]) ;; *) return 0 ;; esac
+# charger's USB path (0x1310 bit 1; 03 with a cable in, 04 with it out, 20
+# Dec). One line of the regmap in debugfs, "1310: vv": never the whole file,
+# that reads all 65536 addresses and froze the phone (cheip-charge). 0: power;
+# 1: none; 2: cannot be read (counts as no power: only ever a reason to sleep)
+usb_valid() {
+	v=$(dd if=$PMIC bs=9 skip=$((0x1310)) count=1 2>/dev/null)
+	case "$v" in "1310: "[0-9a-f][0-9a-f]) ;; *) return 2 ;; esac
 	[ $((0x${v#1310: } & 2)) -ne 0 ]
+}
+
+# A computer has set up the phone's USB gadget (files, ssh): the controller
+# says "configured" AND the charger driver sees a cable AND the PMIC sees
+# power. Not "configured" alone: it stayed so for 70 minutes on 16 Dec and
+# all night on 20 Dec after the cable went. A charger says "powered", a
+# computer that sleeps "suspended", one setting up "default" or "addressed"
+data_link() {
+	configured=
+	for u in /sys/class/udc/*/state; do
+		[ "$(cat "$u" 2>/dev/null)" != configured ] || configured=1
+	done
+	[ -n "$configured" ] || { rm -f /run/cheip-usb-gone; return 1; }
+	says=
+	usb_online || says="the charger driver sees no cable"
+	usb_valid
+	case $? in
+	0) ;;
+	1) says="${says:+$says, }the PMIC sees no power on USB" ;;
+	*) says="${says:+$says, }the PMIC cannot be read" ;;
+	esac
+	if [ -z "$says" ]; then
+		rm -f /run/cheip-usb-gone
+		return 0
+	fi
+	[ -e /run/cheip-usb-gone ] || {
+		: > /run/cheip-usb-gone
+		note "the USB controller says a computer is there, but $says: taken as out"
+	}
+	return 1
+}
+
+# Power from USB, a charger or a computer: the charge goes on while it sleeps
+charging() {
+	usb_online || usb_valid
+}
+
+# The charger's watchdog stops the charge when nobody pets it (0x1064 = 80)
+# within 127 s, and cheip-charge pets it only while the phone is awake
+charger_pet() {
+	charging || return 0
+	{ echo "1064 80" >> $PMIC; } 2>/dev/null
 }
 
 # Something that needs the phone awake now: its reason, or nothing
 needed() {
 	[ -e /run/cheip-screen-off ] || { echo "the screen is on"; return; }
-	# On a cable (charger or computer): nothing to save, and USB stays usable
-	if [ ! -e /var/lib/cheip/sleep-plugged ] && cable; then
-		# Both can stay "in" after the cable went: the controller kept saying
-		# "configured" for 70 minutes on 16 Dec. The PMIC's own line decides
-		if usb_power; then
-			rm -f /run/cheip-usb-gone
-			echo "plugged in"; return
-		elif [ ! -e /run/cheip-usb-gone ]; then
-			: > /run/cheip-usb-gone
-			note "cable seen, but no power on USB: taken as out"
-		fi
+	# A computer is using the phone over USB (files, ssh). A charger is no
+	# reason to stay awake: the charge goes on while it sleeps
+	if [ ! -e /var/lib/cheip/sleep-plugged ] && data_link; then
+		echo "connected to a computer (USB data link)"; return
 	fi
 	# Anything playing or recording, on the phone or on Bluetooth headphones
 	# (their stream never shows in /proc/asound)
@@ -611,6 +649,7 @@ nap() {
 	watch=$!
 	trace_start 2>/dev/null
 	spc_set 0
+	charger_pet
 	echo freeze > /sys/power/state
 	status=$?
 	spc_set 1
@@ -642,6 +681,9 @@ while :; do
 		login1_on
 		left=$((end - $(now)))
 	fi
+	# On power from USB: short naps, the charger's watchdog is petted
+	# before each (charger_pet)
+	[ "$left" -le "$CHARGE_NAP" ] || ! charging || left=$CHARGE_NAP
 	if nap "$left"; then
 		first=0
 	elif [ "$first" = 1 ]; then

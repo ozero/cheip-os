@@ -21,6 +21,7 @@ FAKE_FREEZE = """#!/bin/sh
 T=%(t)s
 asked=$(sed 's/^+//' $T/sys/class/rtc/rtc0/wakealarm)
 echo "sleep $asked" >> $T/calls
+echo "pets $(grep -a -c '^1064 80' $T/sys/kernel/debug/regmap/0-00/registers 2>/dev/null)" >> $T/calls
 line=$(head -n1 $T/naps 2>/dev/null); sed -i 1d $T/naps 2>/dev/null
 s=${line%%%% *}; [ -n "$s" ] || s=$asked
 [ "$s" -le "$asked" ] || s=$asked
@@ -136,6 +137,25 @@ class Phone:
         with open(os.path.join(d, "registers"), "wb") as f:
             f.seek(0x1310 * 9)
             f.write(f"1310: {value}\n".encode())
+
+    def usb(self, udc=None, online=None, pmic=None):
+        """What the 636 says about its USB connector: the controller's state,
+        the charger driver's online, the PMIC's usb-valid register (0x1310)"""
+        if udc is not None:
+            self.write("sys/class/udc/ci_hdrc.0/state", udc + "\n")
+        if online is not None:
+            self.write("sys/class/power_supply/usb/online", f"{online}\n")
+        if pmic is not None:
+            self.pmic_usb(pmic)
+
+    def data_link(self):
+        """A computer that has set the phone's USB gadget up"""
+        return self.usb("configured", 1, "03")
+
+    def pets(self):
+        """How many charger watchdog pets (0x1064 = 80) were written when each sleep began"""
+        return [int(line.split()[1]) for line in self.read("calls").splitlines()
+                if line.startswith("pets ") and line.split()[1].isdigit()]
 
     def naps(self, *lines):
         self.write("naps", "".join(line + "\n" for line in lines))
@@ -363,57 +383,127 @@ class Sleep(unittest.TestCase):
         self.assertEqual(self.p.code, 0, self.p.out)
         self.assertEqual(self.p.sleeps(), [600])
 
-    def test_cable_after_waking_ends_it(self):
-        self.p.naps(f"100 echo 1 > {self.p.t}/sys/class/power_supply/usb/online")
-        self.p.run()
-        self.assertEqual(self.p.sleeps(), [600])
+    # --- a computer on USB keeps it awake; a charger does not (20/12) ---
+    # 20 Dec: the cable out at 00:57, the phone said "plugged in" all night
+    # (the controller stuck on "configured", the PMIC line taken as yes when it
+    # could not be read) and the battery ran out. Awake only with a data link
+    # to a computer, and only when the controller, the charger driver and the
+    # PMIC all say so; charging alone is no reason to stay awake
 
-    def test_computer_on_usb_counts_as_a_cable(self):
-        # the charger driver misses a cable put back in (no usb-valid
-        # interrupt on the 636): the USB controller still sees the computer
-        self.p.write("sys/class/udc/ci_hdrc.0/state", "configured\n")
+    def test_computer_with_a_data_link_keeps_it_awake(self):
+        self.p.data_link()
         self.p.run()
         self.assertEqual(self.p.code, 3)
-        self.assertIn("plugged in", self.p.out)
+        self.assertIn("computer", self.p.out)
         self.assertEqual(self.p.sleeps(), [])
 
-    def test_unplugged_usb_controller_lets_it_sleep(self):
-        # with the cable out the 636's controller says "suspended", never
-        # "not attached" (it is not told that the cable went, 12/15)
-        self.p.write("sys/class/udc/ci_hdrc.0/state", "suspended\n")
+    def test_no_data_link_unless_all_three_say_so(self):
+        for udc, online, pmic, what in (
+                ("configured", 0, "03", "the charger driver says no cable"),
+                ("configured", 1, "01", "the PMIC says no power"),
+                ("configured", 1, "04", "the PMIC says no power (unplugged, 20/12)"),
+                ("configured", 1, None, "the PMIC cannot be read"),
+                ("not attached", 1, "03", "the controller says nothing is attached"),
+        ):
+            with self.subTest(what):
+                p = Phone()
+                self.addCleanup(shutil.rmtree, p.t)
+                p.usb(udc, online, pmic)
+                p.run()
+                self.assertEqual(p.code, 0, p.out)
+                self.assertEqual(p.sleeps()[:1], [100], p.out)
+
+    def test_charger_without_a_computer_lets_it_sleep(self):
+        # any state but "configured": a wall charger or a power bank (powered),
+        # a computer that sleeps (suspended), one still setting up (default,
+        # addressed)
+        for udc in ("powered", "suspended", "default", "addressed"):
+            with self.subTest(udc):
+                p = Phone()
+                self.addCleanup(shutil.rmtree, p.t)
+                p.usb(udc, 1, "03")
+                p.run()
+                self.assertEqual(p.code, 0, p.out)
+                self.assertEqual(p.sleeps()[:1], [100])
+
+    def test_data_link_ignored_for_testing(self):
+        self.p.data_link()
+        self.p.write("var/lib/cheip/sleep-plugged", "")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+
+    def test_data_link_after_waking_ends_it(self):
+        self.p.pmic_usb("03")
+        self.p.naps(f"100 echo configured > {self.p.t}/sys/class/udc/ci_hdrc.0/state; "
+                    f"echo 1 > {self.p.t}/sys/class/power_supply/usb/online")
+        self.p.run()
+        # power from the PMIC alone at the start: the nap is the short one
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps(), [100])
+
+    def test_charger_alone_after_waking_does_not_end_it(self):
+        self.p.naps(f"100 echo 1 > {self.p.t}/sys/class/power_supply/usb/online")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(self.p.sleeps()[0], 600)
+        self.assertGreater(len(self.p.sleeps()), 1)
+
+    def test_controller_stuck_configured_sleeps_and_says_so_once(self):
+        # 16 Dec: the cable pulled out of a computer, the controller kept
+        # saying "configured" and the phone stayed awake for 70 minutes
+        self.p.usb("configured", 0, "04")
         self.p.run()
         self.assertEqual(self.p.code, 0, self.p.out)
         self.assertEqual(self.p.sleeps()[:1], [600])
+        self.assertEqual(self.p.read("var/log/cheip-sleep.txt").count("taken as out"), 1)
+        self.p.run()
+        self.assertEqual(self.p.read("var/log/cheip-sleep.txt").count("taken as out"), 1)
 
-    def test_usb_cable_in_after_waking_ends_it(self):
-        self.p.naps(f"100 echo powered > {self.p.t}/sys/class/udc/ci_hdrc.0/state")
+    # --- charging while it sleeps (20/12) ---
+    # The charger's watchdog (0x1062: 127 s at most) stops the charge when
+    # nobody pets it (0x1064 = 80), and cheip-charge only pets while awake: on
+    # a charger the naps are shorter than that and each starts with a pet
+
+    def test_on_a_charger_each_nap_is_shorter_than_the_charger_watchdog(self):
+        self.p.usb("powered", 1, "03")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(len(self.p.sleeps()), 6)
+        self.assertTrue(all(s <= 100 for s in self.p.sleeps()), self.p.sleeps())
+
+    def test_on_a_charger_the_watchdog_is_petted_before_each_sleep(self):
+        self.p.usb("powered", 1, "03")
+        self.p.run()
+        self.assertEqual(self.p.pets(), [1, 2, 3, 4, 5, 6])
+
+    def test_charger_known_from_the_charger_driver_alone(self):
+        # the PMIC cannot be read (no regmap): the charger driver still says so
+        self.p.usb("powered", 1)
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(len(self.p.sleeps()), 6)
+        self.assertTrue(all(s <= 100 for s in self.p.sleeps()), self.p.sleeps())
+
+    def test_charger_known_from_the_pmic_alone(self):
+        # the charger driver misses a cable put back in (12/15)
+        self.p.usb("powered", 0, "03")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertEqual(len(self.p.sleeps()), 6)
+        self.assertTrue(all(s <= 100 for s in self.p.sleeps()), self.p.sleeps())
+        self.assertEqual(self.p.pets()[:1], [1])
+
+    def test_unplugged_it_sleeps_long_and_pets_nothing(self):
+        self.p.usb("not attached", 0, "04")
         self.p.run()
         self.assertEqual(self.p.sleeps(), [600])
+        self.assertEqual(self.p.pets(), [0])
 
-    def test_controller_stuck_configured_but_no_usb_power_sleeps(self):
-        # 16 Dec: the cable pulled out of a computer, the controller kept
-        # saying "configured" and the phone stayed awake for 70 minutes.
-        # The PMIC's usb-valid line (0x1310 bit 1) says there is no cable
-        self.p.write("sys/class/udc/ci_hdrc.0/state", "configured\n")
-        self.p.pmic_usb("01")
+    def test_charger_comes_after_waking_naps_get_short(self):
+        self.p.pmic_usb("04")
+        self.p.naps(f"100 echo 1 > {self.p.t}/sys/class/power_supply/usb/online")
         self.p.run()
-        self.assertEqual(self.p.code, 0, self.p.out)
-        self.assertEqual(self.p.sleeps()[:1], [600])
-        self.assertIn("no power on USB", self.p.read("var/log/cheip-sleep.txt"))
-
-    def test_usb_power_confirms_the_cable(self):
-        self.p.write("sys/class/udc/ci_hdrc.0/state", "configured\n")
-        self.p.pmic_usb("03")
-        self.p.run()
-        self.assertEqual(self.p.code, 3)
-        self.assertIn("plugged in", self.p.out)
-
-    def test_charger_says_online_but_no_usb_power_sleeps(self):
-        self.p.write("sys/class/power_supply/usb/online", "1\n")
-        self.p.pmic_usb("00")
-        self.p.run()
-        self.assertEqual(self.p.code, 0, self.p.out)
-        self.assertEqual(self.p.sleeps()[:1], [600])
+        self.assertEqual(self.p.sleeps()[:2], [600, 100])
 
     def test_no_alarm_left_behind(self):
         self.p.naps("100", "200")
