@@ -460,6 +460,10 @@ modem.3gpp.operator-name                     : TIM";
     }
 }
 
+/// The mobile connection's name in NetworkManager
+pub const DATA_CONNECTION: &str = "Mobile data";
+const PROVIDERS: &str = "/usr/share/mobile-broadband-provider-info/serviceproviders.xml";
+
 /// Mobile data: NetworkManager needs a mobile connection with the operator's
 /// APN. Made once, from the operator code of the SIM and the public list of
 /// APNs (mobile-broadband-provider-info): nothing to type for the owner
@@ -475,7 +479,7 @@ pub fn ensure_data_connection() -> bool {
     let kv = mmcli(&["-m", "any", "-K"]).map(|s| parse_kv(&s)).unwrap_or_default();
     let code = kv.get("modem.3gpp.operator-code").cloned().unwrap_or_default();
     let apn = apn_for(&code).unwrap_or_default();
-    let mut args = vec!["connection", "add", "type", "gsm", "ifname", "*", "con-name", "Mobile data", "connection.autoconnect", "yes"];
+    let mut args = vec!["connection", "add", "type", "gsm", "ifname", "*", "con-name", DATA_CONNECTION, "connection.autoconnect", "yes"];
     if !apn.is_empty() {
         args.push("apn");
         args.push(&apn);
@@ -490,27 +494,105 @@ pub fn apn_for(code: &str) -> Option<String> {
         return None;
     }
     let (mcc, mnc) = code.split_at(3);
-    let xml = std::fs::read_to_string("/usr/share/mobile-broadband-provider-info/serviceproviders.xml").ok()?;
+    let xml = std::fs::read_to_string(PROVIDERS).ok()?;
     apn_in(&xml, mcc, mnc)
 }
 
 pub fn apn_in(xml: &str, mcc: &str, mnc: &str) -> Option<String> {
-    let mnc_alt = mnc.trim_start_matches('0');
+    apns_in(xml, mcc, mnc).into_iter().next().map(|a| a.apn)
+}
+
+/// A way onto an operator's mobile data
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Apn {
+    pub operator: String,
+    pub apn: String,
+    pub user: String,
+    pub password: String,
+}
+
+/// Every internet APN listed for a network code. Operators share codes (a
+/// virtual one has its host's), so there can be several to choose from
+pub fn apns_in(xml: &str, mcc: &str, mnc: &str) -> Vec<Apn> {
+    fn tag(s: &str, name: &str) -> String {
+        let Some(after) = s.split(&format!("<{name}>")).nth(1) else { return String::new() };
+        let text = after.split("</").next().unwrap_or("").trim();
+        text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    }
+    let attr = |s: &str, k: &str| s.split(&format!("{k}=\"")).nth(1).and_then(|v| v.split('"').next()).unwrap_or("").to_string();
+    let bare = |m: &str| m.trim_start_matches('0').to_string();
+    let mut out: Vec<Apn> = vec![];
     for prov in xml.split("<provider").skip(1) {
         let prov = prov.split("</provider>").next().unwrap_or("");
-        let gsm = prov.split("<gsm>").nth(1)?.split("</gsm>").next().unwrap_or("");
-        let matches = gsm.split("<network-id").skip(1).any(|n| {
-            let get = |k: &str| n.split(&format!("{k}=\"")).nth(1).and_then(|v| v.split('"').next()).unwrap_or("");
-            get("mcc") == mcc && (get("mnc") == mnc || get("mnc").trim_start_matches('0') == mnc_alt)
-        });
-        if !matches {
+        // some operators have no GSM part
+        let Some(gsm) = prov.split("<gsm>").nth(1).and_then(|g| g.split("</gsm>").next()) else { continue };
+        if !gsm.split("<network-id").skip(1).any(|n| attr(n, "mcc") == mcc && bare(&attr(n, "mnc")) == bare(mnc)) {
             continue;
         }
-        let apns: Vec<&str> = gsm.split("<apn ").skip(1).collect();
-        let pick = apns.iter().find(|a| a.contains("<usage type=\"internet\"")).or(apns.first())?;
-        return pick.split("value=\"").nth(1).and_then(|v| v.split('"').next()).map(|v| v.to_string());
+        let all: Vec<&str> = gsm.split("<apn ").skip(1).map(|a| a.split("</apn>").next().unwrap_or("")).collect();
+        let mut pick: Vec<&str> = all.iter().copied().filter(|a| a.contains("<usage type=\"internet\"")).collect();
+        if pick.is_empty() {
+            pick = all.into_iter().take(1).collect();
+        }
+        for a in pick {
+            let new = Apn { operator: tag(prov, "name"), apn: attr(a, "value"), user: tag(a, "username"), password: tag(a, "password") };
+            if !new.apn.is_empty() && !out.contains(&new) {
+                out.push(new);
+            }
+        }
     }
-    None
+    out
+}
+
+/// The APNs listed for the SIM in the phone. The SIM's own code, not the
+/// network's: it is there before the phone joins one, and abroad
+pub fn apns_for_sim() -> Vec<Apn> {
+    let sim = status().sim;
+    if sim.is_empty() {
+        return vec![];
+    }
+    let kv = mmcli(&["-i", &sim, "-K"]).map(|s| parse_kv(&s)).unwrap_or_default();
+    let code = kv.get("sim.properties.operator-code").cloned().unwrap_or_default();
+    if code.len() < 5 || !code.is_ascii() {
+        return vec![];
+    }
+    let xml = std::fs::read_to_string(PROVIDERS).unwrap_or_default();
+    apns_in(&xml, &code[..3], &code[3..])
+}
+
+/// The APN of the saved mobile connection
+pub fn apn_saved() -> Apn {
+    Command::new("nmcli")
+        .args(["-e", "no", "-s", "-g", "gsm.apn,gsm.username,gsm.password", "connection", "show", DATA_CONNECTION])
+        .output()
+        .map(|o| saved_apn(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+/// nmcli's answer: the APN, the user name and the password, a line each
+fn saved_apn(out: &str) -> Apn {
+    let mut l = out.lines().map(|l| l.trim().to_string());
+    let mut next = || l.next().unwrap_or_default();
+    Apn { operator: String::new(), apn: next(), user: next(), password: next() }
+}
+
+/// Writes the mobile connection's APN (the connection is made if missing)
+pub fn apn_save(a: &Apn) -> bool {
+    ensure_data_connection()
+        && Command::new("nmcli")
+            .args(["connection", "modify", DATA_CONNECTION, "gsm.apn", &a.apn, "gsm.username", &a.user, "gsm.password", &a.password])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+}
+
+pub fn apn_valid(t: &str) -> bool {
+    (1..=100).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
+/// A user name or password of an APN; most operators have none
+pub fn login_valid(t: &str) -> bool {
+    t.len() <= 100 && !t.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, ',' | '\'' | '"' | '='))
 }
 
 #[cfg(test)]
@@ -526,5 +608,51 @@ mod apn_tests {
         assert_eq!(super::apn_in(xml, "222", "01").as_deref(), Some("ibox.tim.it"));
         assert_eq!(super::apn_in(xml, "222", "50").as_deref(), Some("iliad"));
         assert_eq!(super::apn_in(xml, "222", "99"), None);
+    }
+
+    // two operators share a code (Rakuten's 440-11 is listed for docomo too),
+    // after one with no GSM part at all
+    const SHARED: &str = r#"<provider><name>Old CDMA</name><cdma><sid value="1"/></cdma></provider>
+        <provider primary="true"><name>One &amp; Only</name><gsm><network-id mcc="440" mnc="10"/><network-id mcc="440" mnc="11"/>
+            <apn value="mms.one"><usage type="mms"/></apn>
+            <apn value="one.jp"><usage type="internet"/><username>me</username><password>pw</password></apn></gsm></provider>
+        <provider><name>Two</name><gsm><network-id mcc="440" mnc="11"/><apn value="two.jp"><usage type="internet"/></apn></gsm></provider>"#;
+
+    #[test]
+    fn lists_every_operator_of_a_shared_code() {
+        let a = |operator: &str, apn: &str, user: &str, password: &str| super::Apn {
+            operator: operator.into(),
+            apn: apn.into(),
+            user: user.into(),
+            password: password.into(),
+        };
+        assert_eq!(super::apns_in(SHARED, "440", "11"), vec![a("One & Only", "one.jp", "me", "pw"), a("Two", "two.jp", "", "")]);
+        assert_eq!(super::apns_in(SHARED, "440", "99"), vec![]);
+    }
+
+    #[test]
+    fn an_operator_without_gsm_does_not_end_the_search() {
+        assert_eq!(super::apn_in(SHARED, "440", "10").as_deref(), Some("one.jp"));
+    }
+
+    #[test]
+    fn reads_the_saved_connection() {
+        let a = super::saved_apn("rakuten.jp\n\n\n");
+        assert_eq!((a.apn.as_str(), a.user.as_str(), a.password.as_str()), ("rakuten.jp", "", ""));
+        let a = super::saved_apn("iijmio.jp\nmio@iij\niij\n");
+        assert_eq!((a.apn.as_str(), a.user.as_str(), a.password.as_str()), ("iijmio.jp", "mio@iij", "iij"));
+        assert_eq!(super::saved_apn(""), super::Apn::default());
+    }
+
+    #[test]
+    fn checks_what_is_typed() {
+        for ok in ["rakuten.jp", "a-b.mnc011.mcc440.gprs"] {
+            assert!(super::apn_valid(ok), "{ok}");
+        }
+        for bad in ["", "two words", "a,b", "a\"b", "日本", &"x".repeat(101)] {
+            assert!(!super::apn_valid(bad), "{bad}");
+        }
+        assert!(super::login_valid("") && super::login_valid("mio@iij"));
+        assert!(!super::login_valid("a b") && !super::login_valid("a,b") && !super::login_valid("it's"));
     }
 }
