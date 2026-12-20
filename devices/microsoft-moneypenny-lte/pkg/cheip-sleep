@@ -30,6 +30,8 @@
 #
 # /var/lib/cheip/no-sleep       never sleep
 # /var/lib/cheip/sleep-plugged  sleep even with a computer on USB (testing)
+# /var/lib/cheip/no-lowbat-off  no power off at 3% (testing)
+# /run/cheip-sleep-last         touched after each sleep (cheip-charge watches it)
 # /run/cheip-phone.lock         the phone program locks it (flock) during a
 #                               call: no sleep then
 # /var/lib/cheip/spc-off        no SPC (written after a boot that ended
@@ -42,6 +44,14 @@ AWAKE=5
 # On power from USB each nap ends before the charger's watchdog does (127 s
 # at most, cheip-charge sets it): seconds
 CHARGE_NAP=100
+# The battery at about 3% (the BL-5H: 3549 mV at rest in the shell's table,
+# the terminals read 10 to 60 mV lower under load) with no power on USB: it
+# powers off, cleanly, instead of sleeping on until the PMIC cuts the power.
+# Read again LOWBAT_RECHECK seconds later before it acts
+LOW_MV=3500
+LOWBAT_RECHECK=2
+# A stay-awake reason is said again this often, seconds
+STILL=600
 PMIC=/sys/kernel/debug/regmap/0-00/registers
 STATE=/var/log/cheip-sleep-state.txt
 # Tells ModemManager the phone sleeps, as logind would (login1_on)
@@ -375,7 +385,15 @@ case "$secs" in ""|*[!0-9]*) echo "usage: cheip-sleep SECONDS | report [start]" 
 # refused: said once, the shell asks again every half minute
 no() {
 	echo "$*"
-	[ "$(cat /run/cheip-sleep-why 2>/dev/null)" = "$*" ] || { echo "$*" > /run/cheip-sleep-why; note "awake: $*"; }
+	w=/run/cheip-sleep-why
+	if [ "$(cat $w 2>/dev/null)" != "$*" ]; then
+		echo "$*" > $w
+		note "awake: $*"
+	elif [ $(($(date +%s) - $(stat -c %Y $w 2>/dev/null || echo 0))) -ge "$STILL" ]; then
+		# 20 Dec: one line, then ten hours of nothing
+		echo "$*" > $w
+		note "awake: $* (still)"
+	fi
 	exit 3
 }
 now() { cat "$RTC/since_epoch"; }
@@ -669,6 +687,7 @@ nap() {
 	echo freeze > /sys/power/state
 	status=$?
 	spc_set 1
+	: > /run/cheip-sleep-last
 	kill "$watch" 2>/dev/null
 	watch=
 	echo 1 > /sys/power/sync_on_suspend 2>/dev/null
@@ -677,10 +696,30 @@ nap() {
 	return 0
 }
 
+# The battery is nearly empty and nothing powers the phone
+battery_low() {
+	[ ! -e /var/lib/cheip/no-lowbat-off ] || return 1
+	! charging || return 1
+	mv=$(battery_mv)
+	mv=${mv% mV}
+	case "$mv" in "" | *[!0-9]*) return 1 ;; esac
+	[ "$mv" -lt "$LOW_MV" ]
+}
+
 end=$(($(now) + secs))
 first=1
 while :; do
 	why=$(needed)
+	# Nothing needs it awake (not a call, not a computer on USB) and the
+	# battery is nearly empty: off, not asleep
+	if [ -z "$why" ] && battery_low; then
+		sleep "$LOWBAT_RECHECK"
+		if battery_low; then
+			note "battery at $(battery_mv) with no power on USB: powering off"
+			poweroff
+			exit 3
+		fi
+	fi
 	[ -z "$why" ] || { [ "$first" = 0 ] || no "$why"; break; }
 	left=$((end - $(now)))
 	[ "$left" -gt "$AWAKE" ] || break

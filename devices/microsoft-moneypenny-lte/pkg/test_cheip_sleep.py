@@ -86,6 +86,7 @@ class Phone:
                               f'[ -e {t}/modprobe-fails-$1 ] && {{ echo "modprobe: ERROR: could not insert \'$1\': Invalid argument" >&2; exit 1; }}\n'
                               f'mkdir -p {t}/sys/module/$1\n')
         self.tool("pidof", "exit 1\n")
+        self.tool("poweroff", f'echo poweroff >> {t}/calls\n')
         self.tool("sync", f'echo sync >> {t}/calls\n')
         self.tool("fake-freeze", FAKE_FREEZE.split("\n", 1)[1] % {"t": t})
         # cheip-login1: says the line in login1-line, ends on TERM
@@ -108,6 +109,8 @@ class Phone:
         text = text.replace("AWAKE=5\n", "AWAKE=0\n")
         assert text.count("LOGIN1=/usr/libexec/cheip/cheip-login1\n") == 1
         text = text.replace("LOGIN1=/usr/libexec/cheip/cheip-login1\n", f"LOGIN1={t}/bin/cheip-login1\n")
+        assert text.count("LOWBAT_RECHECK=2\n") == 1
+        text = text.replace("LOWBAT_RECHECK=2\n", "LOWBAT_RECHECK=0\n")
         assert text.count("LOGIN1_WAIT=50\n") == 1
         text = text.replace("LOGIN1_WAIT=50\n", "LOGIN1_WAIT=5\n")
         self.write("cheip-sleep", text)
@@ -539,6 +542,102 @@ class Sleep(unittest.TestCase):
         self.assertEqual(self.p.read("var/log/cheip-sleep.txt.1"), old)
         self.assertNotIn("the oldest line", self.p.read("var/log/cheip-sleep.txt"))
         self.assertIn("sleeping", self.p.read("var/log/cheip-sleep.txt"))
+
+    # --- never asleep for good without anyone knowing, never to the end of the battery (20/12) ---
+
+    def aged(self, path, seconds):
+        """The file as it was the given seconds ago"""
+        full = os.path.join(self.p.t, path)
+        then = time.time() - seconds
+        os.utime(full, (then, then))
+
+    def test_stay_awake_reason_is_said_again_every_ten_minutes(self):
+        # 20 Dec: "awake: plugged in" once, then ten hours of nothing
+        self.p.data_link()
+        self.p.run()
+        self.p.run()
+        log = self.p.read("var/log/cheip-sleep.txt")
+        self.assertEqual(log.count("awake: connected to a computer"), 1, log)
+        self.aged("run/cheip-sleep-why", 700)
+        self.p.run()
+        log = self.p.read("var/log/cheip-sleep.txt")
+        self.assertEqual(log.count("awake: connected to a computer"), 2, log)
+        self.assertIn("still", log.splitlines()[-1])
+
+    def test_a_fresh_stay_awake_reason_is_not_said_again(self):
+        self.p.data_link()
+        self.p.run()
+        self.aged("run/cheip-sleep-why", 300)
+        self.p.run()
+        self.assertEqual(self.p.read("var/log/cheip-sleep.txt").count("awake: connected"), 1)
+
+    def test_each_nap_leaves_the_time_of_the_last_sleep(self):
+        self.p.run()
+        self.assertTrue(os.path.exists(os.path.join(self.p.t, "run/cheip-sleep-last")))
+
+    def test_no_nap_no_time_of_the_last_sleep(self):
+        self.p.data_link()
+        self.p.run()
+        self.assertFalse(os.path.exists(os.path.join(self.p.t, "run/cheip-sleep-last")))
+
+    def low_battery(self, mv="3489", online=0):
+        self.p.write("sys/class/power_supply/battery/voltage_now", f"{mv}000\n")
+        self.p.usb("not attached", online, "04")
+
+    def test_empty_battery_off_the_charger_powers_off_instead_of_sleeping(self):
+        # about 3% of the BL-5H (the shell's table: 3549 mV at rest, the
+        # terminals read lower under load); nothing is left to sleep on
+        self.low_battery("3489")
+        self.p.run()
+        self.assertEqual(self.p.code, 3, self.p.out)
+        self.assertEqual(self.p.sleeps(), [])
+        self.assertIn("poweroff", self.p.read("calls").splitlines())
+        self.assertIn("battery", self.p.read("var/log/cheip-sleep.txt").splitlines()[-1])
+        self.assertIn("3489", self.p.read("var/log/cheip-sleep.txt").splitlines()[-1])
+
+    def test_low_battery_on_a_charger_sleeps_as_usual(self):
+        self.low_battery("3489", online=1)
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertNotIn("poweroff", self.p.read("calls").splitlines())
+
+    def test_battery_above_the_limit_sleeps(self):
+        self.low_battery("3501")
+        self.p.run()
+        self.assertEqual(self.p.code, 0, self.p.out)
+        self.assertNotIn("poweroff", self.p.read("calls").splitlines())
+
+    def test_unreadable_battery_does_not_power_off(self):
+        self.p.usb("not attached", 0, "04")
+        self.p.run()
+        self.assertNotIn("poweroff", self.p.read("calls").splitlines())
+
+    def test_a_call_is_not_cut_for_the_battery(self):
+        self.low_battery("3489")
+        with open(self.p.lock(), "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.p.run()
+        self.assertNotIn("poweroff", self.p.read("calls").splitlines())
+
+    def test_a_computer_on_usb_is_not_cut_for_the_battery(self):
+        self.p.data_link()
+        self.p.write("sys/class/power_supply/battery/voltage_now", "3489000\n")
+        self.p.run()
+        self.assertNotIn("poweroff", self.p.read("calls").splitlines())
+
+    def test_a_reading_that_recovers_does_not_power_off(self):
+        # read again before acting (a load spike, a bad ADC value)
+        self.low_battery("3489")
+        self.p.tool("sleep", f'echo 3600000 > {self.p.t}/sys/class/power_supply/battery/voltage_now\n'
+                              'exec /bin/sleep "$@"\n')
+        self.p.run()
+        self.assertNotIn("poweroff", self.p.read("calls").splitlines())
+
+    def test_poweroff_switched_off_by_a_file(self):
+        self.low_battery("3489")
+        self.p.write("var/lib/cheip/no-lowbat-off", "")
+        self.p.run()
+        self.assertNotIn("poweroff", self.p.read("calls").splitlines())
 
     def test_no_alarm_left_behind(self):
         self.p.naps("100", "200")
