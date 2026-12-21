@@ -18,8 +18,39 @@ use std::os::fd::{AsFd, AsRawFd};
 use gbm::AsRaw;
 use i_slint_core::platform::PlatformError;
 
-pub const WIDTH: u32 = 720;
-pub const HEIGHT: u32 = 1280;
+/// Panel size: the preferred mode of the connected simpledrm connector (the
+/// UEFI framebuffer), read once. 720 x 1280 on the Lumia 735, 480 x 854 on
+/// the 630/635/636; 720 x 1280 when it can't be read.
+pub fn size() -> (u32, u32) {
+    static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| panel_size_from_sysfs("/sys/class/drm").unwrap_or((720, 1280)))
+}
+
+fn panel_size_from_sysfs(drm: &str) -> Option<(u32, u32)> {
+    let mut dirs: Vec<_> = std::fs::read_dir(drm).ok()?.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    dirs.iter()
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("card") && n.contains('-')))
+        .filter(|p| std::fs::read_to_string(p.join("status")).is_ok_and(|s| s.trim() == "connected"))
+        .find_map(|p| parse_mode(&std::fs::read_to_string(p.join("modes")).ok()?))
+}
+
+fn parse_mode(modes: &str) -> Option<(u32, u32)> {
+    let (w, h) = modes.lines().next()?.trim().split_once('x')?;
+    let h = h.split(|c: char| !c.is_ascii_digit()).next()?;
+    match (w.parse().ok()?, h.parse().ok()?) {
+        (w, h) if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
+    }
+}
+
+pub fn width() -> u32 {
+    size().0
+}
+
+pub fn height() -> u32 {
+    size().1
+}
 
 /// MDP5 registers on MSM8226 (lk2nd: platform/msm8226 iomap.h, mdp5.h)
 const MDP_BASE: u64 = 0xfd90_0000;
@@ -30,9 +61,11 @@ const SRC_YSTRIDE: usize = RGB0 + 0x24;
 const CTL0_FLUSH: usize = 0x600 + 0x18;
 const FLUSH_RGB0: u32 = 1 << 3;
 /// The UEFI framebuffer simpledrm draws into (cont-splash at 0x400000,
-/// 720 x 4 bytes a row): where the pipe must point when the GPU is not used
+/// panel width x 4 bytes a row): where the pipe must point when the GPU is not used
 pub const SIMPLEDRM_ADDR: u32 = 0x0040_0000;
-pub const SIMPLEDRM_STRIDE: u32 = 2880;
+pub fn simpledrm_stride() -> u32 {
+    width() * 4
+}
 
 /// Point the screen back at the simpledrm framebuffer, after a GPU session
 /// that ended without cleaning up (a crash)
@@ -53,7 +86,7 @@ pub fn restore_simpledrm() -> Result<(), String> {
     };
     let addr = unsafe { std::ptr::read_volatile(mdp.as_ptr().add(SRC0_ADDR) as *const u32) };
     if addr != SIMPLEDRM_ADDR {
-        w(SRC_YSTRIDE, SIMPLEDRM_STRIDE);
+        w(SRC_YSTRIDE, simpledrm_stride());
         w(SRC0_ADDR, SIMPLEDRM_ADDR);
         w(CTL0_FLUSH, FLUSH_RGB0);
         eprintln!("MDP: screen pointed back at simpledrm (was {addr:#x})");
@@ -183,16 +216,16 @@ impl MdpDisplay {
         // Linear: the display pipe reads plain rows of pixels
         let gbm_surface = gbm_device
             .create_surface_with_modifiers2::<u64>(
-                WIDTH,
-                HEIGHT,
+                width(),
+                height(),
                 gbm::Format::Xrgb8888,
                 std::iter::once(gbm::Modifier::Linear),
                 gbm::BufferObjectFlags::RENDERING,
             )
             .or_else(|_| {
                 gbm_device.create_surface::<u64>(
-                    WIDTH,
-                    HEIGHT,
+                    width(),
+                    height(),
                     gbm::Format::Xrgb8888,
                     gbm::BufferObjectFlags::RENDERING | gbm::BufferObjectFlags::LINEAR,
                 )
@@ -233,7 +266,7 @@ impl MdpDisplay {
         // Not what the pipe shows now: a crashed GPU session may have left
         // it on one of its own buffers
         d.old_addr = SIMPLEDRM_ADDR;
-        d.old_stride = SIMPLEDRM_STRIDE;
+        d.old_stride = simpledrm_stride();
         let (tx, rx) = mpsc::channel();
         let base = d.mdp.as_mut_ptr() as usize;
         let shown = d.shown.clone();

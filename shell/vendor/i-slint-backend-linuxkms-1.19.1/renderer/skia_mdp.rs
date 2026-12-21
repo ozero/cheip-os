@@ -118,8 +118,8 @@ impl SkiaMdpRendererAdapter {
     fn try_new() -> Result<Box<dyn crate::fullscreenwindowadapter::FullscreenRenderer>, PlatformError> {
         let display = Arc::new(MdpDisplay::new()?);
         let size = i_slint_core::api::PhysicalSize::new(
-            crate::display::mdpdisplay::WIDTH,
-            crate::display::mdpdisplay::HEIGHT,
+            crate::display::mdpdisplay::width(),
+            crate::display::mdpdisplay::height(),
         );
         let surface = i_slint_renderer_skia::opengl_surface::OpenGLSurface::new_with_config(
             display.clone(),
