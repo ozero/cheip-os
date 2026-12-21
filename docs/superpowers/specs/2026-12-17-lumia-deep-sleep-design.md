@@ -732,3 +732,14 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
 - 12-20 12:48 の確認で誤りが見つかった: 抜いたあと PMIC の 0x1310 が 07 (bit1 が立ったまま、bit2 も立つ。前回 11:06 は 04) で、「電源あり」の判定が真になり、眠りが 100 s に区切られた。直し (`rm1027-callsms` dc028bf): PMIC は 03 のときだけ電源あり、充電器につながっているかは充電ドライバの online だけで決める。
 - 12-20 午後、原因によらない安全網 (`rm1027-callsms` 75f7930、持ち主の了承、しきい値 3%): 電池が生の電圧で 3500 mV (BL-5H の約 3%) を下回り、USB に電源がなければ、cheip-sleep は眠らずに `poweroff`、cheip-charge は 3 回続けて低ければ `poweroff` (通話中と PC 接続中は切らない)。眠らない理由は 10 分ごとに記録。画面が 30 分消えていて眠れていないときは、cheip-charge が理由とロードを記録して `cheip-sleep 600` を呼ぶ。記録 (cheip-sleep.txt) は上限で空にせず `.1` に残す。実際の電源断はまだ試していない。
 
+### 2026-12-21 昼〜夕: 外出の記録と IMS の再登録失敗
+
+- Lumia 636 (RM-1027)、カーネル 6.16.12-r6039、`cheip-sleep` 74884ebd…、`cheip-charge` 1189b138…、`rm1027-callsms` 4bd72f0 の状態で、12-21 14:49:45〜19:35:33 JST にケーブルなしで外出 (持ち主)。19:35:33 に USB を挿すと `woke chg-gone`、`charge Charging`、19:36:09 に `awake: connected to a computer (USB data link)`。
+- `cheip-sleep report` (ログ全体): 27 sleeps, 16057 s asleep、SPC 64189 s / 64228 s (100%)、`prep 0.0 s on average`。`rpm sleeps: apss 0, mpss 2007, lpss 0, pronto 364`、`awake through: apss 27, mpss 18, lpss 27 of 27`。
+- 外出中 (14:49:45〜19:35:33、4 時間 45 分 48 秒): 25 回眠り、合計 16039 s (凍結 16004 s、93.3%)。4 コアの SPC は凍結の間ずっと有効、`frozen` の中央値 92 s (1〜3593 s)。
+- 起きた原因 (外出中): `smd-edge/57` 12 (主に `wds 0x0001 ind`、ほかに `nas 0x003a ind`、`svc0x2a 0x0026 ind`、`qrtr 14 0x0003 req`)、`chg-gone` 6 (ケーブルなしでも出る。12-19 夜と同じ)、`pm8xxx_rtc_alarm` 4、`pm8941_pwrkey` 2、`smsm/58` 1。
+- 1 回の目覚め (同じ一続きの眠りの間、起きてから次に眠るまで): 17 回の中央値 **7 s** (5〜15 s)。目標 (中央値 7 s 以下) を満たした。1 時間ごとのアラーム/rtc は 4 回。
+- 電池: 14:51:46 に 4143 mV、19:24:10 に 3768 mV (約 4 時間 32 分で 375 mV、約 82 mV/h)。12-19 の外出 (約 110〜118 mV/h) より減りは小さい。19:35:33 に充電を開始し、記録の電池は 3817 mV。
+- **気になったこと (要修正)**: 外出中の 18:33 JST (09:33 UTC) の起床で `cheip-phone` の REGISTER refresh が 20 s でタイムアウトし (`<- REGISTER timed out`)、その後は `WDS start ims network refused, error 0xe` で再登録できない。18:33:50〜18:34:28 に `awake: a call is on` (登録中の wake lock) が 38 s 出たが、その後は 15 分ごとに再試行して失敗し続け、19:40 JST 時点でも IMS 未登録 (ModemManager は `connected`、LTE、信号 100)。LTE データと SMS は ModemManager 側で生きているが、VoLTE の発着信は登録が戻るまで使えない。原因を調べて直す。
+
+
