@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Satellite predictions (Qualcomm XTRA) for the Lumia 636's GPS. Run as root.
+
+    cheip-xtra            loads them into the modem when it has less than a
+                          day of them left
+    cheip-xtra --force    loads them anyway
+    cheip-xtra --status   says how long the modem's predictions last
+
+With them the GPS knows where the satellites are and finds a position in
+seconds instead of minutes (outdoors, 12/15: about 30 s instead of 1 min 45).
+A file of about 23 KB, valid a week, is downloaded over HTTPS at most once a
+day and kept in /var/cache/cheip/xtra.bin. Nothing is sent but the request
+for the file.
+
+The modem asks for xtra2.bin, but the servers give it in two formats and this
+modem dates only one of them (byte 7 is 3; the other takes it in and reports
+a start in 1980), and only files up to about 32 KB (12/15). Each server gives
+its own copy: the first one the modem can read is used.
+
+ModemManager does not load assistance data on this modem, so this talks QMI
+LOC to it through qmi-proxy (libqmi from Python). The modem keeps what it is
+given in memory: its storage (rmtfs) is read only.
+"""
+import glob
+import os
+import sys
+import time
+import urllib.request
+
+URLS = [f"https://xtrapath{i}.izatcloud.net/xtra3gr.bin" for i in (1, 2, 3)]
+CACHE = "/var/cache/cheip/xtra.bin"
+LOG = "/var/log/cheip-xtra.txt"
+PART = 960               # bytes in one QMI part: no answer from 962 up
+LEFT_MIN_HOURS = 24      # load when less than this is left
+CACHE_MAX_AGE = 24 * 3600
+SIZE_MIN, SIZE_MAX = 1024, 32 * 1024   # 26 KB taken, 34 KB refused
+CLOCK_MIN = 1767225600   # 2026-01-01: before it the clock is not set yet
+TIMEOUT = 10
+
+
+class ModemError(Exception):
+    pass
+
+
+def hours_left(validity, now):
+    """validity: (start, hours) as the modem says it"""
+    start, hours = validity
+    return (start + hours * 3600 - now) / 3600
+
+
+def need_load(validity, now, force):
+    return force or validity is None or hours_left(validity, now) < LEFT_MIN_HOURS
+
+
+def parts(data, size=PART):
+    return [data[i:i + size] for i in range(0, len(data), size)]
+
+
+def readable(data):
+    """A file in the format this modem dates, and not too big for it"""
+    return SIZE_MIN <= len(data) <= SIZE_MAX and data[6] == 3
+
+
+def dated(validity):
+    """validity (start, hours), or None when the modem has nothing usable:
+    after a file it cannot read it says the start is 1980-01-06"""
+    if not validity or not validity[1] or validity[0] < CLOCK_MIN:
+        return None
+    return validity
+
+
+def clock_ok(now):
+    return now >= CLOCK_MIN
+
+
+def note(log, text):
+    try:
+        if os.path.getsize(log) > 100000:
+            os.remove(log)
+    except OSError:
+        pass
+    try:
+        with open(log, "a") as f:
+            f.write(time.strftime("%F %T ") + text + "\n")
+    except OSError:
+        pass
+
+
+def download(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "cheip-xtra"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read(SIZE_MAX + 1)
+
+
+def forget(cache):
+    try:
+        os.remove(cache)
+    except OSError:
+        pass
+
+
+def satellite_data(get, cache, now):
+    """The file: a copy younger than a day, or a new one. None if no server gives it"""
+    try:
+        if now - os.path.getmtime(cache) < CACHE_MAX_AGE:
+            with open(cache, "rb") as f:
+                data = f.read()
+            if readable(data):
+                return data
+    except OSError:
+        pass
+    for url in URLS:
+        try:
+            data = get(url)
+        except Exception:
+            continue
+        if readable(data):
+            try:
+                os.makedirs(os.path.dirname(cache), exist_ok=True)
+                with open(cache + ".new", "wb") as f:
+                    f.write(data)
+                os.replace(cache + ".new", cache)
+            except OSError:
+                pass
+            return data
+    return None
+
+
+def run(modem, get, now, force, cache=CACHE, log=LOG):
+    """0: the modem has predictions for more than a day; 1: it could not get them"""
+    if not clock_ok(now):
+        note(log, "the clock is not set yet: nothing loaded")
+        return 1
+    try:
+        valid = dated(modem.validity())
+    except ModemError as e:
+        valid = None
+        note(log, f"the modem did not say what it has: {e}")
+    if not need_load(valid, now, force):
+        return 0
+    data = satellite_data(get, cache, now)
+    if data is None:
+        note(log, "no satellite data: no server answered")
+        return 1
+    try:
+        modem.inject_time(int(now * 1000))
+        modem.inject(len(data), parts(data))
+        valid = dated(modem.validity())
+    except ModemError as e:
+        forget(cache)
+        note(log, f"the modem refused the satellite data: {e}")
+        return 1
+    if valid is None:
+        forget(cache)
+        note(log, f"the modem did not take the {len(data)} bytes (no dates)")
+        return 1
+    note(log, f"loaded {len(data)} bytes, {hours_left(valid, now):.0f} h left")
+    return 0
+
+
+class QmiModem:
+    """QMI LOC through qmi-proxy. Each request is answered twice: a reply,
+    then an indication with the result"""
+
+    def __init__(self):
+        import gi
+        gi.require_version("Qmi", "1.0")
+        from gi.repository import Gio, GLib, Qmi
+        self.GLib, self.Qmi = GLib, Qmi
+        self.loop = GLib.MainLoop()
+        path = (glob.glob("/dev/wwan0qmi*") or [None])[0]
+        if not path:
+            raise ModemError("no modem")
+        self.dev = self.wait(lambda cb: Qmi.Device.new(Gio.File.new_for_path(path), None, cb),
+                             lambda src, res: Qmi.Device.new_finish(res))
+        self.wait(lambda cb: self.dev.open(Qmi.DeviceOpenFlags.PROXY, TIMEOUT, None, cb),
+                  lambda d, res: d.open_finish(res))
+        self.loc = self.wait(lambda cb: self.dev.allocate_client(Qmi.Service.LOC, Qmi.CID_NONE, TIMEOUT, None, cb),
+                             lambda d, res: d.allocate_client_finish(res))
+
+    def wait(self, start, finish, seconds=TIMEOUT + 5):
+        out = {}
+
+        def cb(src, res):
+            try:
+                out["v"] = finish(src, res)
+            except Exception as e:
+                out["e"] = e
+            self.loop.quit()
+        start(cb)
+        t = self.GLib.timeout_add_seconds(seconds, self.loop.quit)
+        self.loop.run()
+        if "v" not in out and "e" not in out:
+            raise ModemError("no answer")
+        self.GLib.source_remove(t)
+        if "e" in out:
+            raise ModemError(str(out["e"]))
+        return out["v"]
+
+    def ask(self, name, request, check=None):
+        """send one request, wait for its indication (name), return it"""
+        got = []
+
+        def ind(client, out):
+            if check is None or check(out):
+                got.append(out)
+                self.loop.quit()
+        h = self.loc.connect(name, ind)
+        try:
+            meth = getattr(self.loc, name.replace("-", "_"))
+            fin = getattr(self.loc, name.replace("-", "_") + "_finish")
+            self.wait(lambda cb: meth(request, TIMEOUT, None, cb), lambda c, res: fin(res).get_result())
+            if not got:
+                t = self.GLib.timeout_add_seconds(TIMEOUT, self.loop.quit)
+                self.loop.run()
+                if got:
+                    self.GLib.source_remove(t)
+        finally:
+            self.loc.disconnect(h)
+        if not got:
+            raise ModemError(f"{name}: no answer")
+        try:
+            status = got[0].get_indication_status()
+        except Exception:
+            status = 0
+        if int(status) != 0:
+            raise ModemError(f"{name}: status {int(status)}")
+        return got[0]
+
+    def validity(self):
+        out = self.ask("get-predicted-orbits-data-validity", None)
+        try:
+            v = out.get_validity_info()
+        except Exception:
+            return None
+        return dated(tuple(v))
+
+    def inject_time(self, ms):
+        r = self.Qmi.MessageLocInjectUtcTimeInput()
+        r.set_utc_time(ms)
+        r.set_time_uncertainty(1000)
+        self.ask("inject-utc-time", r)
+
+    def inject(self, total, chunks):
+        """Every part is sent even after one is refused: a transfer left
+        half way blocks the modem's whole LOC service (every request gets
+        MalformedMessage) until another one is finished (12/15)"""
+        failed = None
+        for n, c in enumerate(chunks, 1):
+            r = self.Qmi.MessageLocInjectPredictedOrbitsDataInput()
+            r.set_total_size(total)
+            r.set_total_parts(len(chunks))
+            r.set_part_number(n)
+            r.set_part_data(list(c))
+            r.set_format_type(self.Qmi.LocPredictedOrbitsDataFormat.XTRA)
+            try:
+                self.ask("inject-predicted-orbits-data", r, check=lambda o, n=n: o.get_part_number() == n)
+            except ModemError as e:
+                failed = failed or ModemError(f"part {n} refused ({e})")
+        if failed:
+            raise failed
+
+    def close(self):
+        try:
+            self.wait(lambda cb: self.dev.release_client(self.loc, self.Qmi.DeviceReleaseClientFlags.RELEASE_CID, 5, None, cb),
+                      lambda d, res: d.release_client_finish(res), seconds=6)
+        except ModemError:
+            pass
+
+
+def main(argv):
+    if os.geteuid() != 0:
+        print("cheip-xtra: run as root", file=sys.stderr)
+        return 2
+    try:
+        modem = QmiModem()
+    except Exception as e:
+        note(LOG, f"no modem: {e}")
+        return 1
+    try:
+        if "--status" in argv:
+            v = modem.validity()
+            print(f"{hours_left(v, time.time()):.0f} h left" if v else "no satellite data in the modem")
+            return 0
+        return run(modem, download, time.time(), "--force" in argv)
+    finally:
+        modem.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

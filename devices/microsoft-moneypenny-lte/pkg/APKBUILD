@@ -1,14 +1,14 @@
 # Device files for Cheip OS on the Lumia 636 (RM-1027, microsoft-moneypenny-lte)
 pkgname=cheip-device-microsoft-moneypenny-lte
 pkgver=0.2
-pkgrel=2
+pkgrel=3
 pkgdesc="Cheip OS: Lumia 636 (microsoft-moneypenny-lte) device files"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
 license="GPL-3.0-or-later"
 depends="cheip-shell"
 options="!check"
-source="cheip-sleep cheip-modem-setup cheip-sim-activate cheip-ssdtool cheip-jack cheip-jack.initd"
+source="cheip-sleep cheip-modem-setup cheip-sim-activate cheip-ssdtool cheip-jack cheip-jack.initd cheip-xtra"
 
 package() {
 	# Sleep with the screen off: the shell asks for it (ctl_sleep.rs)
@@ -25,4 +25,6 @@ package() {
 	install -Dm755 "$srcdir"/cheip-jack.initd "$pkgdir"/etc/init.d/cheip-jack
 	mkdir -p "$pkgdir"/etc/runlevels/default
 	ln -s /etc/init.d/cheip-jack "$pkgdir"/etc/runlevels/default/cheip-jack
+	# Qualcomm XTRA satellite predictions for faster GPS fixes
+	install -Dm755 "$srcdir"/cheip-xtra "$pkgdir"/usr/libexec/cheip/cheip-xtra
 }
