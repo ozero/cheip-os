@@ -517,6 +517,31 @@ pub fn toast(ui: &AppWindow, text: &str) {
     TOAST.with(|x| *x.borrow_mut() = Some(t));
 }
 
+/// The screen on for something to see now (an alarm or a timer ringing),
+/// as the power key turns it on. Nothing to do when it is on already
+pub fn wake_screen() {
+    let (Some(ui), Some(st)) = (ui_handle(), shared()) else { return };
+    let Ok(mut s) = st.try_borrow_mut() else { return };
+    if !s.screen_off {
+        return;
+    }
+    s.screen_off = false;
+    crate::keys::touch_activity();
+    ui.global::<Shell>().set_screen_off(false);
+    if s.live {
+        sys::set_screen(true);
+        std::thread::spawn(|| {
+            sys::helper(&["ui", "on"]);
+        });
+    }
+    drop(s);
+    // out of standby: the app on screen draws again, none is closed
+    crate::ctl_bright::screen_on();
+    #[cfg(feature = "native")]
+    crate::ctl_wl::screen(&ui, true);
+    STANDBY.with(|x| *x.borrow_mut() = None);
+}
+
 /// Squillo continuo per la chiamata in arrivo
 pub fn start_ring(st: &mut State) {
     if st.ring_timer.is_some() {

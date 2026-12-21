@@ -410,6 +410,8 @@ fn ring(ui: &AppWindow, kind: &str, label: &str, title: &str) {
     g.set_ring_label(label.into());
     g.set_ring_time(if kind == "timer" { title.into() } else { ui.global::<Sys>().get_time() });
     g.set_ringing(true);
+    // on screen at once: it stayed black until the power key was pressed
+    crate::controller::wake_screen();
     C.with(|c| {
         let t = slint::Timer::default();
         let play = || {
