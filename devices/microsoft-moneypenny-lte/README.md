@@ -93,6 +93,7 @@ Source: `linux-postmarketos-qcom-msm8226` **6.16.12-r6039** (upstream
 build a per-device kernel yet, so build it locally from the shared tree:
 
 ```sh
+cd ..
 git clone --depth 1 --branch v6.16.12-msm8226-u2 \
   https://github.com/msm8226-mainline/linux.git linux-6.16
 cd linux-6.16
