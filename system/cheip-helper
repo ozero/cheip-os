@@ -860,6 +860,9 @@ case "${1:-}" in
 				# time, as before
 				relay_stop
 				relay=0
+				# what alsaloop holds between the two: players are told in
+				# asound.conf (video waits for the sound by as much)
+				lat=200
 				if modprobe snd-aloop id=Loopback pcm_substreams=1 >/dev/null 2>&1 && [ -e /proc/asound/Loopback ] && [ -x /usr/bin/alsaloop ]; then
 					# alsaloop quits when the headphones' PCM is not there
 					# yet (it comes a moment after the connection)
@@ -869,14 +872,14 @@ case "${1:-}" in
 						sleep 0.5; i=$((i + 1))
 					done
 					start-stop-daemon --start --quiet --background --make-pidfile --pidfile "$relay_pid" --exec /usr/bin/alsaloop -- \
-						-C hw:Loopback,1,0 -P "plug:'bluealsa:DEV=$t,PROFILE=a2dp'" -f S16_LE -c 2 -r 48000 -t 200000 -S 0 -z >/dev/null 2>&1 || true
+						-C hw:Loopback,1,0 -P "plug:'bluealsa:DEV=$t,PROFILE=a2dp'" -f S16_LE -c 2 -r 48000 -t $((lat * 1000)) -S 0 -z >/dev/null 2>&1 || true
 					sleep 1
 					kill -0 "$(cat "$relay_pid" 2>/dev/null)" 2>/dev/null && relay=1
 				fi
 				if [ $relay = 1 ]; then
 					cat > /etc/asound.conf.new <<-EOF
 					# Cheip OS: sound goes to Bluetooth $t
-					# relayed: dmix on the loopback, alsaloop to BlueALSA
+					# relayed: dmix on the loopback, alsaloop to BlueALSA, latency $lat ms
 					defaults.bluealsa.device "$t"
 					defaults.bluealsa.profile "a2dp"
 					pcm.cheipmix {
