@@ -1233,6 +1233,14 @@ class App(Gtk.Application):
     def do_startup(self):
         Gtk.Application.do_startup(self)
         st = Gtk.Settings.get_default()
+        # Pages at 96 DPI, like every phone browser: with no font DPI set
+        # (-1 without a settings portal) WebKit zooms each page by the
+        # monitor's DPI / 96, and the compositor's 62x110 mm for 360x640
+        # points is 148 DPI. The first tab, made before the window was on
+        # the screen, stayed at 1x; every tab made later came out 1.54x
+        # (devicePixelRatio 3.08, 233 CSS px wide: 11/12). zoom_level hides
+        # this factor, so the 100% reset in on_load never saw it
+        st.set_property("gtk-xft-dpi", 96 * 1024)
         try:
             st.set_property("gtk-interface-color-scheme", Gtk.InterfaceColorScheme.DARK)
         except Exception:
