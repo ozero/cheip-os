@@ -26,10 +26,10 @@ steps are in [README.md](README.md).
   on the phone (overclock/deep-sleep switch, kernel update). The 636 needs a
   shared hook to keep the BL-5H charger values after that run; the device tree
   built by `dtb.py` and `--charger` are correct.
-- **Device files waiting for shared hooks:** the phone daemon, XTRA helper,
-  SIM activation/SSD decrypt scripts are installed by the device package, but
-  their callers in `cheip-shell` / `cheip-firmware` are separate shared
-  changes and are not in the stable integration branch yet.
+- **Device files waiting for shared hooks:** the modem setup, phone daemon,
+  XTRA helper and SIM activation/SSD decrypt scripts are installed by the
+  device package, but their callers in `cheip-shell` / `cheip-firmware` are
+  separate shared changes and are not in the stable integration branch yet.
 - **Deep sleep and experiments:** `cheip_wake`/`cheip_idle`/`cheip_plug`/
   `cheip_fwcache`, device power safety nets, the USB cable wake (kernel patch
   0019), Japanese input and the camera ISP are in the fork's experimental
