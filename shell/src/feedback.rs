@@ -183,6 +183,11 @@ mod imp {
                 if let Ok(a) = gst::ElementFactory::make(&name).build() {
                     pb.set_property("audio-sink", &a);
                 }
+            } else if let Some(dev) = crate::system::system_sound_device() {
+                // past the media volume: the volume given here is the whole of it
+                if let Ok(a) = gst::ElementFactory::make("alsasink").property("device", dev).build() {
+                    pb.set_property("audio-sink", &a);
+                }
             }
             if pb.set_state(gst::State::Playing).is_err() {
                 return;
