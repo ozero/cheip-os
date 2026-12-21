@@ -10,8 +10,16 @@ radio has been on once they no longer help until the next restart:
   2. usage preference "data centric": the default, voice centric, gives up
      LTE on a network with no 2G/3G for calls. Calls over 2G/3G, where a
      network still has them, stay possible
+  3. LTE only, when the SIM's home network is Japanese (MCC 440/441): Japan
+     has no 2G and its 3G is closing, so looking for them only wakes the
+     phone (signal and registration notices while it sleeps). A foreign SIM,
+     or one whose home network cannot be read, keeps the modem's modes.
+     This one also works with the radio on, and at boot the modem may need
+     half a minute before it knows the home network: a run of its own
+     (--lte-only) waits up to 2 minutes for it, not holding up the rest
 
-Exit codes: 0 done or nothing to do, 1 the modem refused something.
+Exit codes: 0 done or nothing to do, 1 the modem refused something (for 3,
+in the --lte-only run).
 """
 import argparse
 import configparser
@@ -21,6 +29,7 @@ import re
 import struct
 import subprocess
 import sys
+import time
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 
@@ -29,8 +38,13 @@ SIM_ACTIVATE = "/usr/libexec/cheip/cheip-sim-activate"
 
 QMI_SVC_NAS = 0x03
 QMI_NAS_SET_SYSTEM_SELECTION_PREFERENCE = 0x0033
+QMI_NAS_GET_HOME_NETWORK = 0x0025
+TLV_MODE_PREFERENCE = 0x11
 TLV_USAGE_PREFERENCE = 0x21
+TLV_HOME_NETWORK = 0x01
+MODE_LTE = 0x0010
 USAGE_DATA_CENTRIC = 2
+JAPAN_MCC = (440, 441)
 
 
 def saved_gsm(folder=CONNECTIONS):
@@ -70,21 +84,84 @@ def set_profile(device, arg):
     return r.returncode == 0
 
 
-def set_data_centric(device):
+def nas_call(device, msg, payload=b""):
+    """One NAS request through qmi-proxy: its TLVs, or None if the modem refused"""
     loader = SourceFileLoader("cheip_sim_activate", SIM_ACTIVATE)
     sim = module_from_spec(spec_from_loader(loader.name, loader))
     loader.exec_module(sim)
     with sim.QmiUimClient(device) as q:
         got = q._send_recv(sim.QMI_SVC_CTL, 0, sim.QMI_CTL_ALLOC_CID, sim.tlv(0x01, bytes([QMI_SVC_NAS])))
         if sim.qmi_result(got)[0] != 0 or 0x01 not in got:
-            return False
+            return None
         cid = got[0x01][1]
         try:
-            res = q._send_recv(QMI_SVC_NAS, cid, QMI_NAS_SET_SYSTEM_SELECTION_PREFERENCE,
-                               sim.tlv(TLV_USAGE_PREFERENCE, struct.pack("<I", USAGE_DATA_CENTRIC)))
-            return sim.qmi_result(res)[0] == 0
+            res = q._send_recv(QMI_SVC_NAS, cid, msg, payload)
+            return res if sim.qmi_result(res)[0] == 0 else None
         finally:
             q._send_recv(sim.QMI_SVC_CTL, 0, sim.QMI_CTL_RELEASE_CID, sim.tlv(0x01, bytes([QMI_SVC_NAS, cid])))
+
+
+def tlv(t, v):
+    return struct.pack("<BH", t, len(v)) + v
+
+
+def set_data_centric(device):
+    return nas_call(device, QMI_NAS_SET_SYSTEM_SELECTION_PREFERENCE,
+                    tlv(TLV_USAGE_PREFERENCE, struct.pack("<I", USAGE_DATA_CENTRIC))) is not None
+
+
+def parse_home_mcc(tlvs):
+    """The MCC in NAS Get Home Network's answer (mcc, mnc, description)"""
+    raw = tlvs.get(TLV_HOME_NETWORK, b"")
+    return struct.unpack_from("<H", raw)[0] if len(raw) >= 4 else None
+
+
+def home_mcc(device, tries=15, pause=2.0):
+    """The SIM's home MCC; at boot the modem may not have read the SIM yet
+    (one boot on the 636 still had not after 5 tries, 19 Dec 2026)"""
+    for n in range(tries):
+        if n:
+            time.sleep(pause)
+        try:
+            got = nas_call(device, QMI_NAS_GET_HOME_NETWORK)
+        except Exception:
+            continue
+        mcc = parse_home_mcc(got) if got else None
+        if mcc is not None:
+            print(f"modem setup: home network read on try {n + 1}", file=sys.stderr)
+            return mcc
+    print(f"modem setup: home network not read in {tries} tries", file=sys.stderr)
+    return None
+
+
+def wants_lte_only(mcc):
+    return mcc in JAPAN_MCC
+
+
+def lte_only_payload():
+    return tlv(TLV_MODE_PREFERENCE, struct.pack("<H", MODE_LTE))
+
+
+def set_lte_only(device):
+    return nas_call(device, QMI_NAS_SET_SYSTEM_SELECTION_PREFERENCE, lte_only_payload()) is not None
+
+
+def spawn_lte_only(device):
+    """Step 3 in a run of its own, not waited for; its lines go to the same log"""
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--lte-only", "-d", device],
+                     stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def lte_only(device):
+    # the MCC is not printed: with the MNC it says which operator the SIM is
+    mcc = home_mcc(device, tries=60)
+    if mcc is None:
+        print("modem setup: home network unknown, modes stay")
+        return True
+    if not wants_lte_only(mcc):
+        print("modem setup: home network not in Japan, modes stay")
+        return True
+    return step("4G only", set_lte_only, device)
 
 
 def step(name, call, *args):
@@ -101,15 +178,21 @@ def step(name, call, *args):
 def main():
     ap = argparse.ArgumentParser(description="Prepare the Lumia 636 modem before its radio goes on")
     ap.add_argument("-d", "--device", default="/dev/wwan0qmi0")
-    device = ap.parse_args().device
+    ap.add_argument("--lte-only", action="store_true", help="only step 3, waiting for the home network")
+    a = ap.parse_args()
+    device = a.device
     if not os.path.exists(device):
         print(f"modem setup: {device} not found")
         return 0
+    if a.lte_only:
+        return 0 if lte_only(device) else 1
     arg = profile_arg(saved_gsm())
     if arg is None:
         print("modem setup: no usable saved APN, the modem keeps its own")
     ok = arg is None or step("APN", set_profile, device, arg)
-    return 0 if step("data centric", set_data_centric, device) and ok else 1
+    ok = step("data centric", set_data_centric, device) and ok
+    spawn_lte_only(device)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

@@ -2,10 +2,12 @@
 import contextlib
 import io
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 
@@ -74,6 +76,90 @@ class Log(unittest.TestCase):
             self.assertFalse(m.step("APN", slow))
         self.assertIn("TimeoutExpired", err.getvalue())
         self.assertNotIn("secret", err.getvalue())
+
+
+class LteOnly(unittest.TestCase):
+    def test_japanese_home_networks(self):
+        self.assertTrue(m.wants_lte_only(440))
+        self.assertTrue(m.wants_lte_only(441))
+        self.assertFalse(m.wants_lte_only(222))
+        self.assertFalse(m.wants_lte_only(None))
+
+    def test_mode_preference_tlv(self):
+        self.assertEqual(m.lte_only_payload(), bytes([0x11, 0x02, 0x00, 0x10, 0x00]))
+
+    def test_reads_the_home_mcc(self):
+        self.assertEqual(m.parse_home_mcc({0x01: struct.pack("<HHB", 440, 11, 0)}), 440)
+        self.assertIsNone(m.parse_home_mcc({}))
+        self.assertIsNone(m.parse_home_mcc({0x01: struct.pack("<H", 440)}))
+
+
+class HomeNetwork(unittest.TestCase):
+    def test_waits_for_the_sim(self):
+        # at boot the modem answers "unknown" for a while after the SIM is
+        # activated: one boot on the 636 (19 Dec 2026) still did after 5 tries
+        answers = [None] * 9 + [{0x01: struct.pack("<HHB", 440, 11, 0)}]
+        err = io.StringIO()
+        with mock.patch.object(m, "nas_call", side_effect=answers), \
+                mock.patch.object(m.time, "sleep") as sleep, contextlib.redirect_stderr(err):
+            self.assertEqual(m.home_mcc("/dev/x"), 440)
+        self.assertEqual(sleep.call_count, 9)
+        self.assertIn("home network read on try 10", err.getvalue())
+
+
+class Main(unittest.TestCase):
+    def run_main(self, mcc, lte_ok=True, lte_run=True):
+        with tempfile.NamedTemporaryFile() as dev, \
+                mock.patch.object(sys, "argv", ["cheip-modem-setup", "-d", dev.name] + (["--lte-only"] if lte_run else [])), \
+                mock.patch.object(m, "saved_gsm", return_value={"apn": "example.jp"}), \
+                mock.patch.object(m, "set_profile", return_value=True) as profile, \
+                mock.patch.object(m, "set_data_centric", return_value=True), \
+                mock.patch.object(m, "home_mcc", return_value=mcc) as home, \
+                mock.patch.object(m, "set_lte_only", return_value=lte_ok) as lte, \
+                mock.patch.object(m, "spawn_lte_only") as spawn:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = m.main()
+            self.device = dev.name
+        self.profile, self.home, self.spawn = profile, home, spawn
+        return rc, out.getvalue().splitlines(), lte
+
+    def test_main_hands_lte_only_to_a_background_run(self):
+        # 4G only needs no radio off, and the home network may take a while
+        # at boot: APN and usage are written, then a run of its own waits
+        rc, lines, lte = self.run_main(440, lte_run=False)
+        self.spawn.assert_called_once_with(self.device)
+        self.home.assert_not_called()
+        lte.assert_not_called()
+        self.assertIn("modem setup: data centric: ok", lines)
+        self.assertEqual(rc, 0)
+
+    def test_lte_only_run_waits_two_minutes(self):
+        self.run_main(440)
+        self.home.assert_called_once_with(self.device, tries=60)
+        self.profile.assert_not_called()
+
+    def test_main_sets_lte_only_in_japan(self):
+        rc, lines, lte = self.run_main(440)
+        lte.assert_called_once()
+        self.assertIn("modem setup: 4G only: ok", lines)
+        self.assertEqual(rc, 0)
+        rc, lines, _ = self.run_main(441, lte_ok=False)
+        self.assertIn("modem setup: 4G only: refused", lines)
+        self.assertEqual(rc, 1)
+
+    def test_main_leaves_modes_alone_abroad(self):
+        rc, lines, lte = self.run_main(222)
+        lte.assert_not_called()
+        self.assertIn("modem setup: home network not in Japan, modes stay", lines)
+        self.assertFalse(any("222" in l for l in lines))
+        self.assertEqual(rc, 0)
+
+    def test_main_home_network_unknown(self):
+        rc, lines, lte = self.run_main(None)
+        lte.assert_not_called()
+        self.assertIn("modem setup: home network unknown, modes stay", lines)
+        self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":
