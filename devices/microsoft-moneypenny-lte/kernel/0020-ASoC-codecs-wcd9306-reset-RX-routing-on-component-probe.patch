@@ -1,0 +1,38 @@
+From: ozero <139508+ozero@users.noreply.github.com>
+Subject: [PATCH] ASoC: codecs: wcd9306: reset the RX routing on component probe
+
+The component probe empties the SLIMbus channel lists of the DAIs and
+resets the TX routing, but kept rx_port_value. When the card is bound
+again the "SLIM RXn MUX" controls therefore still read AIF1_PB while no
+RX channel is on the AIF1 playback list, and writing AIF1_PB again (the
+UCM profile does) returns early as no change. Playback then fails in
+hw_params with "no SLIMbus port routed to this DAI" until the controls
+are set to ZERO and back.
+
+Found on a Lumia 636 (RM-1027, 6.16.12, 2026-12-19): after the sound
+card was unbound and bound, a call had the microphone but no earpiece
+sound. Reset rx_port_value with the lists, as tx_port_value already is.
+
+diff --git a/sound/soc/codecs/wcd9306.c b/sound/soc/codecs/wcd9306.c
+index 995f52c..98f59de 100644
+--- a/sound/soc/codecs/wcd9306.c
++++ b/sound/soc/codecs/wcd9306.c
+@@ -2326,8 +2326,17 @@ static int wcd9306_codec_probe(struct snd_soc_component *component)
+ 
+ 	for (i = 0; i < NUM_CODEC_DAIS; i++)
+ 		INIT_LIST_HEAD(&wcd->dai[i].slim_ch_list);
+-	for (i = 0; i < WCD9306_RX_MAX; i++)
++	/*
++	 * The component is probed again when the card is bound again: the
++	 * channel lists start empty here, so the RX routing the mixer
++	 * controls report must start empty too. Otherwise setting a control
++	 * to the value it still shows changes nothing and its channel is
++	 * never routed again.
++	 */
++	for (i = 0; i < WCD9306_RX_MAX; i++) {
+ 		INIT_LIST_HEAD(&wcd->rx_chs[i].list);
++		wcd->rx_port_value[i] = 0;
++	}
+ 	for (i = 0; i < WCD9306_TX_MAX; i++) {
+ 		INIT_LIST_HEAD(&wcd->tx_chs[i].list);
+ 		wcd->tx_port_value[i] = -1;

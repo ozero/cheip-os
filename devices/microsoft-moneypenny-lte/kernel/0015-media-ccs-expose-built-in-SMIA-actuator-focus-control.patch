@@ -1,0 +1,78 @@
+From: ozero <139508+ozero@users.noreply.github.com>
+Subject: [PATCH] media: ccs: expose built-in SMIA AF actuator via V4L2_CID_FOCUS_ABSOLUTE
+
+Some SMIA 1.0 camera modules (such as the Toshiba 0x0c-563a 5 MP module on
+the Lumia 636) integrate the VCM autofocus controller inside the sensor at
+the sensor's own I2C address: ACTUATOR_CAPABILITY (0x1b04) is non-zero,
+AF_DEVICE_ADDRESS (0x1b42) matches the sensor address, and
+FOCUS_CHANGE_ADDRESS (0x1b44) points to the 16-bit focus_change /
+focus_change_control register pair (0x0d80 / 0x0d82).
+
+Probe those SMIA capability registers during control initialization and,
+when present, expose V4L2_CID_FOCUS_ABSOLUTE (0..1023) on the pixel array
+subdevice so userspace can drive autofocus without raw I2C access.
+
+--- a/drivers/media/i2c/ccs/ccs.h
++++ b/drivers/media/i2c/ccs/ccs.h
+@@ -237,6 +237,7 @@
+ 	u16 embedded_end;
+ 	u16 image_start; /* image data start line */
+ 	u16 visible_pixel_start; /* start pixel of the visible image */
++	u16 focus_change_addr; /* SMIA built-in actuator focus_change register */
+ 
+ 	bool streaming;
+ 	bool dev_init_done;
+--- a/drivers/media/i2c/ccs/ccs-core.c
++++ b/drivers/media/i2c/ccs/ccs-core.c
+@@ -783,6 +783,20 @@
+ 		rval = 0;
+ 
+ 		break;
++	case V4L2_CID_FOCUS_ABSOLUTE:
++		if (!sensor->focus_change_addr) {
++			rval = -EINVAL;
++			break;
++		}
++		rval = ccs_write_addr(sensor,
++				      CCI_REG16(sensor->focus_change_addr),
++				      ctrl->val);
++		if (!rval)
++			rval = ccs_write_addr(
++				sensor,
++				CCI_REG16(sensor->focus_change_addr + 2), 1);
++
++		break;
+ 	default:
+ 		rval = -EINVAL;
+ 	}
+@@ -988,6 +1002,30 @@
+ 				     ARRAY_SIZE(ccs_test_patterns) - 1,
+ 				     0, 0, ccs_test_patterns);
+ 
++	/*
++	 * Cheip: expose SMIA built-in linear actuator (e.g. Toshiba 0x0c-563a
++	 * on Lumia 636: 0x1b04 cap, 0x1b42 af_addr == sensor, 0x1b44 focus_change)
++	 */
++	{
++		u32 act_cap = 0, af_addr = 0, focus_addr = 0;
++
++		if (!ccs_read_addr(sensor, SMIAPP_REG_U8_ACTUATOR_CAPABILITY,
++				   &act_cap) && act_cap &&
++		    !ccs_read_addr(sensor, SMIAPP_REG_U8_AF_DEVICE_ADDRESS,
++				   &af_addr) && (af_addr >> 1) == client->addr &&
++		    !ccs_read_addr(sensor, SMIAPP_REG_U16_FOCUS_CHANGE_ADDRESS,
++				   &focus_addr) && focus_addr) {
++			sensor->focus_change_addr = focus_addr;
++			v4l2_ctrl_new_std(&sensor->pixel_array->ctrl_handler,
++					  &ccs_ctrl_ops,
++					  V4L2_CID_FOCUS_ABSOLUTE,
++					  0, 1023, 1, 0);
++			dev_info(&client->dev,
++				 "SMIA built-in AF actuator at reg 0x%04x\n",
++				 focus_addr);
++		}
++	}
++
+ 	if (sensor->pixel_array->ctrl_handler.error) {
+ 		dev_err(&client->dev,
+ 			"pixel array controls initialization failed (%d)\n",

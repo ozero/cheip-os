@@ -1,0 +1,36 @@
+From: ozero <139508+ozero@users.noreply.github.com>
+Subject: [PATCH] media: camss: allow VB2 non-coherent cache hints and shorten ccs autosuspend
+
+Enable V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS (q->allow_cache_hints = 1) on
+qcom-camss capture queues so userspace can request V4L2_MEMORY_FLAG_NON_COHERENT
+cached CMA buffers (with automatic dma_sync_sgtable_for_cpu/device cache
+maintenance). On ARMv7 without an IOMMU this eliminates uncached DRAM latency
+during CPU RAW10 reads (2.6x faster preview and ~5x faster burst merge).
+
+Also lower the ccs sensor runtime PM autosuspend delay from 1000 ms to 50 ms
+so switching from 2x2 binned preview to 1x1 full-resolution still capture
+power-cycles the Toshiba 0x0c-563a sensor cleanly without a 1 second stall.
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -717,6 +717,7 @@ int msm_video_register(struct camss_video *video, struct v4l2_device *v4l2_dev,
+ 	q->ops = &msm_video_vb2_q_ops;
+ 	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 	q->io_modes = VB2_DMABUF | VB2_MMAP | VB2_READ;
++	q->allow_cache_hints = 1;
+ 	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+ 	q->buf_struct_size = sizeof(struct camss_buffer);
+ 	q->dev = video->camss->dev;
+diff --git a/drivers/media/i2c/ccs/ccs-core.c b/drivers/media/i2c/ccs/ccs-core.c
+--- a/drivers/media/i2c/ccs/ccs-core.c
++++ b/drivers/media/i2c/ccs/ccs-core.c
+@@ -3602,7 +3602,7 @@ static int ccs_probe(struct i2c_client *client)
+ 	if (rval < 0)
+ 		goto out_disable_runtime_pm;
+ 
+-	pm_runtime_set_autosuspend_delay(&client->dev, 1000);
++	pm_runtime_set_autosuspend_delay(&client->dev, 50);
+ 	pm_runtime_use_autosuspend(&client->dev);
+ 	pm_runtime_put_autosuspend(&client->dev);
+ 
