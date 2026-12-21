@@ -752,4 +752,21 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
   - 参考: 同じ LPSS が起きていた状態で `aplay -D cheipsystem` の 2 s 無音 (drain と timeout) を試したが、新しい `not expecting rsp` は出なかった。LPSS が眠っている状態からの再生の比較は未実施。
 - 次の見立て: `q6asm_dai_trigger` の STOP が `CMD_EOS` (0x10bdb) を投げ、`q6asm_stream_callback` が EOS の basic response を「not expecting rsp」で扱っている。カーネル 6.16.12 の `q6asm-dai` は、2026 年に上流へ入った state 管理の修正 (close を RUNNING のときだけにする、trigger/event で state を変えない、prepare の state チェック) より前のコード。まずキャプチャ終了後に ADSP が眠らない原因をこの経路で確かめ、モジュールを差し替えて試す (固まるおそれがあるので、持ち主に説明して OK のあと)。
 
+### 2026-12-21 深夜: ADSP が音のあと眠らない原因は SLIMbus の stream 終了だった
+
+- 端末の状態: Lumia 636 (RM-1027)、カーネル 6.16.12-r6039。シェルの起動時の `aplay -D cheipmedia` が音を鳴らした直後から ADSP (LPSS) が起きたままになる。`/tmp/aplay-skip.log` で起動時の `aplay` を止めると、音声カードが来ても LPSS は眠ったまま (`Shutdown count` が増え、`Last shutdown` > `Last bringup req`) だった。これで音声の何かが原因だと確定した。
+- 切り分け (無音、`hw:L735,0` を Python ctypes の libasound で操作):
+  - `snd_pcm_open` → `close` だけ: LPSS は眠ったまま。
+  - `snd_pcm_set_params` (= prepare) → `close` (trigger なし): ASM/ADM/AFE の開始と終了はすべて送られたが、LPSS は **眠った** (`Shutdown count` 10→12、`Last shutdown` > `Last bringup req`)。
+  - `q6asm_dai_trigger` の START/STOP を何もしないテストモジュールにしても、`writei` + `start` → `close` で LPSS は **起きたまま** (ASM の RUN/WRITE/EOS は原因ではない)。
+  - 逆に `wcd9306_trigger` (codec の SLIMbus stream の prepare/enable/disable/unprepare) を何もしないテストモジュールにすると、`aplay` のあと LPSS は **眠った** (`Shutdown count` 20→22、`Last shutdown` > `Last bringup req`)。
+- 原因: `drivers/slimbus/qcom-ngd-ctrl.c` は `enable_stream` コールバックを持つのに `disable_stream` を持っていない。SLIMbus stream を止めるときに汎用の deactivate メッセージが使われ、Qualcomm NGD のチャンネルがきれいに外れないため、ADSP の音声側が眠れなくなっていた。上流には 2026-10-02 の `099460e42aa8` "slimbus: qcom-ngd-ctrl: Implement disable_stream callback" があり、`SLIM_USR_MC_CHAN_CTRL` (REMOVE) と `SLIM_USR_MC_RECONFIG_NOW` を送る `qcom_slim_ngd_disable_stream()` を追加している。6.16.12 にはこの修正が入っていない。
+- 直し: `rm1027-callsms` `efe9252` (ほかの枝にも cherry-pick: deepsleep `82df7b8`、plugwake `29ea5db`、shell-all `0bc00c2`、jack `77472e7`) で上流の修正を `kernel/0021-slimbus-qcom-ngd-ctrl-implement-disable-stream-callback.patch` に backport し、作ったモジュール `kernel/prebuilt/6.16.12/slim-qcom-ngd-ctrl.ko` (sha256 `1378bb7b…`) を入れた。端末では `/lib/modules/6.16.12/extra/cheip/slim-qcom-ngd-ctrl.ko` に置き、`depmod -a` で `modinfo` がそちらを指すことを確認した (元の `/lib/modules/6.16.12/kernel/drivers/slimbus/slim-qcom-ngd-ctrl.ko.zst` は `/var/lib/cheip/slim-qcom-ngd-ctrl.ko.zst.orig` に残した)。テスト用に入れ替えた `q6adm.ko` / `q6asm-dai.ko` / `snd-soc-wcd9306.ko` はすべて元に戻した (q6adm の `src_port` を実ポート番号にする案と、EOS の完了を待つ案は、どちらも LPSS が眠らないので原因ではなかった)。
+- 確認 (再起動後、シェルの `aplay` は元の実物、12:51 UTC 以降):
+  - 起動時のシェルの `aplay`: LPSS `Last shutdown @ 3988436274` > `Last bringup req @ 3988420499`、`Shutdown count: 24` = **眠った**。
+  - 無音の再生 (`aplay -D cheipmedia ... /dev/null`): 3 s 後・28 s 後とも `Last shutdown @ 5015330772` > `Last bringup req @ 5015315127`、`Shutdown count: 26` = **眠った**。
+  - 無音のキャプチャ (`arecord -D plughw:L735,1 -f S16_LE -c 1 -r 16000 -d 2 /dev/null`): 3 s 後・28 s 後とも `Last shutdown @ 5591677788` > `Last bringup req @ 5549433138`、`Shutdown count: 27` = **眠った**。
+  - カーネルログの `q6asm-dai ... command[0x10bdb] not expecting rsp` はキャプチャの終わりにまだ 1 行出る (EOS の basic response を q6asm が知らないだけ。眠りには影響しない。上流の `a354f030dbce` / `8a066a81ee0c` 相当の response 破棄は今回は入れていない)。
+- 残り: 通話 (発信・着信、自分で切る/相手が切る) のあとに LPSS が眠るかは持ち主の通話テストで確かめる。IMS の REGISTER timeout 後の再登録失敗はまだ直していない。
+
 
