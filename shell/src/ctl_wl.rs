@@ -199,6 +199,31 @@ fn prewarm_android() {
     });
 }
 
+/// How readily the kernel closes an app the shell starts when memory runs
+/// out: before the services that keep the phone online (dbus,
+/// NetworkManager, ModemManager, the call daemon, the USB link: -900) and
+/// the shell (-800). The shell's -800 is inherited by a child, so without
+/// this the browser's engine was among the last things killed and a heavy
+/// page took Wi-Fi, mobile data and dbus with it (20/12, Lumia 636:
+/// NetworkManager, wpa_supplicant, qmi-proxy, cheip-phone and the system
+/// bus killed, WebKit kept).
+pub const APP_OOM_SCORE_ADJ: u16 = 300;
+
+/// The command that starts an app: a small sh sets its own oom_score_adj
+/// and then becomes the app (exec), so every process the app starts
+/// inherits the value. Raising it needs no privilege, but it cannot be
+/// written between fork and exec: the shell is not dumpable (the key of
+/// the saved passwords), which makes its /proc files, and those of a
+/// forked copy, root's until exec (checked on the 636: 300 never took)
+pub fn app_command(prog: &str) -> std::process::Command {
+    let mut c = std::process::Command::new("/bin/sh");
+    c.arg("-c")
+        .arg(format!("echo {APP_OOM_SCORE_ADJ} > /proc/self/oom_score_adj 2>/dev/null; exec \"$@\""))
+        .arg("sh")
+        .arg(prog);
+    c
+}
+
 /// An Android window is on screen (never frozen under it)
 static ANDROID_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -209,7 +234,7 @@ pub fn open_url(ui: &AppWindow, url: &str) {
     let socket = WL.with(|w| w.borrow().handle.as_ref().map(|h| h.socket.clone()));
     let Some(socket) = socket else { return };
     let running = WL.with(|w| w.borrow().windows.contains_key("browser"));
-    let _ = std::process::Command::new(prog)
+    let _ = app_command(prog)
         .args(if running && !prog.ends_with("cheip-web") { vec!["--new-tab", url] } else { vec![url] })
         .env("XDG_RUNTIME_DIR", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/0".into()))
         .env("WAYLAND_DISPLAY", &socket)
@@ -1103,11 +1128,11 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
     };
     let mut c = match &boxed {
         Some(b) => {
-            let mut c = std::process::Command::new("bwrap");
+            let mut c = app_command("bwrap");
             c.args(b).arg("--").arg(prog);
             c
         }
-        None => std::process::Command::new(prog),
+        None => app_command(prog),
     };
     c.args(args);
     c.env("WAYLAND_DISPLAY", &socket)
