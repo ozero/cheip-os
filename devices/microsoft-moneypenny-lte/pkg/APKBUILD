@@ -1,7 +1,7 @@
 # Device files for Cheip OS on the Lumia 636 (RM-1027, microsoft-moneypenny-lte)
 pkgname=cheip-device-microsoft-moneypenny-lte
 pkgver=0.2
-pkgrel=4
+pkgrel=5
 pkgdesc="Cheip OS: Lumia 636 (microsoft-moneypenny-lte) device files"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"

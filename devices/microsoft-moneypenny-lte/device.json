@@ -21,13 +21,15 @@
     "vibration",
     "suspend",
     "power-key",
-    "volume-keys"
+    "volume-keys",
+    "backlight",
+    "mobile-data",
+    "headphones"
   ],
   "missing": [
-    "modem",
     "camera",
-    "backlight"
+    "voice-calls"
   ],
   "install": "lumia-sd",
-  "notes": "Looking for a maintainer: the porter cannot promise to test new releases. RM-1027 (TD-LTE, China), MSM8926 (Snapdragon 400, 4x Cortex-A7), 1 GB RAM, Adreno 305, 480x854. The Lumia 630/635/636/638 board (moneypenny) on the Lumia 735's SoC: same kernel, BootShim and lk1st as the 735, only the device tree differs (dtb.py). Cannot be used before #180: the setup's button is outside the screen. Landscape the right way up needs #181. Checked on 0.6.34 and 0.6.35 with the maintainer's own shell builds (README.md says which on which); the official 0.6.42 image with this tree starts and shows the setup. Battery level is estimated from the PMIC's battery voltage, as on the 735 (no fuel gauge driver). Sound: the speaker plays through the 735's sound card (\"Lumia 735\"), which registers about 80 seconds after boot on 0.6.42; headphone jack and microphone not tested. Vibration: the motor runs from PMIC LDO28 (regulator-haptic). Automatic sleep: cheip-sleep in this device's own package (pkg/), checked on 0.6.35 with a shell built from 0.6.42; the power key and alarms wake it. Brightness slider (#184) and camera work with the maintainer's own kernel and shell changes (0.6.35), not in the official system yet; so does mobile data (cheip-modem-setup in pkg/), without calls. No automatic brightness, there is no light sensor. Sensors: KX022 accelerometer only; the proximity sensor is the touchscreen's (Windows driver), none under Linux. Other moneypenny models (630/635/638) are untested; the 630 is MSM8226 and needs its own tree."
+  "notes": "Looking for a maintainer: the porter cannot promise to test new releases. RM-1027 (TD-LTE, China), MSM8926 (Snapdragon 400, 4x Cortex-A7), 1 GB RAM, Adreno 305, 480x854. The Lumia 630/635/636/638 board (moneypenny) on the Lumia 735's SoC: same kernel, BootShim and lk1st as the 735, only the device tree differs (dtb.py). Needs the shared panel-size (#180) and auto-rotate (#181) changes, which are in this build. Battery level is estimated from the PMIC's battery voltage, as on the 735 (no fuel gauge driver). Sound: the speaker plays through the 735's sound card (\"Lumia 735\"), which registers about 80 seconds after boot. Headphones: cheip-jack moves the sound on plug in and out (kernel 0018, 0020); plugged in at boot and during sleep not tested. Headset microphone not switched. Vibration: LDO28 (regulator-haptic). Brightness: kernel patch 0012 in this folder. Automatic sleep: cheip-sleep in this device's package (pkg/). Mobile data: cheip-modem-setup in pkg/; voice calls (VoLTE) and the rear camera are not in this build. No automatic brightness, there is no light sensor. Sensors: KX022 accelerometer only; the proximity sensor is the touchscreen's (Windows driver), none under Linux. Other moneypenny models (630/635/638) are untested."
 }
