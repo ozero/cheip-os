@@ -195,7 +195,7 @@ pub fn from_mm(out: Option<&str>) -> Fix {
 /// ModemManager when it runs the modem; without a SIM it gives up on the
 /// modem, and the GPS is asked directly (cheip-helper modem gps-on). Never
 /// both: a second LOC session made turning ModemManager's GPS on fail with
-/// "LOC service: timeout", and it stayed off (Lumia 636, 12/15)
+/// "LOC service: timeout", and it stayed off (phone, 12/15)
 pub fn location() -> Option<(f64, f64)> {
     match from_mm(mmcli(&["-m", "any", "--location-get", "-K"]).as_deref()) {
         Fix::At(a, b) => Some((a, b)),
