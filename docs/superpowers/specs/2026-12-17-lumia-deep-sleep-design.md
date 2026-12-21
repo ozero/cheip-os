@@ -742,4 +742,14 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
 - 電池: 14:51:46 に 4143 mV、19:24:10 に 3768 mV (約 4 時間 32 分で 375 mV、約 82 mV/h)。12-19 の外出 (約 110〜118 mV/h) より減りは小さい。19:35:33 に充電を開始し、記録の電池は 3817 mV。
 - **気になったこと (要修正)**: 外出中の 18:33 JST (09:33 UTC) の起床で `cheip-phone` の REGISTER refresh が 20 s でタイムアウトし (`<- REGISTER timed out`)、その後は `WDS start ims network refused, error 0xe` で再登録できない。18:33:50〜18:34:28 に `awake: a call is on` (登録中の wake lock) が 38 s 出たが、その後は 15 分ごとに再試行して失敗し続け、19:40 JST 時点でも IMS 未登録 (ModemManager は `connected`、LTE、信号 100)。LTE データと SMS は ModemManager 側で生きているが、VoLTE の発着信は登録が戻るまで使えない。原因を調べて直す。
 
+### 2026-12-21 夜: IMS の復旧と ADSP の切り分け
+
+- IMS の復旧: 19:46 JST (10:46 UTC) に `rc-service cheip-phone restart` したが、`WDS start ims network refused, error 0xe` のままで登録は戻らなかった。19:50 JST に 636 を再起動 (`reboot -f`) すると、19:51:27 JST (10:51:27 UTC) に `ims PDN up`、`*** IMS REGISTERED (expires 22200 s) ***` まで戻った。WDS の状態がモデム内に残っていたと見られる。REGISTER refresh が眠りの中でタイムアウトした後の再登録が、再起動なしで戻るように直す必要がある。
+- ADSP の調査 Step 1 (再起動で元に戻るか): 再起動の約 3 分後 (19:51:50 JST、uptime 3 分) に `qcom_rpm_master_stats/LPSS` は `Last shutdown @ 4040712637` > `Last bringup req @ 4040697784`、`Shutdown count: 7` で眠っていた。再起動で ADSP は眠る (合格)。
+- ADSP の調査 Step 2 (キャプチャ、無音): `arecord -D plughw:L735,1 -f S16_LE -c 1 -r 16000` (cheip-phone が録音に使うデバイス) で 2 s を `/dev/null` に録る 2 通りを試した。
+  - `-d 2` で最後まで読む (drain): `arecord` rc=0。カーネルログに `q6asm-dai ... command[0x10bdb] not expecting rsp` (ASM の EOS の返事)。LPSS は直前 `Shutdown count: 10`、65 s 後に `Last shutdown @ 4672407063` < `Last bringup req @ 4924952062` のままで、`Shutdown count: 10` のまま = **眠らない**。
+  - `timeout -s INT 2 arecord ...` で途中で止める (drop): `not expecting rsp` がもう 1 行増え (計 2)、LPSS は同じく眠らない。
+  - 参考: 同じ LPSS が起きていた状態で `aplay -D cheipsystem` の 2 s 無音 (drain と timeout) を試したが、新しい `not expecting rsp` は出なかった。LPSS が眠っている状態からの再生の比較は未実施。
+- 次の見立て: `q6asm_dai_trigger` の STOP が `CMD_EOS` (0x10bdb) を投げ、`q6asm_stream_callback` が EOS の basic response を「not expecting rsp」で扱っている。カーネル 6.16.12 の `q6asm-dai` は、2026 年に上流へ入った state 管理の修正 (close を RUNNING のときだけにする、trigger/event で state を変えない、prepare の state チェック) より前のコード。まずキャプチャ終了後に ADSP が眠らない原因をこの経路で確かめ、モジュールを差し替えて試す (固まるおそれがあるので、持ち主に説明して OK のあと)。
+
 
