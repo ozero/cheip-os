@@ -1,14 +1,14 @@
 # Device files for Cheip OS on the Lumia 636 (RM-1027, microsoft-moneypenny-lte)
 pkgname=cheip-device-microsoft-moneypenny-lte
 pkgver=0.2
-pkgrel=3
+pkgrel=4
 pkgdesc="Cheip OS: Lumia 636 (microsoft-moneypenny-lte) device files"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
 license="GPL-3.0-or-later"
 depends="cheip-shell"
 options="!check"
-source="cheip-sleep cheip-modem-setup cheip-sim-activate cheip-ssdtool cheip-jack cheip-jack.initd cheip-xtra"
+source="cheip-sleep cheip-modem-setup cheip-sim-activate cheip-ssdtool cheip-jack cheip-jack.initd cheip-xtra cheip-phone.initd 78-cheip-ims.rules"
 
 package() {
 	# Sleep with the screen off: the shell asks for it (ctl_sleep.rs)
@@ -27,4 +27,8 @@ package() {
 	ln -s /etc/init.d/cheip-jack "$pkgdir"/etc/runlevels/default/cheip-jack
 	# Qualcomm XTRA satellite predictions for faster GPS fixes
 	install -Dm755 "$srcdir"/cheip-xtra "$pkgdir"/usr/libexec/cheip/cheip-xtra
+	# Userspace VoLTE/IMS daemon (source in phone/; the binary is built
+	# separately and installed as /usr/libexec/cheip/cheip-phone)
+	install -Dm755 "$srcdir"/cheip-phone.initd "$pkgdir"/etc/init.d/cheip-phone
+	install -Dm644 "$srcdir"/78-cheip-ims.rules "$pkgdir"/etc/udev/rules.d/78-cheip-ims.rules
 }
