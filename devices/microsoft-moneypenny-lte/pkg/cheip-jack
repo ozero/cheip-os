@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Headphone jack of the Lumia 636: move the sound when a plug goes in or out.
+
+The WCD9306 codec driver (kernel/0018) reports the plug on its "WCD9306
+Headset Jack" input device. Plugged: playback goes to the headphones instead
+of the loudspeaker; unplugged: back to the loudspeaker. The mixer settings
+are the routing controls of the UCM profile (system/ucm/Lumia735/HiFi.conf).
+
+Only the plug moves the sound: digital volumes (RX1/RX2/RX3 Digital Volume)
+are left to the shell, and calls keep their own routing.
+"""
+import fcntl
+import glob
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+
+CARD_NAME = "Lumia 735"
+
+# UCM HiFi.conf, SectionDevice "Speaker" and "Headphones" (routing only;
+# RX3 Digital Volume is omitted so unplugging does not overwrite cheip-shell's
+# speaker level or raise it past SPK_TOP_DB)
+SPEAKER_ON = [
+    ("RX3 MIX1 INP1", "RX1"),
+    ("RX3 MIX1 INP2", "RX2"),
+    ("CLASS_H_DSM MUX", "RX_SPKR"),
+    ("SPK DRV Volume", "7"),
+    ("SPK DAC Switch", "1"),
+]
+SPEAKER_OFF = [
+    ("SPK DAC Switch", "0"),
+    ("RX3 MIX1 INP1", "ZERO"),
+    ("RX3 MIX1 INP2", "ZERO"),
+]
+HEADPHONES_ON = [
+    ("RX1 MIX1 INP1", "RX1"),
+    ("RX2 MIX1 INP1", "RX2"),
+    ("CLASS_H_DSM MUX", "RX_HPHL"),
+    ("RDAC3 MUX", "DEM2"),
+    ("HPHL DAC Switch", "1"),
+]
+HEADPHONES_OFF = [
+    ("HPHL DAC Switch", "0"),
+    ("RX1 MIX1 INP1", "ZERO"),
+    ("RX2 MIX1 INP1", "ZERO"),
+]
+
+READY_WAIT = 300        # seconds: the card registers about 2 min after boot
+SW_HEADPHONE, SW_LINEOUT = 2, 6
+EV_SW = 5
+
+
+def log(text):
+    print(time.strftime("%F %T"), text, flush=True)
+
+
+def switch_steps(headphones):
+    """Switch between speaker and headphones without letting AIF1 PB / MCLK
+    power down mid-stream.
+
+    Disconnecting all RX mixer inputs before connecting the new ones drops
+    every DAPM sink path at once, which turns MCLK off while SLIMbus is
+    streaming and leaves the running stream silent until the PCM is reopened.
+    Instead, keep the old DAC switch off before enabling the new DAC switch
+    (so both outputs never play at once), while connecting the new RX mixer
+    inputs before setting the old RX mixer inputs to ZERO.
+    """
+    if headphones:
+        # Speaker DAC off first; RX3 MIX1 (via LINEOUT1/2) keeps MCLK up
+        # until Headphones are enabled, then disconnect RX3 inputs.
+        return [SPEAKER_OFF[0]] + HEADPHONES_ON + SPEAKER_OFF[1:]
+    # Connect RX3 inputs first (SPK DAC Switch is still 0, so speaker stays
+    # silent while RX3 MIX1 keeps MCLK up), turn Headphones completely off,
+    # then enable Speaker DAC.
+    return SPEAKER_ON[:2] + HEADPHONES_OFF + SPEAKER_ON[2:]
+
+
+def amixer_script(steps):
+    return "".join(f"cset name='{name}' {value}\n" for name, value in steps)
+
+
+def card_number(cards_text):
+    """Number of the Lumia 735 card in /proc/asound/cards, None if absent"""
+    for line in cards_text.splitlines():
+        m = re.match(r"\s*(\d+)\s+\[.*\]:.*- " + re.escape(CARD_NAME) + r"\s*$", line)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def ctl_switch(card, name):
+    try:
+        p = subprocess.run(["amixer", "-c", str(card), "cget", f"name={name}"],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    if p.returncode:
+        return None
+    m = re.search(r": values=(on|off)", p.stdout)
+    return m.group(1) if m else None
+
+
+def output_state(card):
+    """Current on/off state of the speaker, headphone and earpiece DACs."""
+    return {
+        "speaker": ctl_switch(card, "SPK DAC Switch"),
+        "headphones": ctl_switch(card, "HPHL DAC Switch"),
+        "earpiece": ctl_switch(card, "DAC1 Switch"),
+    }
+
+
+def card_ready(cards_text, state):
+    """The card is there and the boot setup (cheip-firmware) has turned an
+    output path on: switching before would be undone by it"""
+    if card_number(cards_text) is None or not state:
+        return False
+    return any(v == "on" for v in state.values())
+
+
+def read_cards():
+    try:
+        with open("/proc/asound/cards") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def wait_for_card():
+    """(card number, output_state) once the sound is set up, waiting at most READY_WAIT s"""
+    end = time.monotonic() + READY_WAIT
+    while True:
+        cards = read_cards()
+        card = card_number(cards)
+        state = output_state(card) if card is not None else {}
+        if card is not None and card_ready(cards, state):
+            return card, state
+        if time.monotonic() > end:
+            if card is None:
+                sys.exit(f"cheip-jack: no {CARD_NAME} sound card")
+            log("no output path turned on by the boot setup, going on")
+            return card, state
+        time.sleep(2)
+
+
+def apply(card, steps):
+    try:
+        p = subprocess.run(["amixer", "-q", "-c", str(card), "-s"],
+                           input=amixer_script(steps),
+                           capture_output=True, text=True)
+    except OSError as e:
+        log(f"amixer: {e}")
+        return False
+    if p.returncode:
+        log(f"amixer: {p.stderr.strip()}")
+        return False
+    return True
+
+
+def find_jack():
+    for path in sorted(glob.glob("/dev/input/event*")):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        bits = bytearray(8)
+        try:
+            # EVIOCGBIT(EV_SW)
+            fcntl.ioctl(fd, (2 << 30) | (len(bits) << 16) | (0x45 << 8) | (0x20 + EV_SW), bits)
+        except OSError:
+            bits = bytearray(8)
+        if bits[0] & (1 << SW_HEADPHONE):
+            return fd
+        os.close(fd)
+    return None
+
+
+def read_jack(fd):
+    state = bytearray(8)
+    # EVIOCGSW
+    fcntl.ioctl(fd, (2 << 30) | (len(state) << 16) | (0x45 << 8) | 0x1B, state)
+    return bool(state[0] & ((1 << SW_HEADPHONE) | (1 << SW_LINEOUT)))
+
+
+def drain(fd):
+    """Drain pending input events. Returns False if the device reached EOF or failed."""
+    try:
+        while True:
+            data = os.read(fd, 4096)
+            if not data:
+                return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    card, state = wait_for_card()
+    jack = find_jack()
+    if jack is None:
+        log("no headphone jack input device (kernel without plug detection)")
+        sys.exit(0)
+
+    # Reflect the actual mixer output on start so restarts while headphones are
+    # already active (or after unplugging while stopped) stay in sync
+    plugged = state.get("headphones") == "on"
+    device_gone = False
+    try:
+        while True:
+            try:
+                now = read_jack(jack)
+            except OSError as e:
+                log(f"headphone jack input device gone: {e}")
+                device_gone = True
+                break
+            if now != plugged:
+                if apply(card, switch_steps(now)):
+                    log("headphones" if now else "speaker")
+                    plugged = now
+            try:
+                select.select([jack], [], [])
+            except InterruptedError:
+                continue
+            except OSError as e:
+                log(f"headphone jack input device gone: {e}")
+                device_gone = True
+                break
+            if not drain(jack):
+                log("headphone jack input device gone")
+                device_gone = True
+                break
+    finally:
+        try:
+            os.close(jack)
+        except OSError:
+            pass
+        if plugged and not device_gone:
+            apply(card, switch_steps(False))
+
+
+if __name__ == "__main__":
+    main()
