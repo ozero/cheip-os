@@ -236,6 +236,17 @@ impl NvmCal {
         out
     }
 
+    /// Estimate how warm/tungsten the current illuminant is along the factory
+    /// Daylight (`0.0`) -> Tungsten (`1.0`) Planckian locus in log-chromaticity space.
+    pub fn tungsten_factor(&self, wb: [f32; 2]) -> f32 {
+        let pd = [self.wb_d[0].ln(), self.wb_d[1].ln()];
+        let pa = [self.wb_a[0].ln(), self.wb_a[1].ln()];
+        let pe = [wb[0].clamp(0.5, 4.0).ln(), wb[1].clamp(0.5, 4.0).ln()];
+        let d = [pa[0] - pd[0], pa[1] - pd[1]];
+        let dd = (d[0] * d[0] + d[1] * d[1]).max(1e-6);
+        (((pe[0] - pd[0]) * d[0] + (pe[1] - pd[1]) * d[1]) / dd).clamp(0.0, 1.0)
+    }
+
     /// Constrain an estimated `(r_gain, b_gain)` gently toward the sensor's
     /// factory-calibrated Planckian locus in log-chromaticity space.
     /// Allows a ±0.12 log-unit deadzone so real-world LED/fluorescent Duv
@@ -247,7 +258,7 @@ impl NvmCal {
         let pe = [est[0].clamp(0.5, 4.0).ln(), est[1].clamp(0.5, 4.0).ln()];
         let d = [pa[0] - pd[0], pa[1] - pd[1]];
         let dd = (d[0] * d[0] + d[1] * d[1]).max(1e-6);
-        let t = (((pe[0] - pd[0]) * d[0] + (pe[1] - pd[1]) * d[1]) / dd).clamp(-0.25, 1.25);
+        let t = (((pe[0] - pd[0]) * d[0] + (pe[1] - pd[1]) * d[1]) / dd).clamp(-0.20, 1.05);
         let pl = [pd[0] + t * d[0], pd[1] + t * d[1]];
         let off = [pe[0] - pl[0], pe[1] - pl[1]];
         let dist = (off[0] * off[0] + off[1] * off[1]).sqrt();
@@ -423,11 +434,21 @@ impl Ae {
         self.exposure = exp.round() as i32;
         self.gain = (want / exp).clamp(1.0, max_gain);
         if st.neutral_n >= 32 {
-            // Closed-loop hardware AWB from neutral-midtone Cb/Cr error,
-            // targeting a subtle natural warm-neutral point (Cb=-1.8, Cr=+1.0)
-            // so indoor lighting keeps pleasant warmth while whites stay clean.
-            let r_mul = (1.0 - (st.cr_err - 1.0) / 180.0).clamp(0.88, 1.12);
-            let b_mul = (1.0 - (st.cb_err + 1.8) / 180.0).clamp(0.88, 1.12);
+            // Closed-loop hardware AWB with low-CCT atmosphere preservation:
+            // Under daylight (t_tung ~= 0) target clean neutral white (Cb=-1.5, Cr=+0.8).
+            // Under warm tungsten/restaurant lighting (t_tung -> 1), relax WB correction
+            // proportionally (sliding target toward Cb=-8.3, Cr=+3.0) so food, wood, and
+            // indoor lighting keep appetizing warmth instead of overshooting cyan/magenta.
+            let warm_on = std::env::var("CHEIP_CAM_AWB_WARM").ok().as_deref() != Some("0");
+            let t_tung = match nvm {
+                Some(c) => c.tungsten_factor(self.wb),
+                None => ((self.wb[1] / self.wb[0].max(0.5) - 1.15) / 0.85).clamp(0.0, 1.0),
+            };
+            let warm = if warm_on { ((t_tung - 0.15) / 0.85).clamp(0.0, 1.0) } else { 0.0 };
+            let tgt_cb = -1.5 - 6.8 * warm;
+            let tgt_cr = 0.8 + 2.2 * warm;
+            let r_mul = (1.0 - (st.cr_err - tgt_cr) / 180.0).clamp(0.88, 1.12);
+            let b_mul = (1.0 - (st.cb_err - tgt_cb) / 180.0).clamp(0.88, 1.12);
             let raw_wb = [(self.wb[0] * r_mul).clamp(0.85, 2.8), (self.wb[1] * b_mul).clamp(0.85, 2.9)];
             let tgt = match nvm {
                 Some(c) => c.constrain_wb(raw_wb),
@@ -2664,7 +2685,13 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
     let y0 = (h / 24) & !1;
     let y1 = (h - y0) & !1;
     let (mut lin_sum, mut clip, mut n) = (0.0f64, 0u32, 0u32);
-    let (mut cb_sum, mut cr_sum, mut nn) = (0.0f64, 0.0f64, 0u32);
+    // Two-tier luminance-weighted AWB accumulator:
+    // - Bright neutral pixels (plates, rice, white walls: Y >= 150) get 12x weight so
+    //   large mid/dark brown wooden tables cannot hijack AWB and push whites cyan.
+    // - Tight neutral window (|Cb|+|Cr| < 26) is used whenever >= 32 samples exist;
+    //   wide fallback (< 90) handles cold-start under strong 2700K tungsten casts.
+    let (mut cb_t, mut cr_t, mut wt_t, mut n_t) = (0.0f64, 0.0f64, 0.0f64, 0u32);
+    let (mut cb_w, mut cr_w, mut wt_w, mut n_w) = (0.0f64, 0.0f64, 0.0f64, 0u32);
     let mut hist = [0u32; 256];
     for y in (y0..y1).step_by(step) {
         let y_row = &nv12[y * bpl..];
@@ -2681,16 +2708,34 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
                 let uxi = x & !1;
                 let cb = uv_row[uxi] as i32 - 128;
                 let cr = uv_row[uxi + 1] as i32 - 128;
-                if cb.abs() + cr.abs() < 34 {
-                    cb_sum += cb as f64;
-                    cr_sum += cr as f64;
-                    nn += 1;
+                let chroma = cb.abs() + cr.abs();
+                if chroma < 90 {
+                    let mut wy = if yv >= 150 {
+                        12.0
+                    } else if yv >= 95 {
+                        3.0
+                    } else {
+                        1.0
+                    };
+                    // De-weight dark/midtone warm brown surfaces (wood tables, sauces)
+                    if yv < 130 && cb < -6 && cr > 4 {
+                        wy = 0.5;
+                    }
+                    cb_w += cb as f64 * wy;
+                    cr_w += cr as f64 * wy;
+                    wt_w += wy;
+                    n_w += 1;
+                    if chroma < 26 {
+                        cb_t += cb as f64 * wy;
+                        cr_t += cr as f64 * wy;
+                        wt_t += wy;
+                        n_t += 1;
+                    }
                 }
             }
         }
     }
     let n_f = n.max(1) as f64;
-    let nn_f = nn.max(1) as f64;
     let p96_target = ((n as u64 * 96) / 100) as u32;
     let mut acc = 0u32;
     let mut p96_bin = 255usize;
@@ -2701,13 +2746,20 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
             break;
         }
     }
+    let (cb_err, cr_err, neutral_n) = if n_t >= 32 && wt_t > 0.0 {
+        ((cb_t / wt_t) as f32, (cr_t / wt_t) as f32, n_t)
+    } else if wt_w > 0.0 {
+        ((cb_w / wt_w) as f32, (cr_w / wt_w) as f32, n_w)
+    } else {
+        (0.0, 0.0, 0)
+    };
     Nv12Stats {
         lin_luma: (lin_sum / n_f) as f32,
         p96_luma: lut[p96_bin],
         clipped: clip as f32 / n_f as f32,
-        cb_err: if nn > 0 { (cb_sum / nn_f) as f32 } else { 0.0 },
-        cr_err: if nn > 0 { (cr_sum / nn_f) as f32 } else { 0.0 },
-        neutral_n: nn,
+        cb_err,
+        cr_err,
+        neutral_n,
     }
 }
 
@@ -5115,5 +5167,77 @@ mod tests {
         assert!((nv12[uv_off + 5 * w + 10 * 2] as i32 - 128).abs() <= 1);
         // Real half-height blue object untouched
         assert_eq!(nv12[uv_off + 5 * w + 20 * 2], 153);
+    }
+
+    #[test]
+    fn awb_nv12_preserves_tungsten_warmth_and_resists_brown_wood() {
+        // 1. Bright-neutral weighting: a frame that is 75% warm-brown wood (Y=85, Cb=-14, Cr=+10)
+        //    and 25% bright white plate (Y=200, Cb=+4, Cr=-4) must be dominated by the plate,
+        //    not hijacked by the brown wood.
+        let (w, h) = (128, 128);
+        let mut nv12 = vec![0u8; w * h * 3 / 2];
+        let uv_off = w * h;
+        for y in 0..h {
+            let is_plate = y < h / 4;
+            for x in 0..w {
+                nv12[y * w + x] = if is_plate { 200 } else { 85 };
+            }
+        }
+        for y in 0..(h / 2) {
+            let is_plate = y < h / 8;
+            for x in 0..(w / 2) {
+                nv12[uv_off + y * w + x * 2] = if is_plate { 132 } else { 114 };
+                nv12[uv_off + y * w + x * 2 + 1] = if is_plate { 124 } else { 138 };
+            }
+        }
+        let st = nv12_stats_and_awb(&nv12, w, h, w);
+        assert!(st.neutral_n >= 32, "neutral_n={}", st.neutral_n);
+        assert!(st.cb_err > 1.0 && st.cr_err < -1.0, "wood hijacked bright white: cb={} cr={}", st.cb_err, st.cr_err);
+
+        // 2. Closed-loop tungsten vs daylight convergence using Lumia 636 factory NVM locus:
+        //    under 2850K tungsten, white settles warm-appetizing (Cb ~ -7..-9, Cr ~ +2..+4),
+        //    whereas under daylight D65, white stays crisp neutral (Cb ~ -1..-4).
+        let cal = NvmCal {
+            lsc_d: [[[200.0; 4]; 9]; 7],
+            lsc_a: [[[200.0; 4]; 9]; 7],
+            wb_d: [1.369, 1.143],
+            wb_a: [0.947, 1.979],
+            af_range: Some((179, 672)),
+        };
+        assert!(cal.tungsten_factor(cal.wb_d) < 0.05);
+        assert!(cal.tungsten_factor(cal.wb_a) > 0.95);
+
+        let sim_white = |ill_wb: [f32; 2], wb: [f32; 2]| -> (f32, f32) {
+            let r = 0.6 * wb[0] / ill_wb[0];
+            let g = 0.6;
+            let b = 0.6 * wb[1] / ill_wb[1];
+            let g_o = ((184.0 * g - 15.0 * b - 41.0 * r) / 128.0).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0;
+            let b_o = ((-89.0 * g + 231.0 * b - 14.0 * r) / 128.0).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0;
+            let r_o = ((-67.0 * g - 42.0 * b + 237.0 * r) / 128.0).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0;
+            let cb = -0.1687 * r_o - 0.3313 * g_o + 0.5 * b_o;
+            let cr = 0.5 * r_o - 0.4187 * g_o - 0.0813 * b_o;
+            (cb, cr)
+        };
+
+        // Cold-start under tungsten from daylight WB -> must converge smoothly to warm tungsten
+        let mut ae_t = Ae { exposure: 1000, gain: 1.0, wb: cal.wb_d };
+        for _ in 0..50 {
+            let (cb, cr) = sim_white(cal.wb_a, ae_t.wb);
+            let st = Nv12Stats { lin_luma: 0.30, p96_luma: 0.60, clipped: 0.0, cb_err: cb, cr_err: cr, neutral_n: 100 };
+            ae_t.update_nv12_ev(&st, MAX_FRAME_LINES_BIN, Some(&cal), 0.0);
+        }
+        let (cb_t, cr_t) = sim_white(cal.wb_a, ae_t.wb);
+        assert!(cb_t < -5.5 && cb_t > -11.0, "tungsten white Cb should stay warmly tinted: {cb_t}");
+        assert!(cr_t > 1.5 && cr_t < 5.0, "tungsten white Cr should stay warmly tinted: {cr_t}");
+
+        // Under daylight D65 -> must stay crisp neutral
+        let mut ae_d = Ae { exposure: 1000, gain: 1.0, wb: [1.25, 1.35] };
+        for _ in 0..50 {
+            let (cb, cr) = sim_white(cal.wb_d, ae_d.wb);
+            let st = Nv12Stats { lin_luma: 0.30, p96_luma: 0.60, clipped: 0.0, cb_err: cb, cr_err: cr, neutral_n: 100 };
+            ae_d.update_nv12_ev(&st, MAX_FRAME_LINES_BIN, Some(&cal), 0.0);
+        }
+        let (cb_d, cr_d) = sim_white(cal.wb_d, ae_d.wb);
+        assert!(cb_d.abs() < 3.5 && cr_d.abs() < 3.0, "daylight white should stay neutral: cb={cb_d} cr={cr_d}");
     }
 }
