@@ -767,7 +767,7 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
   - 無音の再生 (`aplay -D cheipmedia ... /dev/null`): 3 s 後・28 s 後とも `Last shutdown @ 5015330772` > `Last bringup req @ 5015315127`、`Shutdown count: 26` = **眠った**。
   - 無音のキャプチャ (`arecord -D plughw:L735,1 -f S16_LE -c 1 -r 16000 -d 2 /dev/null`): 3 s 後・28 s 後とも `Last shutdown @ 5591677788` > `Last bringup req @ 5549433138`、`Shutdown count: 27` = **眠った**。
   - カーネルログの `q6asm-dai ... command[0x10bdb] not expecting rsp` はキャプチャの終わりにまだ 1 行出る (EOS の basic response を q6asm が知らないだけ。眠りには影響しない。上流の `a354f030dbce` / `8a066a81ee0c` 相当の response 破棄は今回は入れていない)。
-- 残り: 通話 (発信・着信、自分で切る/相手が切る) のあとに LPSS が眠るかは持ち主の通話テストで確かめる。IMS の REGISTER timeout 後の再登録失敗は 12-22 に修正 (下の節)。
+- 残り: 通話 (発信・着信、自分で切る/相手が切る) のあとに LPSS が眠るかは 12-22 の通話テストで確認・修正 (下の節)。IMS の REGISTER timeout 後の再登録失敗は 12-22 に修正 (下の節)。
 
 ### 2026-12-22: 未登録の原因 (二重の Mobile data と APN) と IMS 再登録の修正
 
@@ -782,6 +782,17 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
   - `WDS start ims network refused, error 0xe` (CallFailed) のときは、`ModemProxy::reattach_ps()` で NAS の PS ドメインをデタッチ→アタッチし (2 s 後、PS attached まで最大 15 s 待つ)、IMS PDN の開始を再試行する。端末で PS detach/attach を手動確認し、2 s で `PS attached`、ModemManager も `connected` に戻ることを確認した。`mmcli -m 0 --reset` はモデムを `offline` のままにし `online` に戻せないので使わない (再起動が必要になる)。
   - 端末に入れた `cheip-phone`: sha256 `5e4495856060c3a58ed6b5798f99d86bc15f33303ec0ce09fb67fbce766b2806` (旧 `b9ea2e0` は `/var/lib/cheip/cheip-phone.bak-b9ea2e0`)。`cheip-modem-setup`: sha256 `388f24606e4a42d9208f55da4e5f7b9931da9cd2db1155f2bb68225c74c0f6ec` (旧 `a43d3a71…` は `/var/lib/cheip/cheip-modem-setup.bak-20261222`)。デプロイ後の再起動で `ims PDN up` → `*** IMS REGISTERED ***` を確認。
   - ローカルテスト: `phone` の `cargo test` 36 件、`test_cheip_modem_setup.py` 19 件すべて通過。
-- 残り: 実機で REGISTER refresh タイムアウトや WDS CallFailed を意図的に起こしての復旧確認はまだ (仕組みはユニットテストと手動の PS detach/attach で確認)。通話後の LPSS 眠り確認は持ち主の通話テスト待ち。
+- 残り: 実機で REGISTER refresh タイムアウトや WDS CallFailed を意図的に起こしての復旧確認はまだ (仕組みはユニットテストと手動の PS detach/attach で確認)。通話後の LPSS 眠りは下の通話テストの節で確認済み。
+
+### 2026-12-22 通話テスト: 自動受話、発信、通話終了の競合修正
+
+- 13:18:59 JST (04:18:59 UTC)、持ち主の着信。`cheip-phone` の制御ソケットを監視する一時スクリプトで自動受話し、スピーカーをオンにした。`*** IMS REGISTERED` 済みで `<- request INVITE` → `-> 200 OK` → `call connected`。AMR-WB で tx 635 frames、rx played 431 + filled 202、lost 0 / dropped 0 / underruns 0。13:19:13 JST に相手の `BYE` で終了 (`remote_bye`)。
+- この着信のあと LPSS は `Last shutdown @ 21655685546` > `Last bringup req @ 21655667223`、`Shutdown count: 40` で眠った。ただしこの時点のカーネルログには通話終了時の `qcom,slim-ngd ... TX timed out:MC:0x24,mt:0x2` と `qcom-q6adm ... Failed to close copp -110` が出ていた (この時はまだ気づいていなかった)。
+- 13:22 JST (04:22 UTC)、117 (時報) へ発信してこちらから切断するテストを実施。AMR-NB (8 kHz) で通話後、LPSS が起きたまま (`Last bringup req` > `Last shutdown`) になり、`cheip-phone` の status がタイムアウトし、`pcm0p` が RUNNING のまま (owner は rx thread、`appl_ptr 0`) になった。`CallAudio::drop` が rx thread の join で詰まっていた。
+- 原因: 通話終了時に録音 (tx) と再生 (rx) の ALSA ストリームを同時に閉じていたため、SLIMbus の stream disable メッセージ (`SLIM_USR_MC_RECONFIG_NOW`, MC 0x24) が競合して 1 秒タイムアウトし、`q6adm` の copp close が失敗 (-22) して ADM ルーティングが壊れることがあった。その結果、rx thread が ALSA write で止まり、`CallAudio::drop` が join で詰まって LPSS も起きたままになっていた。
+- 修正: `CallAudio::drop` で tx thread を止めて join してから、rx thread に停止を伝えて join する (録音→再生の順に閉じる)。`rm1027-callsms` `6136425`、ほかの枝にも cherry-pick。端末に入れた `cheip-phone` は sha256 `fcb8998f455b89252ec130e6e517d4c536a71ef4a26afe352736a58295e250cd` (旧 `5e449585…` は `/var/lib/cheip/cheip-phone.bak-5e449585`)。
+- 修正後の確認: 117 へ 2 回発信して自分で切断。どちらも `rx summary` / `tx summary` が出て、`dmesg` に新しい `TX timed out:MC:0x24` も `q6adm` エラーも出ず、LPSS は `Last shutdown @ 11803299521` > `Last bringup req @ 11741413837` で眠った。着信側も同じ `CallAudio::drop` を通るため同じ修正で解消する見込み (修正後の着信テストは未実施)。
+- 一時自動受話スクリプトは停止・削除済み。`/tmp` のテスト用スクリプトも削除した。
+- 通話の残り課題: 修正後の着信側を念のため確認するならもう 1 回の着信テスト。発信・自分で切る・相手が切るの LPSS 眠りは確認済み。
 
 
