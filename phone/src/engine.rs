@@ -14,6 +14,10 @@ pub const PORT_UC: u16 = 45061;
 pub const PORT_US: u16 = 45062;
 pub const RTP_PORT: u16 = 50004;
 
+/// A REGISTER refresh that times out (e.g. while waking from sleep) is
+/// retried on the same IMS PDN before the session tears it down.
+const REFRESH_RETRY_DELAYS: [f64; 2] = [5.0, 15.0];
+
 pub trait SimAuth {
     fn aka(&mut self, rand: &[u8], autn: &[u8]) -> Result<AkaAnswer, String>;
 }
@@ -173,6 +177,8 @@ pub struct ImsEngine {
     expires_secs: u64,
     expires_at: f64,
     refresh_at: f64,
+    refresh_retries: u8,
+    refresh_retry_at: Option<f64>,
     ident: String,
     service_route: Vec<String>,
     // Deduplication cache for incoming requests: (via0, cseq) -> (response bytes, dst_port)
@@ -206,6 +212,8 @@ impl ImsEngine {
             expires_secs: 0,
             expires_at: 0.0,
             refresh_at: 0.0,
+            refresh_retries: 0,
+            refresh_retry_at: None,
             ident,
             service_route: Vec::new(),
             seen: HashMap::new(),
@@ -247,6 +255,7 @@ impl ImsEngine {
 
     pub fn start_register(&mut self, wire: &mut dyn Wire, now: f64) {
         self.resynced = false;
+        self.refresh_retry_at = None;
         self.reg_phase = RegPhase::InitialSent;
         let msg = self.build_register(None, 600000, 5060, None);
         self.send_reg_tx(wire, msg, false, 5060, now);
@@ -273,6 +282,7 @@ impl ImsEngine {
         let (Some(srv), Some(auth), Some(verify)) = (self.srv.clone(), self.saved_auth.clone(), self.verify.clone()) else {
             return;
         };
+        self.refresh_retry_at = None;
         self.reg_phase = RegPhase::Deregistering;
         let a = auth.build(&self.cfg.impi, &self.uri);
         let msg = self.build_register(Some(&a), 0, PORT_US, Some(&verify));
@@ -499,15 +509,24 @@ impl ImsEngine {
     }
 
     pub fn tick(&mut self, wire: &mut dyn Wire, now: f64) {
-        // 1. Registration retransmit / timeout
+        // 1. Registration retransmit / timeout / refresh retry
         if let Some(tx) = self.reg_tx.clone() {
             if now >= tx.deadline {
                 self.reg_tx = None;
                 let was_dereg = self.reg_phase == RegPhase::Deregistering;
-                self.reg_phase = RegPhase::Idle;
-                if !was_dereg {
-                    log_info!("<- REGISTER timed out");
-                    self.events.push(EngineEvent::RegistrationFailed { reason: "timeout".into() });
+                if self.reg_phase == RegPhase::Refreshing
+                    && self.refresh_retries < REFRESH_RETRY_DELAYS.len() as u8
+                {
+                    let delay = REFRESH_RETRY_DELAYS[self.refresh_retries as usize];
+                    self.refresh_retries += 1;
+                    self.refresh_retry_at = Some(now + delay);
+                    log_info!("<- REGISTER refresh timed out, retrying in {delay:.0} s");
+                } else {
+                    self.reg_phase = RegPhase::Idle;
+                    if !was_dereg {
+                        log_info!("<- REGISTER timed out");
+                        self.events.push(EngineEvent::RegistrationFailed { reason: "timeout".into() });
+                    }
                 }
             } else if now >= tx.next_send {
                 if tx.protected {
@@ -518,6 +537,13 @@ impl ImsEngine {
                 if let Some(t) = self.reg_tx.as_mut() {
                     t.gap = (t.gap * 2.0).min(8.0);
                     t.next_send = now + t.gap;
+                }
+            }
+        } else if self.reg_phase == RegPhase::Refreshing {
+            if let Some(at) = self.refresh_retry_at {
+                if now >= at {
+                    self.refresh_retry_at = None;
+                    self.start_refresh(wire, now);
                 }
             }
         } else if self.reg_phase == RegPhase::Registered && self.call.is_none() && now >= self.refresh_at {
@@ -690,6 +716,8 @@ impl ImsEngine {
             self.expires_secs = expires;
             self.expires_at = now + expires as f64;
             self.refresh_at = now + (expires as f64) * 0.5;
+            self.refresh_retries = 0;
+            self.refresh_retry_at = None;
             self.reg_phase = RegPhase::Registered;
 
             let associated = split_uri_list(msg.all_headers("p-associated-uri"));
@@ -718,6 +746,7 @@ impl ImsEngine {
         log_info!("IMS registration failed: {reason}");
         self.reg_phase = RegPhase::Idle;
         self.reg_tx = None;
+        self.refresh_retry_at = None;
         self.events.push(EngineEvent::RegistrationFailed { reason: reason.to_string() });
     }
 
@@ -1248,6 +1277,48 @@ mod tests {
         assert_eq!(wire.sent.len(), before + 1);
         assert!(eng.needs_wake_lock());
         assert_eq!(wire.last_method(), "REGISTER");
+    }
+
+    #[test]
+    fn refresh_timeout_retries_before_giving_up() {
+        let mut eng = test_engine();
+        let mut sim = MockSim { sync_once: false };
+        let mut wire = MockWire::new();
+        complete_registration(&mut eng, &mut sim, &mut wire, 100.0);
+
+        let refresh_at = 100.0 + 11200.0;
+        eng.tick(&mut wire, refresh_at);
+        assert!(eng.is_registered());
+        assert!(eng.needs_wake_lock());
+        assert_eq!(wire.last_method(), "REGISTER");
+
+        // first refresh times out: still registered, wake lock kept for the retry
+        let t1 = refresh_at + 20.0;
+        eng.tick(&mut wire, t1);
+        assert!(eng.is_registered());
+        assert!(eng.needs_wake_lock());
+        assert!(eng.drain_events().is_empty());
+
+        let before = wire.sent.len();
+        eng.tick(&mut wire, t1 + 5.0);
+        assert_eq!(wire.sent.len(), before + 1);
+        assert_eq!(wire.last_method(), "REGISTER");
+
+        // second retry times out too, wait 15 s and send once more
+        let t2 = t1 + 5.0 + 20.0;
+        eng.tick(&mut wire, t2);
+        assert!(eng.drain_events().is_empty());
+        let before = wire.sent.len();
+        eng.tick(&mut wire, t2 + 15.0);
+        assert_eq!(wire.sent.len(), before + 1);
+        assert_eq!(wire.last_method(), "REGISTER");
+
+        // after the last timeout the session fails so the daemon can rebuild it
+        let t3 = t2 + 15.0 + 20.0;
+        eng.tick(&mut wire, t3);
+        let ev = eng.drain_events();
+        assert!(matches!(ev.as_slice(), [EngineEvent::RegistrationFailed { reason }] if reason == "timeout"));
+        assert!(!eng.is_registered());
     }
 
     #[test]
