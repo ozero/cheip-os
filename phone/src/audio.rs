@@ -744,15 +744,19 @@ impl CallAudio {
 
 impl Drop for CallAudio {
     fn drop(&mut self) {
+        // Stop capture and playback one after the other. Closing both ALSA
+        // streams at once made their SLIMbus stream-disable messages race
+        // (TX timed out: MC: 0x24 on the Lumia 636) and could leave ADM
+        // routing stuck for the next call.
         self.tx_over.store(true, Ordering::Relaxed);
+        if let Some(h) = self.tx_thread.take() {
+            let _ = h.join();
+        }
         {
             let (lock, cv) = &*self.rx_state;
             let mut g = lock.lock().unwrap();
             g.over = true;
             cv.notify_all();
-        }
-        if let Some(h) = self.tx_thread.take() {
-            let _ = h.join();
         }
         if let Some(h) = self.rx_thread.take() {
             let _ = h.join();
