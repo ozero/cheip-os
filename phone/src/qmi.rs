@@ -412,16 +412,20 @@ impl ImsPdn {
         }
         let profile = [pid[0], pid[1]];
 
-        // From here on, clean up profile if anything fails
-        let res = (|| -> Result<(Vec<u8>, Ipv6Addr, Vec<Ipv6Addr>, u32), String> {
+        // From here on, clean up profile and any started network if anything fails
+        let mut started: Option<Vec<u8>> = None;
+        let res = (|| -> Result<(Vec<u8>, Ipv6Addr, Vec<Ipv6Addr>, u32, Vec<Ipv6Addr>), String> {
             let r = qmi.req(SVC_WDS, wds_cid, 0x004D, &tlv(0x01, &[6]))?;
             qmi_ok(&r, "WDS set IPv6 family")?;
 
             let mut start_tl = tlv(0x31, &[profile[1]]);
             start_tl.extend_from_slice(&tlv(0x19, &[6]));
             let sr = qmi.req(SVC_WDS, wds_cid, 0x0020, &start_tl)?;
-            qmi_ok(&sr, "WDS start ims network")?;
+            if let Err(e) = qmi_ok(&sr, "WDS start ims network") {
+                return Err(with_call_end_reason(e, &sr));
+            }
             let handle = sr.get(&1).ok_or("start network: missing handle")?.clone();
+            started = Some(handle.clone());
 
             let gr = qmi.req(SVC_WDS, wds_cid, 0x002D, &tlv(0x10, &0x7FFFFu32.to_le_bytes()))?;
             qmi_ok(&gr, "WDS get current settings")?;
@@ -454,12 +458,32 @@ impl ImsPdn {
                 .filter(|v| v.len() >= 4)
                 .map(|v| u32::from_le_bytes(v[..4].try_into().unwrap()))
                 .unwrap_or(1280);
-            Ok((handle, local_ip, pcscf, mtu))
+
+            // Configure wwan1 interface and P-CSCF routes
+            let _ = run_ip(&["-6", "addr", "flush", "dev", IMS_NETDEV], false);
+            let _ = run_ip(&["-6", "route", "flush", "dev", IMS_NETDEV], false);
+            run_ip(&["link", "set", IMS_NETDEV, "mtu", &mtu.to_string()], true)?;
+            run_ip(&["link", "set", IMS_NETDEV, "up"], true)?;
+            run_ip(&["-6", "addr", "replace", &format!("{local_ip}/128"), "dev", IMS_NETDEV], true)?;
+            let mut routes = Vec::new();
+            for &p in &pcscf {
+                run_ip(&["-6", "route", "replace", &format!("{p}/128"), "dev", IMS_NETDEV], true)?;
+                routes.push(p);
+            }
+            Ok((handle, local_ip, pcscf, mtu, routes))
         })();
 
-        let (handle, local_ip, pcscf, mtu) = match res {
+        let (handle, local_ip, pcscf, mtu, routes) = match res {
             Ok(v) => v,
             Err(e) => {
+                if let Some(h) = started {
+                    if let Err(se) = stop_network(&mut qmi, wds_cid, &h) {
+                        log_info!("stop ims network after failed start: {se}");
+                    }
+                }
+                let _ = run_ip(&["-6", "addr", "flush", "dev", IMS_NETDEV], false);
+                let _ = run_ip(&["-6", "route", "flush", "dev", IMS_NETDEV], false);
+                let _ = run_ip(&["link", "set", IMS_NETDEV, "down"], false);
                 let _ = qmi.req(SVC_WDS, wds_cid, 0x0029, &tlv(0x01, &profile));
                 qmi.release_cid(SVC_WDS, wds_cid);
                 qmi.release_cid(SVC_WDA, wda_cid);
@@ -467,18 +491,6 @@ impl ImsPdn {
                 return Err(e);
             }
         };
-
-        // Configure wwan1 interface and P-CSCF routes
-        let _ = run_ip(&["-6", "addr", "flush", "dev", IMS_NETDEV], false);
-        let _ = run_ip(&["-6", "route", "flush", "dev", IMS_NETDEV], false);
-        run_ip(&["link", "set", IMS_NETDEV, "mtu", &mtu.to_string()], true)?;
-        run_ip(&["link", "set", IMS_NETDEV, "up"], true)?;
-        run_ip(&["-6", "addr", "replace", &format!("{local_ip}/128"), "dev", IMS_NETDEV], true)?;
-        let mut routes = Vec::new();
-        for &p in &pcscf {
-            run_ip(&["-6", "route", "replace", &format!("{p}/128"), "dev", IMS_NETDEV], true)?;
-            routes.push(p);
-        }
 
         Ok(Self {
             qmi,
@@ -519,7 +531,9 @@ impl ImsPdn {
         let _ = run_ip(&["-6", "addr", "del", &format!("{}/128", self.local_ip), "dev", IMS_NETDEV], false);
         let _ = run_ip(&["link", "set", IMS_NETDEV, "down"], false);
         if let Some(h) = self.handle.take() {
-            let _ = self.qmi.req(SVC_WDS, self.wds_cid, 0x0021, &tlv(0x01, &h));
+            if let Err(e) = stop_network(&mut self.qmi, self.wds_cid, &h) {
+                log_info!("stop ims network: {e}");
+            }
         }
         if let Some(p) = self.profile.take() {
             let _ = self.qmi.req(SVC_WDS, self.wds_cid, 0x0029, &tlv(0x01, &p));
@@ -528,6 +542,35 @@ impl ImsPdn {
         self.qmi.release_cid(SVC_WDA, self.wda_cid);
         self.qmi.close();
     }
+}
+
+/// A WDS Start Network refusal with QMI error 0xe (CallFailed): the modem
+/// may have a stale IMS PDN or bearer that a PS detach/attach clears.
+pub fn is_wds_call_failed(msg: &str) -> bool {
+    msg.contains("WDS start ims network refused, error 0xe")
+}
+
+fn with_call_end_reason(mut msg: String, sr: &HashMap<u8, Vec<u8>>) -> String {
+    if let Some(v) = sr.get(&0x10) {
+        if v.len() >= 2 {
+            let reason = u16::from_le_bytes([v[0], v[1]]);
+            msg.push_str(&format!(" (call end reason {reason})"));
+        }
+    }
+    if let Some(v) = sr.get(&0x11) {
+        if v.len() >= 4 {
+            let typ = u16::from_le_bytes([v[0], v[1]]);
+            let reason = i16::from_le_bytes([v[2], v[3]]);
+            msg.push_str(&format!(" (verbose {typ}:{reason})"));
+        }
+    }
+    msg
+}
+
+fn stop_network(qmi: &mut QmiClient, wds_cid: u8, handle: &[u8]) -> Result<(), String> {
+    let r = qmi.req(SVC_WDS, wds_cid, 0x0021, &tlv(0x01, handle))?;
+    qmi_ok(&r, "WDS stop ims network")?;
+    Ok(())
 }
 
 fn cleanup_stale_profiles(qmi: &mut QmiClient, wds_cid: u8) {
@@ -646,6 +689,34 @@ impl ModemProxy {
         } else {
             None
         }
+    }
+
+    /// True if the serving system says the packet-switched domain is attached.
+    pub fn ps_attached(&mut self) -> bool {
+        let Ok(r) = self.qmi.req(SVC_NAS, self.nas_cid, 0x0024, &[]) else { return false };
+        if qmi_ok(&r, "NAS get serving system").is_err() {
+            return false;
+        }
+        r.get(&0x01).is_some_and(|v| v.len() >= 3 && v[2] == 1)
+    }
+
+    /// Force a fresh PS attach: detach and attach the packet-switched domain.
+    /// Used when the modem refuses a new IMS PDN with CallFailed (0xe) and a
+    /// stale bearer may be keeping it from activating.
+    pub fn reattach_ps(&mut self) -> Result<(), String> {
+        let detach = self.qmi.req(SVC_NAS, self.nas_cid, 0x0023, &tlv(0x10, &[2]))?;
+        qmi_ok(&detach, "NAS detach PS")?;
+        std::thread::sleep(Duration::from_secs(2));
+        let attach = self.qmi.req(SVC_NAS, self.nas_cid, 0x0023, &tlv(0x10, &[1]))?;
+        qmi_ok(&attach, "NAS attach PS")?;
+        let end = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < end {
+            if self.ps_attached() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        Err("PS did not re-attach within 15 s".into())
     }
 
     /// True if registered on LTE with IMS voice support reported by NAS.
@@ -1070,6 +1141,10 @@ mod tests {
                     out.extend(tlv(1, &[tlvs[3], next_cid]));
                     next_cid += 1;
                 }
+                if svc == SVC_NAS && msg == 0x0024 {
+                    // registered, CS attached, PS attached, 3GPP, no radio interfaces
+                    out.extend(tlv(0x01, &[1, 1, 1, 2, 0]));
+                }
                 let mut sdu = Vec::new();
                 if svc == SVC_CTL {
                     sdu.extend([1u8, tx as u8]);
@@ -1140,6 +1215,43 @@ mod tests {
         let (client, modem) = fake_modem(&[0x0002, 0x0003]);
         assert!(ModemProxy::over(client).is_ok());
         modem.join().unwrap();
+    }
+
+    #[test]
+    fn ps_reattach_detaches_then_attaches() {
+        let (client, modem) = fake_modem(&[]);
+        let mut proxy = ModemProxy::over(client).unwrap();
+        let nas = proxy.nas_cid;
+        proxy.reattach_ps().unwrap();
+        drop(proxy);
+        let asked = modem.join().unwrap();
+        let actions: Vec<u8> = asked
+            .iter()
+            .filter(|(s, c, m, _)| *s == SVC_NAS && *c == nas && *m == 0x0023)
+            .map(|(_, _, _, t)| parse_tlvs(t).get(&0x10).unwrap()[0])
+            .collect();
+        assert_eq!(actions, vec![2, 1]);
+    }
+
+    #[test]
+    fn stop_network_sends_the_handle() {
+        let (mut client, modem) = fake_modem(&[]);
+        stop_network(&mut client, 1, &[0x34, 0x12, 0, 0]).unwrap();
+        drop(client);
+        let asked = modem.join().unwrap();
+        let (_, _, _, t) = asked.iter().find(|(s, _, m, _)| *s == SVC_WDS && *m == 0x0021).unwrap();
+        assert_eq!(parse_tlvs(t).get(&0x01).unwrap(), &vec![0x34, 0x12, 0, 0]);
+    }
+
+    #[test]
+    fn start_failure_includes_the_call_end_reason() {
+        let mut tlvs = HashMap::new();
+        tlvs.insert(0x10, vec![0x2a, 0x00]);
+        tlvs.insert(0x11, vec![0x06, 0x00, 0x08, 0x00]);
+        let s = with_call_end_reason("modem: WDS start ims network refused, error 0xe".into(), &tlvs);
+        assert!(is_wds_call_failed(&s));
+        assert!(s.contains("call end reason 42"));
+        assert!(s.contains("verbose 6:8"));
     }
 
     #[test]
