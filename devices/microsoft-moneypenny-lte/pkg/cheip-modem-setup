@@ -47,6 +47,14 @@ USAGE_DATA_CENTRIC = 2
 JAPAN_MCC = (440, 441)
 
 
+def connection_timestamp(c):
+    """The last activation time NetworkManager saved in the connection file"""
+    try:
+        return int(c.get("connection", "timestamp", fallback="0"))
+    except ValueError:
+        return 0
+
+
 def saved_gsm(folder=CONNECTIONS):
     """The [gsm] part of the saved mobile connection, the shell's one first"""
     found = []
@@ -57,8 +65,12 @@ def saved_gsm(folder=CONNECTIONS):
         except (configparser.Error, UnicodeDecodeError, OSError):
             continue
         if c.get("connection", "type", fallback="") == "gsm" and c.has_section("gsm"):
-            found.append((c.get("connection", "id", fallback="") != "Mobile data", dict(c["gsm"])))
-    return min(found, key=lambda f: f[0])[1] if found else None
+            found.append((
+                c.get("connection", "id", fallback="") != "Mobile data",
+                -connection_timestamp(c),
+                dict(c["gsm"]),
+            ))
+    return min(found, key=lambda f: (f[0], f[1]))[2] if found else None
 
 
 def profile_arg(gsm):
