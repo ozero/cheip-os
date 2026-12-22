@@ -767,6 +767,21 @@ Lumia 636 (RM-1027)、カーネル 6.16.12 #6040 (r6039)。`cheip-sleep` は `rm
   - 無音の再生 (`aplay -D cheipmedia ... /dev/null`): 3 s 後・28 s 後とも `Last shutdown @ 5015330772` > `Last bringup req @ 5015315127`、`Shutdown count: 26` = **眠った**。
   - 無音のキャプチャ (`arecord -D plughw:L735,1 -f S16_LE -c 1 -r 16000 -d 2 /dev/null`): 3 s 後・28 s 後とも `Last shutdown @ 5591677788` > `Last bringup req @ 5549433138`、`Shutdown count: 27` = **眠った**。
   - カーネルログの `q6asm-dai ... command[0x10bdb] not expecting rsp` はキャプチャの終わりにまだ 1 行出る (EOS の basic response を q6asm が知らないだけ。眠りには影響しない。上流の `a354f030dbce` / `8a066a81ee0c` 相当の response 破棄は今回は入れていない)。
-- 残り: 通話 (発信・着信、自分で切る/相手が切る) のあとに LPSS が眠るかは持ち主の通話テストで確かめる。IMS の REGISTER timeout 後の再登録失敗はまだ直していない。
+- 残り: 通話 (発信・着信、自分で切る/相手が切る) のあとに LPSS が眠るかは持ち主の通話テストで確かめる。IMS の REGISTER timeout 後の再登録失敗は 12-22 に修正 (下の節)。
+
+### 2026-12-22: 未登録の原因 (二重の Mobile data と APN) と IMS 再登録の修正
+
+- 端末の状態: Lumia 636 (RM-1027)、カーネル 6.16.12-r6039。12-22 03:20 UTC 頃、ModemManager は `state: searching` / `registration: searching` と `enabled` / `idle` を往復し、`packet service state: detached`。`cheip-phone` は 15 分ごとに `not ready: LTE IMS not ready yet`。LTE の電波はバンド 3 (RSRP 約 -73 dBm、SNR 約 17 dB) を強く掴み、PLMN 440 11 (Rakuten) を選ぶが `Detailed status: limited`、`Forbidden: no` で登録できない。SIM の EF_FPLMN に 440 11 はなく、IMEI は 15 桁で Luhn も正常。
+- 調べたこと: モデム EFS サンドボックス (`/var/lib/cheip/rmtfs-volte`) を元のバックアップ (`/var/lib/cheip/modem-backup/`) に戻して再起動しても改善せず、元のサンドボックスに戻した (本体 eMMC EFS は触っていない)。SIM の USIM/ISIM は `ready`、UIM のファイル読み出しも成功。モデムは LTE バンド 3 を掴むが `limited` のまま。
+- 原因: `/etc/NetworkManager/system-connections/` に 12-21 21:08 JST 作られた未使用の `Mobile data-52ac0131-…` (APN `mopera.ne.jp`) が残っていた。`cheip-modem-setup` の `saved_gsm()` は同じ id "Mobile data" の 2 つの接続からファイル名順で古い方を選び、モデムのプロファイル 1 APN を Docomo の `mopera.ne.jp` にしていた。Rakuten の SIM なのに Docomo の APN で LTE アタッチしようとして拒否されていた (デフォルト APN は LTE アタッチに使われる)。未使用接続を `/var/lib/cheip/nm-connections-backup/` に退避して再起動すると、プロファイル 1 APN は `rakuten.jp` になり、`registration: home`、`packet service: attached`、`*** IMS REGISTERED (expires 22200 s) ***` まで戻った。
+- 再発防止 (1): `cheip-modem-setup` の `saved_gsm()` は、同じ id が複数あるとき `[connection] timestamp` が新しい (NetworkManager が最後に使った) 接続を選ぶようにした (`rm1027-callsms` の `cheip-modem-setup: pick the last activated Mobile data connection`)。テスト `test_cheip_modem_setup.py` に重複のケースを足し、19 件すべて通過。
+- 再発防止 (2): 二重接続を作った根本原因はシェル側の `ensure_data_connection()` (`nmcli connection show` の失敗を「モバイル接続なし」と解釈し、SIM のオペレーターコードから APN を選んで `Mobile data` をもう 1 つ作っていた)。`a/mobile-data-dup` の 908ec10 を `rm1027-callsms` に cherry-pick した (シェルの再ビルドと端末への反映はまだ。端末では未使用接続を退避済み)。
+- IMS 再登録の修正 (`rm1027-callsms` の `cheip-phone: retry IMS refresh timeouts and recover from CallFailed`):
+  - `ImsEngine`: REGISTER refresh が 20 s でタイムアウトしても、同じ IMS PDN のまま 5 s、15 s 後に再試行する。2 回ともだめならセッションを作り直す (今までどおり)。
+  - `ImsPdn::up()`: ネットワーク開始後に設定取得や `ip` コマンドで失敗しても、開始済みネットワークを停止し、一時プロファイル削除・CID 解放・rpmsg 終端破棄まで行う。`WDS start ims network` が失敗したときは call end reason と verbose reason もログに出す。
+  - `WDS start ims network refused, error 0xe` (CallFailed) のときは、`ModemProxy::reattach_ps()` で NAS の PS ドメインをデタッチ→アタッチし (2 s 後、PS attached まで最大 15 s 待つ)、IMS PDN の開始を再試行する。端末で PS detach/attach を手動確認し、2 s で `PS attached`、ModemManager も `connected` に戻ることを確認した。`mmcli -m 0 --reset` はモデムを `offline` のままにし `online` に戻せないので使わない (再起動が必要になる)。
+  - 端末に入れた `cheip-phone`: sha256 `5e4495856060c3a58ed6b5798f99d86bc15f33303ec0ce09fb67fbce766b2806` (旧 `b9ea2e0` は `/var/lib/cheip/cheip-phone.bak-b9ea2e0`)。`cheip-modem-setup`: sha256 `388f24606e4a42d9208f55da4e5f7b9931da9cd2db1155f2bb68225c74c0f6ec` (旧 `a43d3a71…` は `/var/lib/cheip/cheip-modem-setup.bak-20261222`)。デプロイ後の再起動で `ims PDN up` → `*** IMS REGISTERED ***` を確認。
+  - ローカルテスト: `phone` の `cargo test` 36 件、`test_cheip_modem_setup.py` 19 件すべて通過。
+- 残り: 実機で REGISTER refresh タイムアウトや WDS CallFailed を意図的に起こしての復旧確認はまだ (仕組みはユニットテストと手動の PS detach/attach で確認)。通話後の LPSS 眠り確認は持ち主の通話テスト待ち。
 
 
