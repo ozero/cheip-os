@@ -5,7 +5,7 @@ use cheip_phone::ipc::{CallInfo, IpcRequest, IpcResponse, IpcServer, DEFAULT_SOC
 use cheip_phone::lock::{boottime_secs, lock_memory, SleepLock, DEFAULT_LOCK_PATH};
 use cheip_phone::log;
 use cheip_phone::log_info;
-use cheip_phone::qmi::{bam_dmux_failed, ImsPdn, ModemProxy, SimIdentity};
+use cheip_phone::qmi::{bam_dmux_failed, is_wds_call_failed, ImsPdn, ModemProxy, SimIdentity};
 use cheip_phone::sip::{is_emergency, SecServer};
 use std::io;
 use std::net::{Ipv6Addr, SocketAddrV6, UdpSocket};
@@ -219,6 +219,23 @@ fn start_live_session() -> Result<LiveSession, String> {
     };
     let pdn = match ImsPdn::up() {
         Ok(p) => p,
+        Err(e) if is_wds_call_failed(&e) => {
+            log_info!("{e}; re-attaching LTE packet service");
+            match proxy.reattach_ps() {
+                Ok(()) => match ImsPdn::up() {
+                    Ok(p) => p,
+                    Err(e2) => {
+                        proxy.close();
+                        return Err(e2);
+                    }
+                },
+                Err(re) => {
+                    log_info!("PS re-attach failed: {re}");
+                    proxy.close();
+                    return Err(e);
+                }
+            }
+        }
         Err(e) => {
             proxy.close();
             return Err(e);
