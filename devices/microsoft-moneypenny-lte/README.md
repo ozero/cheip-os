@@ -20,9 +20,9 @@ only the device tree is its own. Status: **port**, tested on 0.6.35.
 | USB network, SSH | |
 | Wi-Fi, Bluetooth media audio | |
 | Mobile data, SMS receive, GPS with XTRA (`cheip-xtra`) | |
-| Automatic sleep (`s2idle`) with modem wake (`cheip_wake.ko`) | |
+| Automatic sleep (`s2idle`, SPC) with modem wake (`cheip_wake.ko`) and low-battery safety net | |
 | USB cable plugged in wakes it from sleep (`cheip_plug.ko`, or kernel patch 0019) | |
-| VoLTE calls over userspace IMS (`phone/` -> `cheip-phone`, AMR / AMR-WB) | |
+| VoLTE calls over userspace IMS (`phone/` -> `cheip-phone`, AMR / AMR-WB); IMS re-registers after a timeout without reboot | |
 
 ## Install
 
@@ -75,14 +75,23 @@ default" on the install page.
 - [`build.sh`](build.sh): puts that tree in the boot partition of the shared
   image.
 - [`pkg/`](pkg/): device package definition (`APKBUILD`) and scripts/rules:
-  - `cheip-sleep`: `s2idle` suspend helper (stays awake on USB/charger, audio,
-    package installs, or while `/run/cheip-phone.lock` is held).
-  - `cheip-modem-setup`: copies the saved mobile APN and sets data-centric mode
-    before the modem radio starts.
+  - `cheip-sleep`: `s2idle` suspend helper with SPC, wake reason/RPM stats and
+    low-battery safety nets (stays awake on USB/charger, audio, package
+    installs, or while `/run/cheip-phone.lock` is held). `cheip-login1` (with
+    `modemmanager.confd` and the ModemManager D-Bus service file) gives
+    ModemManager logind's `PrepareForSleep` so it stays quiet while asleep.
+  - `cheip-modem-setup`: picks the last activated saved mobile connection
+    (so a stale duplicate `Mobile data` cannot win), writes its APN and
+    data-centric mode, and on Japanese SIMs sets LTE only after waiting for
+    the SIM's home network before the modem radio starts.
   - `cheip-xtra`: downloads and injects Qualcomm XTRA satellite prediction data
     over QMI LOC for faster first GPS fixes.
   - `cheip-phone.initd` and `78-cheip-ims.rules`: OpenRC service and udev rule
     (keeps ModemManager off `DATA6_CNTL`) for the Rust VoLTE daemon in `phone/`.
+    The daemon retries a timed-out REGISTER refresh on the same IMS PDN,
+    re-attaches PS before rebuilding the IMS PDN after `WDS CallFailed` (0xe),
+    and closes call audio capture before playback so SLIMbus teardown does not
+    race.
 
 ## Building the full 636 stack (`rm1027-phone`)
 
@@ -113,6 +122,10 @@ git merge rm1027-jack
 git merge japanese-input
 git cherry-pick lumia-camera..lumia-vfe40-hw-isp
 ```
+
+Prebuilt modules for the checked kernel (`6.16.12-r6039`) are in
+`kernel/prebuilt/6.16.12/`; install the ones you need under
+`/lib/modules/<kver>/extra/cheip/` and run `doas depmod -a`.
 
 ### 1. Cross-compile `cheip-shell` (armv7)
 
@@ -178,8 +191,29 @@ doas depmod -a
 `kernel/plug/cheip_plug.ko` (the USB cable wakes the phone; `cheip-sleep`
 loads it) is built and installed the same way, with `M="$PWD/kernel/plug"`.
 Not needed with a kernel that has `kernel/0019-power-supply-qcom_smbb-wake-on-usb-plug.patch`.
+`kernel/idle/cheip_idle.ko` (SPC) and `kernel/fwcache/cheip_fwcache.ko` (no
+firmware reload before sleep) are installed the same way; prebuilt copies of
+all four are in `kernel/prebuilt/6.16.12/`.
 
-### 4. Optional: build VFE 4.0 HW ISP camera modules (`lumia-vfe40-isp-kernel`)
+### 4. Build the SLIMbus module (ADSP sleeps after sound)
+
+Apply `kernel/0021-slimbus-qcom-ngd-ctrl-implement-disable-stream-callback.patch`
+to the phone's Linux tree (or use
+`kernel/prebuilt/6.16.12/slim-qcom-ngd-ctrl.ko` for `6.16.12`), build and
+install it under `extra/cheip/`:
+
+```sh
+make -C <path/to/phone-linux-tree> M=drivers/slimbus ARCH=arm LLVM=1 W=1 modules
+llvm-strip --strip-debug -R .BTF -R .BTF.ext -R .BTF.base \
+  <path/to/phone-linux-tree>/drivers/slimbus/slim-qcom-ngd-ctrl.ko
+doas install -Dm644 slim-qcom-ngd-ctrl.ko "/lib/modules/<kver>/extra/cheip/slim-qcom-ngd-ctrl.ko"
+doas depmod -a
+```
+
+Without this module (or the equivalent kernel patch) the ADSP stays awake
+after playback or capture and the battery drains faster.
+
+### 5. Optional: build VFE 4.0 HW ISP camera modules (`lumia-vfe40-isp-kernel`)
 
 To use the MSM8926 VFE 4.0 hardware Bayer-to-NV12 ISP (`msm_vfe0_pix` /
 `/dev/video3`) and fast sensor power-cycling with `lumia-vfe40-hw-isp`, apply
@@ -217,7 +251,7 @@ Runtime overrides for `cheip-shell` (optional):
 - `qcom-camss` module parameters: `bayer_lsc_enable`, `bayer_black_level`,
   `bayer_r_gain`, `bayer_g_gain`, `bayer_b_gain`.
 
-### 5. Optional: build headphone jack detection module (`rm1027-jack`)
+### 6. Optional: build headphone jack detection module (`rm1027-jack`)
 
 To automatically move media audio between speaker and 3.5 mm headphones, apply
 `kernel/0018-ASoC-codecs-wcd9306-headphone-jack-detection.patch` from
@@ -244,18 +278,21 @@ doas install -m 0755 devices/microsoft-moneypenny-lte/pkg/cheip-jack.initd /etc/
 doas rc-update add cheip-jack default
 ```
 
-### 6. Install device helpers and system scripts
+### 7. Install device helpers and system scripts
 
 Install the scripts from `devices/microsoft-moneypenny-lte/pkg/` (same paths as
 `pkg/APKBUILD`) and the updated `system/cheip-helper` / `system/cheip-firmware`
 / `system/cheip-sim-activate`:
 
 ```sh
-doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra /usr/libexec/cheip/
-doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
+doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra cheip-login1 /usr/libexec/cheip/
+doas install -Dm644 cheip-login1.conf /usr/share/dbus-1/system.d/cheip-login1.conf
+doas install -Dm644 modemmanager.confd /etc/conf.d/modemmanager
+doas install -Dm644 org.freedesktop.ModemManager1.service /usr/local/share/dbus-1/system-services/org.freedesktop.ModemManager1.service
+doas install -m 0755 system/cheip-helper system/cheip-firmware system/cheip-sim-activate /usr/libexec/cheip/
 ```
 
-### 7. Host tests
+### 8. Host tests
 
 ```sh
 (cd phone && cargo test)
@@ -264,6 +301,9 @@ doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 rustc --edition 2021 --test shell/src/camera_raw.rs -o /tmp/test_camera_raw && /tmp/test_camera_raw && rm -f /tmp/test_camera_raw
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_modem_setup.py
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
+python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_login1.py
+python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_idle_test.py
+python3 system/test_cheip_charge.py
 # When rm1027-jack is merged:
 python3 -W error devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
 (cd devices/microsoft-moneypenny-lte/pkg && python3 -m unittest test_cheip_sleep)
@@ -276,10 +316,11 @@ python3 -W error devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
   phone.
 - **Read-only EFS**: `rmtfs` stays read-only (`-r`). Nothing is written to the
   modem's EFS partitions.
-- **Checked environment (2026-12-17)**: Lumia 636 (RM-1027), kernel
+- **Checked environment (2026-12-22)**: Lumia 636 (RM-1027), kernel
   `6.16.12-r6039`, Rakuten Mobile (`440-11`, eSIM.me); full combined stack
   (`rm1027-phone` + `rm1027-jack` + `japanese-input` + `lumia-vfe40-hw-isp`)
-  verified on device. No maintenance promise.
+  verified on device, including IMS re-registration after a REGISTER timeout
+  and call audio teardown. No maintenance promise.
 
 ## Known issues
 
