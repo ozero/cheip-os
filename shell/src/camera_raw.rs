@@ -405,10 +405,11 @@ impl Ae {
         let total = self.exposure as f32 * self.gain;
         let mut ratio = if st.lin_luma > 0.0005 { target / st.lin_luma } else { 4.0 };
         // Continuous highlight ceiling based on 96th-percentile linear luma:
-        // smoothly caps exposure as large bright areas approach Y~242 (lin~0.89),
-        // giving a unique flicker-free fixed point even when large black areas
-        // pull mean lin_luma well below NV12_TARGET.
-        let p96_cap = (0.89 + 0.05 * ev.max(0.0)).min(0.99);
+        // smoothly caps exposure as large bright areas approach Y~228 (lin~0.78),
+        // keeping highlight texture on white plates/rice/skies and giving a unique
+        // flicker-free fixed point even when large dark areas pull mean lin_luma
+        // well below NV12_TARGET.
+        let p96_cap = (0.78 + 0.09 * ev.max(0.0)).min(0.96);
         if st.p96_luma > 0.02 {
             let hi_ratio = p96_cap / st.p96_luma;
             ratio = ratio.min(hi_ratio);
