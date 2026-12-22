@@ -19,8 +19,8 @@ loader.exec_module(m)
 WIFI = "[connection]\nid=Home\ntype=wifi\n\n[wifi]\nssid=Home\n"
 
 
-def mobile(gsm, name="Mobile data"):
-    return f"[connection]\nid={name}\ntype=gsm\n\n[gsm]\n{gsm}\n"
+def mobile(gsm, name="Mobile data", connection_extra=""):
+    return f"[connection]\nid={name}\ntype=gsm\n{connection_extra}\n[gsm]\n{gsm}\n"
 
 
 class SavedApn(unittest.TestCase):
@@ -37,6 +37,14 @@ class SavedApn(unittest.TestCase):
     def test_prefers_the_one_the_shell_made(self):
         got = self.saved(mobile("apn=other", "Work"), mobile("apn=mine"))
         self.assertEqual(got["apn"], "mine")
+
+    def test_duplicate_names_use_the_last_activated_connection(self):
+        stale = mobile("apn=mopera.ne.jp")
+        active = mobile("apn=rakuten.jp", connection_extra="timestamp=1797088543")
+        self.assertEqual(self.saved(stale, active)["apn"], "rakuten.jp")
+        self.assertEqual(self.saved(active, stale)["apn"], "rakuten.jp")
+        newer = mobile("apn=newer.jp", connection_extra="timestamp=1797088999")
+        self.assertEqual(self.saved(active, newer)["apn"], "newer.jp")
 
     def test_nothing_saved(self):
         self.assertIsNone(self.saved(WIFI))
