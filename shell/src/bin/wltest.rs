@@ -107,9 +107,9 @@ fn main() {
                             }
                             format!("shm {w}x{hh} bgra {bgra} damage {damage:?}")
                         }
-                        cheip_shell::wl::LayerContent::Dma { token, .. } => {
+                        cheip_shell::wl::LayerContent::Dma { token, w, h: hh, .. } => {
                             h.tx.send(ToWl::Release(*token)).ok();
-                            "dma".into()
+                            format!("dma {w}x{hh}")
                         }
                     };
                     eprintln!("scene {frames} win {id}: layer {} at {},{} {}x{} {kind}", l.key, l.x, l.y, l.w, l.h);

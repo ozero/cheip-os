@@ -45,8 +45,8 @@ use smithay::reexports::calloop::{channel, generic::Generic, EventLoop, Interest
 use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::ContentPurpose;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
-use smithay::reexports::wayland_server::protocol::{wl_buffer, wl_output, wl_seat, wl_shm, wl_surface::WlSurface};
-use smithay::reexports::wayland_server::{Client, Display, Resource};
+use smithay::reexports::wayland_server::protocol::{wl_buffer, wl_compositor::WlCompositor, wl_output, wl_seat, wl_shm, wl_surface::WlSurface};
+use smithay::reexports::wayland_server::{Client, DataInit, Display, DisplayHandle, GlobalDispatch, New, Resource};
 use smithay::utils::{Logical, Point, Serial, Transform, SERIAL_COUNTER};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::dmabuf::{get_dmabuf, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
@@ -309,6 +309,8 @@ struct ClientState {
     compositor_state: CompositorClientState,
     /// the browser (Cheip Web), known from the socket's peer when it connects
     browser: bool,
+    /// the browser with "Faster pages" on, read once when it connects
+    lowres: bool,
 }
 impl ClientData for ClientState {
     fn initialized(&self, _: ClientId) {}
@@ -325,6 +327,15 @@ impl CompositorHandler for State {
     }
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         &client.get_data::<ClientState>().unwrap().compositor_state
+    }
+    // Cheip Web with "Faster pages" on: drawn at scale 1, shown twice as big.
+    // A quarter of the pixels for the 1.2 GHz CPU to paint, a softer picture.
+    // Said before the first frame, for its menus too. Sent directly:
+    // smithay's send_surface_state takes 1 as already known and sends nothing
+    fn new_surface(&mut self, surface: &WlSurface) {
+        if surface.version() >= 6 && surface.client().is_some_and(|c| client_is_lowres(&c)) {
+            surface.preferred_buffer_scale(1);
+        }
     }
     fn commit(&mut self, surface: &WlSurface) {
         // Copy the new buffer out of the client's memory at once and give it
@@ -497,19 +508,6 @@ impl XdgShellHandler for State {
         }
         self.wins.push(Win { id, top: surface, title: String::new(), dirty: true, under: Vec::new() });
         (self.ui)(ToUi::Opened { id, app_id, title: String::new() });
-    }
-    // Cheip Web with "Faster pages" on: drawn at scale 1, shown twice as big.
-    // A quarter of the pixels for the 1.2 GHz CPU to paint, a softer picture
-    fn app_id_changed(&mut self, surface: ToplevelSurface) {
-        let app_id = with_states(surface.wl_surface(), |s| {
-            s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
-        })
-        .unwrap_or_default();
-        if app_id == "org.cheipos.web" && web_lowres() {
-            with_states(surface.wl_surface(), |s| {
-                smithay::wayland::compositor::send_surface_state(surface.wl_surface(), s, 1, Transform::Normal);
-            });
-        }
     }
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         // a dialog closed: the window under it is back
@@ -706,6 +704,34 @@ fn copy_dmabuf(d: &Dmabuf, px: &mut SurfacePixels, scale: i32) {
 }
 
 delegate_compositor!(State);
+
+/// wl_compositor as each app sees it. Only version 6 can tell an app which
+/// scale to draw at, and an app on version 6 waits to be told instead of
+/// taking the screen's scale. So the browser with "Faster pages" on gets
+/// version 6, every other app keeps version 5 exactly as before
+struct CompositorFor {
+    lowres: bool,
+}
+
+impl GlobalDispatch<WlCompositor, CompositorFor> for State {
+    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<WlCompositor>, _: &CompositorFor, data_init: &mut DataInit<'_, Self>) {
+        data_init.init(resource, ());
+    }
+    fn can_view(client: Client, global: &CompositorFor) -> bool {
+        client_is_lowres(&client) == global.lowres
+    }
+}
+
+/// The compositor state, with its one global for everybody replaced by the
+/// two of [`CompositorFor`] (before any app can connect)
+fn compositor_globals(dh: &DisplayHandle) -> CompositorState {
+    let compositor = CompositorState::new::<State>(dh);
+    dh.remove_global::<State>(compositor.compositor_global());
+    dh.create_global::<State, WlCompositor, _>(5, CompositorFor { lowres: false });
+    dh.create_global::<State, WlCompositor, _>(6, CompositorFor { lowres: true });
+    compositor
+}
+
 delegate_xdg_shell!(State);
 delegate_shm!(State);
 delegate_seat!(State);
@@ -1348,6 +1374,11 @@ fn client_is_browser(c: &Client) -> bool {
     c.get_data::<ClientState>().map(|s| s.browser).unwrap_or(false)
 }
 
+/// The browser, drawn at half the resolution ("Faster pages")
+fn client_is_lowres(c: &Client) -> bool {
+    c.get_data::<ClientState>().map(|s| s.lowres).unwrap_or(false)
+}
+
 /// The process at the other end of a Wayland connection is Cheip Web
 fn peer_is_browser(stream: &std::os::unix::net::UnixStream) -> bool {
     use std::os::fd::AsRawFd;
@@ -1369,7 +1400,7 @@ fn peer_is_browser(stream: &std::os::unix::net::UnixStream) -> bool {
 /// exactly as before: the Adreno has 64 MB of graphics memory in all, and a
 /// GL app nobody tuned for that could starve the shell's own drawing.
 /// CHEIP_WL_DMABUF_V4=0 turns v4 off for the browser too
-fn dmabuf_globals(dh: &smithay::reexports::wayland_server::DisplayHandle, dmabuf: &mut DmabufState, formats: Vec<Format>) -> DmabufGlobal {
+fn dmabuf_globals(dh: &DisplayHandle, dmabuf: &mut DmabufState, formats: Vec<Format>) -> DmabufGlobal {
     let v4_ok = std::env::var("CHEIP_WL_DMABUF_V4").map(|v| v != "0").unwrap_or(true);
     let feedback = if v4_ok {
         render_node().and_then(|dev| smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(dev, formats.clone()).build().ok())
@@ -1433,7 +1464,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
             let mut state = State {
                 dmabuf,
                 _dmabuf_global: dmabuf_global,
-                compositor: CompositorState::new::<State>(&dh),
+                compositor: compositor_globals(&dh),
                 xdg: XdgShellState::new::<State>(&dh),
                 // ARGB8888 and XRGB8888 are always there; the RGBA-ordered
                 // ones too, so an app that draws RGBA (Android, some GL
@@ -1479,7 +1510,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
             let mut dh2 = dh.clone();
             let _ = lh.insert_source(source, move |stream, _, _| {
                 let browser = peer_is_browser(&stream);
-                let _ = dh2.insert_client(stream, Arc::new(ClientState { browser, ..Default::default() }));
+                let _ = dh2.insert_client(stream, Arc::new(ClientState { browser, lowres: browser && web_lowres(), ..Default::default() }));
             });
             let _ = lh.insert_source(Generic::new(display, Interest::READ, smithay::reexports::calloop::Mode::Level), |_, d, state| {
                 unsafe {
