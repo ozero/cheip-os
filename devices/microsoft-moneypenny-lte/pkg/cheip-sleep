@@ -4,42 +4,72 @@
 #   cheip-sleep SECONDS      sleep at most SECONDS (0: a day), if nothing
 #                            below needs the phone awake. Run as root
 #
+# Awake only with a computer on USB (its data link set up: files, ssh); on a
+# charger, a power bank or no cable it sleeps. On power from USB each nap is
+# short and starts with a pet of the charger's watchdog, or the charge stops
+# (charging, charger_pet).
+#
 # Wakes: power key, the cable going in or out once cheip_plug is loaded,
 # the clock (RTC), and the modem once cheip_wake is loaded (a call, a text, a packet, a crash; ModemManager stops the
 # modem's other notices for the series, see login1_on). Woken for nothing
 # the screen would show, it sleeps again after AWAKE seconds, until SECONDS
 # are over: the shell would take half a minute to ask again. Wi-Fi leaves
-# the network and comes back about 1.5 s after waking. The cores still only
-# reach WFI (no cpuidle with the parking protocol).
+# the network and comes back about 1.5 s after waking. Asleep, the cores
+# power down (SPC, kernel/idle/cheip_idle.c); awake they only wait for
+# interrupts (WFI). After a boot that ended asleep with SPC it stays off.
 #
 #   cheip-sleep report       how deep the phone slept since the last mark
 #   cheip-sleep report start  put the mark (before a night, say)
 #
 # Each sleep leaves a line in the log with how deep it went: the RPM's
-# deepest states (vmin, xosd: lowest voltage, crystal off), the cores'
-# power-down (SPC), what woke it, the interrupts that came, the battery
+# deepest states (vmin, xosd: lowest voltage, crystal off), which
+# processors told the RPM they slept, the cores' power-down (SPC), what woke it, the interrupts that came, the battery
 # voltage, and how long the kernel took to get ready for it. There is
 # no current meter: the depth is what decides the drain. The first sleep of
 # a series also writes the rails and clocks still on to the state file.
 #
 # /var/lib/cheip/no-sleep       never sleep
-# /var/lib/cheip/sleep-plugged  sleep even with a cable in (testing)
+# /var/lib/cheip/sleep-plugged  sleep even with a computer on USB (testing)
+# /var/lib/cheip/no-lowbat-off  no power off at 3% (testing)
+# /run/cheip-sleep-last         touched after each sleep (cheip-charge watches it)
 # /run/cheip-phone.lock         the phone program locks it (flock) during a
 #                               call: no sleep then
+# /var/lib/cheip/spc-off        no SPC (written after a boot that ended
+#                               asleep with it; remove it to use SPC again)
 LOG=/var/log/cheip-sleep.txt
 RTC=/sys/class/rtc/rtc0
 CALL=/run/cheip-phone.lock
 # awake after each wake-up, so a key press, a packet or a call is handled
 AWAKE=5
+# On power from USB each nap ends before the charger's watchdog does (127 s
+# at most, cheip-charge sets it): seconds
+CHARGE_NAP=100
+# The battery at about 3% (the BL-5H: 3549 mV at rest in the shell's table,
+# the terminals read 10 to 60 mV lower under load) with no power on USB: it
+# powers off, cleanly, instead of sleeping on until the PMIC cuts the power.
+# Read again LOWBAT_RECHECK seconds later before it acts
+LOW_MV=3500
+LOWBAT_RECHECK=2
+# A stay-awake reason is said again this often, seconds
+STILL=600
+PMIC=/sys/kernel/debug/regmap/0-00/registers
 STATE=/var/log/cheip-sleep-state.txt
 # Tells ModemManager the phone sleeps, as logind would (login1_on)
 LOGIN1=/usr/libexec/cheip/cheip-login1
 # How long ModemManager has to get ready, in 0.2 s steps
 LOGIN1_WAIT=50
 QS=/sys/kernel/debug/qcom_stats
+# The RPM's count of each processor's sleeps (the kernel's rpm_master_stats)
+MS=/sys/kernel/debug/qcom_rpm_master_stats
+MASTERS_DT=/proc/device-tree/remoteproc/master-stats
+# The first core's power controller (SAW): the 636's tree, where SPC was tried
+SAW_DT=/proc/device-tree/soc/power-manager@f9089000
+SPC_GUARD=/var/lib/cheip/spc-sleeping
+SPC_OFF=/var/lib/cheip/spc-off
 
 note() {
-	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
+	# Full: kept as the older log (.1) for a while, not lost with what it had
+	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || mv -f "$LOG" "$LOG.1"
 	echo "$(date '+%F %T') $*" >> "$LOG"
 }
 
@@ -94,6 +124,40 @@ depth() {
 		if ($8 == "-" || $(n + 8) == "-" || split($(n + 8), a, ",") != k) exit
 		for (j = 1; j <= k; j++) if (a[j] > b[j]) {c++; e += a[j] - b[j]}
 		printf ", spc %d entries on %d cpus", e, c
+	}'
+}
+
+# Which processors told the RPM they slept: the RPM goes to vmin or xosd only
+# when every one of them sleeps (on the 636 on 19/12 the apps never had, and
+# the ADSP had stayed awake for 8 hours). "<count> <asleep 0|1> " for the
+# apps (APSS), the modem (MPSS), the ADSP (LPSS) and Wi-Fi (PRONTO), "- - "
+# for one not shown. Asleep: its last shutdown came after its last bringup
+masters() {
+	for m in APSS MPSS LPSS PRONTO; do
+		if [ -r "$MS/$m" ]; then
+			awk '/Last shutdown @/ {s = $4} /Last bringup req @/ {b = $5} /Shutdown count:/ {c = $3}
+				END {if (c == "") printf "- - "; else printf "%s %d ", c, (s + 0 > b + 0)}' "$MS/$m"
+		else
+			printf -- '- - '
+		fi
+	done
+}
+
+# The sleeps each one told the RPM of between two masters lines, and those
+# awake from the start to the end: "; rpm apss 0, mpss 812, lpss 0, pronto
+# 12; awake through: apss, lpss", "; rpm -" with none shown
+rpm_since() {
+	echo "$1 $2" | awk '{
+		split("apss mpss lpss pronto", name, " ")
+		for (i = 1; i <= 4; i++) {
+			c0 = $(2 * i - 1); a0 = $(2 * i); c1 = $(8 + 2 * i - 1)
+			if (c0 == "-" || c1 == "-") {r = r (i > 1 ? ", " : "") name[i] " -"; continue}
+			shown++
+			r = r (i > 1 ? ", " : "") name[i] " " (c1 - c0)
+			if (a0 == 0 && c1 == c0) w = w (w != "" ? ", " : "") name[i]
+		}
+		if (!shown) printf "; rpm -"
+		else printf "; rpm %s; awake through: %s", r, (w != "" ? w : "-")
 	}'
 }
 
@@ -261,6 +325,26 @@ report() {
 			printf "vmin: %d s (%.0f%%), xosd: %d s (%.0f%%)\n", vmin, slept ? 100 * vmin / slept : 0, xosd, slept ? 100 * xosd / slept : 0
 			printf "cores in SPC: %d s of %d (%.0f%%)\n", spc, cores, cores ? 100 * spc / cores : 0
 		}'
+	# the sleeps each processor told the RPM of, and how often one stayed
+	# awake through a whole sleep (then the RPM cannot go deep)
+	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
+		{for (i = 2; i <= NF; i++) {
+			if ($i ~ /^rpm / && $i != "rpm -") {
+				n++; k = split(substr($i, 5), p, ", ")
+				for (j = 1; j <= k; j++) {split(p[j], q, " "); if (q[2] != "-") c[q[1]] += q[2]}
+			}
+			if ($i ~ /^awake through: /) {k = split(substr($i, 16), p, ", "); for (j = 1; j <= k; j++) a[p[j]]++}
+		}}
+		END {
+			if (!n) {print "rpm sleeps: -"; print "awake through a whole sleep: -"; exit}
+			split("apss mpss lpss pronto", name, " ")
+			for (i = 1; i <= 4; i++) {
+				r = r (i > 1 ? ", " : "") name[i] " " ((name[i] in c) ? c[name[i]] : "-")
+				if (a[name[i]]) w = w (w != "" ? ", " : "") name[i] " " a[name[i]]
+			}
+			printf "rpm sleeps: %s (%d sleeps)\n", r, n
+			printf "awake through a whole sleep: %s of %d\n", (w != "" ? w : "nobody"), n
+		}'
 	# what woke it, with the first message after: most first, five at most,
 	# the same count in the order they came
 	printf '%s\n' "$lines" | sed 1d | awk -F '; ' '
@@ -301,7 +385,15 @@ case "$secs" in ""|*[!0-9]*) echo "usage: cheip-sleep SECONDS | report [start]" 
 # refused: said once, the shell asks again every half minute
 no() {
 	echo "$*"
-	[ "$(cat /run/cheip-sleep-why 2>/dev/null)" = "$*" ] || { echo "$*" > /run/cheip-sleep-why; note "awake: $*"; }
+	w=/run/cheip-sleep-why
+	if [ "$(cat $w 2>/dev/null)" != "$*" ]; then
+		echo "$*" > $w
+		note "awake: $*"
+	elif [ $(($(date +%s) - $(stat -c %Y $w 2>/dev/null || echo 0))) -ge "$STILL" ]; then
+		# 20 Dec: one line, then ten hours of nothing
+		echo "$*" > $w
+		note "awake: $* (still)"
+	fi
 	exit 3
 }
 now() { cat "$RTC/since_epoch"; }
@@ -355,6 +447,15 @@ fwcache_off() {
 # charge vibration, no USB link). kernel/plug/cheip_plug.c arms chg-gone and
 # usb-valid while it is loaded (kernel/0019 does the same in the driver).
 # Not loaded: the phone sleeps as before, said once a boot
+rpm_stats_on() {
+	[ -d "$MASTERS_DT" ] || return 0
+	[ ! -d /sys/module/rpm_master_stats ] && [ ! -d "$MS" ] || return 0
+	err=$(modprobe rpm_master_stats 2>&1) && return 0
+	[ ! -e /run/cheip-masters-noted ] || return 0
+	: > /run/cheip-masters-noted
+	note "RPM master stats not shown: ${err:-rpm_master_stats not loaded}"
+}
+
 CHARGER_DT=/proc/device-tree/soc/spmi@fc4cf000/pm8226@0/charger@1000
 plug_wake() {
 	[ -d "$CHARGER_DT" ] || return 0
@@ -363,6 +464,62 @@ plug_wake() {
 	[ ! -e /run/cheip-plug-noted ] || return 0
 	: > /run/cheip-plug-noted
 	note "a cable plugged in will not wake the phone: ${err:-cheip_plug not loaded}"
+}
+
+# The cores' power-down (SPC) while asleep (kernel/idle/cheip_idle.c): each
+# core's power goes off and s2idle freezes (the kernel's clock stops). The
+# 636 passed with it on 17/12: an hour asleep, the alarm, a call. Only from
+# "freeze" to the wake: awake and with the screen on the cores stay at WFI.
+# A core stuck in SPC would leave the phone asleep for good, and asleep the
+# watchdog is stopped too: the guard holds this boot's id from before the
+# first sleep (the sync writes it out) to the end of the series. Found with
+# another boot's id, the boot before ended asleep with SPC (restarted with
+# the keys, or the battery ran out): spc-off, and no SPC until it is removed.
+# Not loaded: the phone sleeps as before, said once a boot
+spc=
+spc_on() {
+	[ -d "$SAW_DT" ] || return 0
+	boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+	[ -n "$boot" ] || { spc_noted "cores without SPC: no boot id"; return 0; }
+	if [ -e "$SPC_GUARD" ] && [ ! -e "$SPC_OFF" ] && [ "$(cat "$SPC_GUARD" 2>/dev/null)" != "$boot" ]; then
+		echo "$(date '+%F %T') the boot before ended asleep with SPC (stuck, or the battery ran out)" > "$SPC_OFF"
+		rm -f "$SPC_GUARD"
+		: > /run/cheip-spc-noted
+		note "SPC off: the boot before ended asleep with it (stuck, or the battery ran out); remove $SPC_OFF to use it again"
+	fi
+	[ ! -e "$SPC_OFF" ] || { spc_noted "SPC off ($SPC_OFF)"; return 0; }
+	if [ ! -d /sys/module/cheip_idle ]; then
+		addr=$(awk '$3 == "kallsyms_lookup_name" {print $1; exit}' /proc/kallsyms 2>/dev/null)
+		case "$addr" in '' | *[!0]*) ;; *) addr= ;; esac
+		[ -n "$addr" ] || { spc_noted "cores without SPC: no address for kallsyms_lookup_name"; return 0; }
+		err=$(modprobe cheip_idle "lookup=0x$addr" 2>&1) || { spc_noted "cores without SPC: ${err:-cheip_idle not loaded}"; return 0; }
+	fi
+	for f in /sys/devices/system/cpu/cpu[0-9]*/cpuidle/state[0-9]*/name; do
+		[ "$(cat "$f" 2>/dev/null)" != SPC ] || spc="$spc ${f%name}disable"
+	done
+	[ -n "$spc" ] || { spc_noted "cores without SPC: cheip_idle gave no SPC state"; return 0; }
+	echo "$boot" > "$SPC_GUARD"
+}
+
+spc_noted() {
+	[ ! -e /run/cheip-spc-noted ] || return 0
+	: > /run/cheip-spc-noted
+	note "$*"
+}
+
+# 0: SPC allowed, 1: not
+spc_set() {
+	for f in $spc; do echo "$1" > "$f"; done 2>/dev/null
+}
+
+# However the run ends: no SPC, no guard, no screen watcher left, and
+# ModemManager gets its notices back
+watch=
+finish() {
+	[ -z "$watch" ] || kill "$watch" 2>/dev/null
+	spc_set 1
+	[ -z "$spc" ] || rm -f "$SPC_GUARD"
+	login1_off
 }
 
 # ModemManager stops the modem's notices (signal strength, serving network,
@@ -376,8 +533,6 @@ login1_on() {
 	: > /run/cheip-login1.out
 	"$LOGIN1" --pid $$ > /run/cheip-login1.out 2>/dev/null 9>&- &
 	login1=$!
-	trap login1_off EXIT
-	trap 'exit 3' INT TERM HUP
 	n=$LOGIN1_WAIT
 	while [ "$n" -gt 0 ] && [ ! -s /run/cheip-login1.out ] && kill -0 "$login1" 2>/dev/null; do
 		sleep 0.2; n=$((n - 1))
@@ -397,46 +552,90 @@ login1_off() {
 	login1=
 }
 
-# A cable, as the charger driver or the USB controller sees it
-cable() {
+# The charger driver says there is power on the USB connector
+usb_online() {
 	for p in /sys/class/power_supply/*; do
 		[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
 		[ "$(cat "$p/online" 2>/dev/null)" != 1 ] || return 0
 	done
-	# The charger driver sees a cable go but not come back (no usb-valid
-	# interrupt on the 636, 12/15): the USB controller sees it. With the
-	# cable out it says "suspended", never "not attached"
-	for u in /sys/class/udc/*/state; do
-		case "$(cat "$u" 2>/dev/null)" in ""|"not attached"|suspended) ;; *) return 0 ;; esac
-	done
 	return 1
 }
 
-# Power on the USB connector, from the PMIC itself: the usb-valid line of the
-# charger's USB path (0x1310 bit 1; 03 with a cable in, 16 Dec). One line of
-# the regmap in debugfs, "1310: vv": never the whole file, that reads all
-# 65536 addresses and froze the phone (cheip-charge). Unreadable: yes, as
-# before this check
-usb_power() {
-	v=$(dd if=/sys/kernel/debug/regmap/0-00/registers bs=9 skip=$((0x1310)) count=1 2>/dev/null)
-	case "$v" in "1310: "[0-9a-f][0-9a-f]) ;; *) return 0 ;; esac
-	[ $((0x${v#1310: } & 2)) -ne 0 ]
+# Power on the USB connector, from the PMIC itself: the charger's USB path
+# (0x1310). 03 with a cable in (a computer or a charger); 04 and 07 with it
+# out (20 Dec: bit 1 stayed set in 07, so bit 1 alone is not power: bit 2
+# must be clear). One line of the regmap in debugfs, "1310: vv": never the
+# whole file, that reads all 65536 addresses and froze the phone
+# (cheip-charge). 0: power; 1: none; 2: cannot be read (counts as no power:
+# only ever a reason to sleep)
+usb_valid() {
+	v=$(dd if=$PMIC bs=9 skip=$((0x1310)) count=1 2>/dev/null)
+	case "$v" in "1310: "[0-9a-f][0-9a-f]) ;; *) return 2 ;; esac
+	[ $((0x${v#1310: } & 6)) -eq 2 ]
+}
+
+# A computer has set up the phone's USB gadget (files, ssh): the controller
+# says "configured" AND the charger driver sees a cable AND the PMIC sees
+# power. Not "configured" alone: it stayed so for 70 minutes on 16 Dec and
+# all night on 20 Dec after the cable went. A charger says "powered", a
+# computer that sleeps "suspended", one setting up "default" or "addressed"
+data_link() {
+	configured=
+	for u in /sys/class/udc/*/state; do
+		[ "$(cat "$u" 2>/dev/null)" != configured ] || configured=1
+	done
+	[ -n "$configured" ] || { rm -f /run/cheip-usb-gone; return 1; }
+	says=
+	usb_online || says="the charger driver sees no cable"
+	usb_valid
+	case $? in
+	0) ;;
+	1) says="${says:+$says, }the PMIC sees no power on USB" ;;
+	*) says="${says:+$says, }the PMIC cannot be read" ;;
+	esac
+	if [ -z "$says" ]; then
+		rm -f /run/cheip-usb-gone
+		return 0
+	fi
+	[ -e /run/cheip-usb-gone ] || {
+		: > /run/cheip-usb-gone
+		note "the USB controller says a computer is there, but $says: taken as out"
+	}
+	return 1
+}
+
+# Power from USB, a charger or a computer: the charge goes on while it sleeps.
+# The charger driver's word, the one cheip-charge charges by: it was right at
+# every cable out on 20 Dec, the PMIC's line was not (07)
+charging() {
+	usb_online
+}
+
+# What the charger says about the battery, for the sleeps on power from USB:
+# a charge that stopped while it slept shows here ("Discharging")
+charge_note() {
+	charging || return 0
+	for p in /sys/class/power_supply/*; do
+		[ "$(cat "$p/type" 2>/dev/null)" = Battery ] || continue
+		echo "; charge $(cat "$p/status" 2>/dev/null || echo -)"
+		return
+	done
+}
+
+# The charger's watchdog stops the charge when nobody pets it (0x1064 = 80)
+# within 127 s, and cheip-charge pets it only while the phone is awake
+charger_pet() {
+	charging || return 0
+	{ echo "1064 80" >> $PMIC; } 2>/dev/null
 }
 
 # Something that needs the phone awake now: its reason, or nothing
 needed() {
 	[ -e /run/cheip-screen-off ] || { echo "the screen is on"; return; }
-	# On a cable (charger or computer): nothing to save, and USB stays usable
-	if [ ! -e /var/lib/cheip/sleep-plugged ] && cable; then
-		# Both can stay "in" after the cable went: the controller kept saying
-		# "configured" for 70 minutes on 16 Dec. The PMIC's own line decides
-		if usb_power; then
-			rm -f /run/cheip-usb-gone
-			echo "plugged in"; return
-		elif [ ! -e /run/cheip-usb-gone ]; then
-			: > /run/cheip-usb-gone
-			note "cable seen, but no power on USB: taken as out"
-		fi
+	# A computer is using the phone over USB (files, ssh). A charger is no
+	# reason to stay awake: the charge goes on while it sleeps
+	if [ ! -e /var/lib/cheip/sleep-plugged ] && data_link; then
+		echo "connected to a computer (USB data link)"; return
 	fi
 	# Anything playing or recording, on the phone or on Bluetooth headphones
 	# (their stream never shows in /proc/asound)
@@ -469,6 +668,7 @@ nap() {
 	echo "+$1" > "$RTC/wakealarm" || { why="cannot set the wake-up alarm"; return 3; }
 	echo "$count" > /sys/power/wakeup_count 2>/dev/null || { echo 0 > "$RTC/wakealarm"; why="a wake-up event just came"; return 3; }
 	s0=$(stats)
+	m0=$(masters)
 	irq_counts > /run/cheip-sleep-irqs
 	before=$(now)
 	echo 0 > /sys/power/sync_on_suspend 2>/dev/null
@@ -482,31 +682,63 @@ nap() {
 	  [ "$early" -le 0 ] || echo "+=-$early" > "$RTC/wakealarm" ) 2>/dev/null 9>&- &
 	watch=$!
 	trace_start 2>/dev/null
+	spc_set 0
+	charger_pet
 	echo freeze > /sys/power/state
 	status=$?
+	spc_set 1
+	: > /run/cheip-sleep-last
 	kill "$watch" 2>/dev/null
+	watch=
 	echo 1 > /sys/power/sync_on_suspend 2>/dev/null
 	echo 0 > "$RTC/wakealarm" 2>/dev/null
-	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)")$(trace_woke); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)"
+	note "awake after $(($(now) - before)) s (status $status)$(depth "$s0" "$(stats)")$(rpm_since "$m0" "$(masters)")$(trace_woke); irqs $(irqs_since /run/cheip-sleep-irqs); battery $(battery_mv)$(charge_note)"
 	return 0
+}
+
+# The battery is nearly empty and nothing powers the phone
+battery_low() {
+	[ ! -e /var/lib/cheip/no-lowbat-off ] || return 1
+	! charging || return 1
+	mv=$(battery_mv)
+	mv=${mv% mV}
+	case "$mv" in "" | *[!0-9]*) return 1 ;; esac
+	[ "$mv" -lt "$LOW_MV" ]
 }
 
 end=$(($(now) + secs))
 first=1
 while :; do
 	why=$(needed)
+	# Nothing needs it awake (not a call, not a computer on USB) and the
+	# battery is nearly empty: off, not asleep
+	if [ -z "$why" ] && battery_low; then
+		sleep "$LOWBAT_RECHECK"
+		if battery_low; then
+			note "battery at $(battery_mv) with no power on USB: powering off"
+			poweroff
+			exit 3
+		fi
+	fi
 	[ -z "$why" ] || { [ "$first" = 0 ] || no "$why"; break; }
 	left=$((end - $(now)))
 	[ "$left" -gt "$AWAKE" ] || break
 	if [ "$first" = 1 ]; then
 		rm -f /run/cheip-sleep-why
 		note "sleeping (at most $secs s)"
+		trap finish EXIT
+		trap 'exit 3' INT TERM HUP
 		fwcache_off
 		plug_wake
+		rpm_stats_on
+		spc_on
 		trace_setup 2>/dev/null
 		login1_on
 		left=$((end - $(now)))
 	fi
+	# On power from USB: short naps, the charger's watchdog is petted
+	# before each (charger_pet)
+	[ "$left" -le "$CHARGE_NAP" ] || ! charging || left=$CHARGE_NAP
 	if nap "$left"; then
 		first=0
 	elif [ "$first" = 1 ]; then

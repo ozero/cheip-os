@@ -11,6 +11,13 @@
 # bootloader leaves set. Never touches the USB path (0x13xx).
 # PMIC registers through the regmap in debugfs (kernel patch 0004).
 #
+# Also, on the battery (no cable), while the phone is awake:
+#  - at about 3% it powers off, cleanly (LOW_MV below). Touch
+#    /var/lib/cheip/no-lowbat-off to switch it off. A call is not cut.
+#  - the screen off for SLEEP_IDLE seconds without a sleep: it says why in the
+#    log and runs cheip-sleep, once an interval (20 Dec: the phone stayed
+#    awake all night and the battery ran out, with nothing to tell why)
+#
 # Turn it off: touch /var/lib/cheip/charge-off
 
 # Lumia 735 only (msm8226/msm8926): other phones have their own hardware
@@ -21,6 +28,13 @@ LOG=/var/log/cheip-charge.txt
 mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
 
 log() { echo "$(date +%H:%M:%S) $*" >> "$LOG"; }
+
+# The BL-5H at 3% is 3549 mV at rest (the shell's table); the terminals read
+# 10 to 60 mV lower under load. 3 readings in a row, 10 s apart
+LOW_MV=3500
+LOW_TICKS=3
+SLEEP_IDLE=1800
+low=0
 
 # PMIC (SPMI slave 0) regmap. Found by its name, never by reading it
 REGS=""
@@ -54,11 +68,45 @@ vbat() {
 }
 bat_status() { cat /sys/class/power_supply/smbb-bif/status 2>/dev/null || echo Unknown; }
 
+# Off, cleanly, when the battery is nearly empty and nothing is on the cable
+low_battery() {
+	[ ! -e /var/lib/cheip/no-lowbat-off ] || { low=0; return 0; }
+	v=$(vbat)
+	if [ "$v" -ge 2500 ] && [ "$v" -lt "$LOW_MV" ]; then low=$((low + 1)); else low=0; fi
+	[ "$low" -ge "$LOW_TICKS" ] || return 0
+	# a call is not cut
+	flock -s -n /run/cheip-phone.lock true || return 0
+	log "battery at ${v}mV with no cable: powering off"
+	poweroff
+}
+
+# The screen has been off a long time and the phone has not slept: the log
+# says why (cheip-sleep's last reason, the load, the busiest) and it is told
+# to sleep, once an interval
+watch_sleep() {
+	[ -e /run/cheip-screen-off ] || return 0
+	now=$(date +%s)
+	since=$(stat -c %Y /run/cheip-screen-off 2>/dev/null || echo "$now")
+	for f in /run/cheip-sleep-last /run/cheip-sleep-forced; do
+		m=$(stat -c %Y "$f" 2>/dev/null) || continue
+		[ "$m" -le "$since" ] || since=$m
+	done
+	[ $((now - since)) -ge "$SLEEP_IDLE" ] || return 0
+	: > /run/cheip-sleep-forced
+	log "screen off for $(((now - since) / 60)) min and not asleep. Last reason: $(cat /run/cheip-sleep-why 2>/dev/null || echo -); load $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
+	log "busiest: $(top -b -n 1 2>/dev/null | sed -n '4,8p' | cut -c1-60 | tr '\n' '|')"
+	log "forced sleep: $(/usr/libexec/cheip/cheip-sleep 600 2>&1 | tail -n 3 | tr '\n' '|')"
+}
+
 # One time: BATFET out of low power mode, bootloader overrides off
 wr 1293 00
 sec 10ed; wr 10ed 00
 sec 10e3; wr 10e3 00
 sec 10ee; wr 10ee 00
+# The watchdog time at its longest (the register has 7 bits: 127 s; the
+# driver's 160 is cut to 0x20). cheip-sleep pets the watchdog before each
+# nap on a charger, and its naps are shorter than this
+wr 1062 7f
 log "start"
 
 was=""
@@ -81,6 +129,8 @@ while :; do
 		[ "$was" != off ] && log "cable out: vbat=$(vbat)mV"
 		# unplugged: nothing to pet, a look every 10 s is enough
 		was=off; kicks=0
+		low_battery
+		watch_sleep
 		sleep 10
 	fi
 done
