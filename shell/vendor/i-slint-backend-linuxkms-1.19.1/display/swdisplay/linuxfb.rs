@@ -19,6 +19,11 @@ pub struct LinuxFBDisplay {
     presenter: Arc<crate::display::noop_presenter::NoopPresenter>,
     first_frame: Cell<bool>,
     format: drm::buffer::DrmFourcc,
+    /// Cheip OS: the rectangles the renderer redrew this frame (x, y, w, h),
+    /// None for the whole screen. The framebuffer of old phones and tablets
+    /// is uncached memory (Galaxy Tab 3: ~100 MB/s, 40 ms for 1280x800x4),
+    /// so only what changed is copied
+    damage: RefCell<Option<Vec<(i32, i32, i32, i32)>>>,
 }
 
 impl LinuxFBDisplay {
@@ -174,6 +179,7 @@ impl LinuxFBDisplay {
             presenter: crate::display::noop_presenter::NoopPresenter::new(),
             first_frame: Cell::new(true),
             format,
+            damage: RefCell::new(None),
         }))
     }
 
@@ -184,8 +190,29 @@ impl LinuxFBDisplay {
         let pixel_row_size = self.width as usize * self.bpp as usize;
         let line_length = self.line_length as usize;
 
+        // Cheip OS: only the redrawn rectangles
+        if let Some(rects) = self.damage.borrow_mut().take() {
+            let (sw, sh) = (self.width as i32, self.height as i32);
+            let bpp = self.bpp as usize;
+            let fb = fb.as_mut();
+            for (x, y, w, h) in rects {
+                let (x0, y0) = (x.clamp(0, sw), y.clamp(0, sh));
+                let (x1, y1) = ((x + w).clamp(0, sw), (y + h).clamp(0, sh));
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                let (bx0, bx1) = (x0 as usize * bpp, x1 as usize * bpp);
+                for row in y0 as usize..y1 as usize {
+                    let b = row * pixel_row_size;
+                    let f = row * line_length;
+                    to_fb(&mut fb[f + bx0..f + bx1], &back_buffer[b + bx0..b + bx1]);
+                }
+            }
+            return;
+        }
+
         if line_length == pixel_row_size {
-            fb.as_mut().copy_from_slice(&back_buffer);
+            to_fb(fb.as_mut(), &back_buffer);
         } else {
             for y in 0..self.height as usize {
                 let back_buffer_offset = y * pixel_row_size;
@@ -195,7 +222,7 @@ impl LinuxFBDisplay {
                     &back_buffer[back_buffer_offset..back_buffer_offset + pixel_row_size];
                 let fb_row = &mut fb.as_mut()[fb_offset..fb_offset + pixel_row_size];
 
-                fb_row.copy_from_slice(back_row);
+                to_fb(fb_row, back_row);
             }
         }
     }
@@ -204,6 +231,13 @@ impl LinuxFBDisplay {
 impl super::SoftwareBufferDisplay for LinuxFBDisplay {
     fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    fn set_damage(&self, rects: &[(i32, i32, i32, i32)]) {
+        // the first frame fills the whole screen
+        if !self.first_frame.get() {
+            *self.damage.borrow_mut() = Some(rects.to_vec());
+        }
     }
 
     fn map_back_buffer(
@@ -217,9 +251,11 @@ impl super::SoftwareBufferDisplay for LinuxFBDisplay {
         let age = if self.first_frame.get() { 0 } else { 1 };
         self.first_frame.set(false);
 
+        let t0 = std::time::Instant::now();
         callback(self.back_buffer.borrow_mut().as_mut(), age, self.format)?;
-
+        let t1 = std::time::Instant::now();
         self.copy_to_framebuffer();
+        frame_stats::note(t1 - t0, t1.elapsed());
 
         Ok(())
     }
@@ -315,3 +351,98 @@ pub struct fb_fix_screeninfo {
 }
 
 nix::ioctl_read_bad!(fbioget_fscreeninfo, FBIOGET_FSCREENINFO, fb_fix_screeninfo);
+
+
+/// Cheip OS: CHEIP_FRAME_STATS=1 logs, every 2 s with frames, the render and
+/// copy times (ms: mean, p50, p90, max) and the frame count, to stderr
+mod frame_stats {
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    struct Stats {
+        since: Instant,
+        render: Vec<f32>,
+        copy: Vec<f32>,
+    }
+
+    thread_local! {
+        static S: RefCell<Option<Stats>> = const { RefCell::new(None) };
+    }
+
+    fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("CHEIP_FRAME_STATS").is_some())
+    }
+
+    fn summary(v: &mut [f32]) -> String {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let n = v.len();
+        let mean = v.iter().sum::<f32>() / n as f32;
+        format!("mean {:.1} p50 {:.1} p90 {:.1} max {:.1}", mean, v[n / 2], v[(n * 9 / 10).min(n - 1)], v[n - 1])
+    }
+
+    pub fn note(render: Duration, copy: Duration) {
+        if !on() {
+            return;
+        }
+        S.with(|s| {
+            let mut s = s.borrow_mut();
+            let st = s.get_or_insert_with(|| Stats { since: Instant::now(), render: Vec::new(), copy: Vec::new() });
+            st.render.push(render.as_secs_f32() * 1000.0);
+            st.copy.push(copy.as_secs_f32() * 1000.0);
+            let el = st.since.elapsed();
+            if el >= Duration::from_secs(2) {
+                let n = st.render.len();
+                eprintln!(
+                    "frames: {n} in {:.1}s ({:.1}/s) | render {} | copy {}",
+                    el.as_secs_f32(),
+                    n as f32 / el.as_secs_f32(),
+                    summary(&mut st.render),
+                    summary(&mut st.copy)
+                );
+                *s = None;
+            }
+        });
+    }
+}
+
+/// Cheip OS: copy into the framebuffer. The fbdev mapping of old devices is
+/// uncached (the Galaxy Tab 3's psbfb: every store is its own bus write), so
+/// the width of each store sets the speed: 16-byte SSE2 stores copy a
+/// 1280x800 screen in 16 ms where memcpy's 4-byte ones take 40 ms
+fn to_fb(dst: &mut [u8], src: &[u8]) {
+    debug_assert_eq!(dst.len(), src.len());
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::*;
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::*;
+        if std::is_x86_feature_detected!("sse2") {
+            let n = dst.len().min(src.len());
+            // up to the first 16-byte boundary of the destination
+            let head = (dst.as_ptr().align_offset(16)).min(n);
+            dst[..head].copy_from_slice(&src[..head]);
+            let body = (n - head) / 64 * 64;
+            unsafe {
+                let (d, s) = (dst.as_mut_ptr().add(head), src.as_ptr().add(head));
+                let mut i = 0;
+                while i < body {
+                    let a = _mm_loadu_si128(s.add(i) as *const __m128i);
+                    let b = _mm_loadu_si128(s.add(i + 16) as *const __m128i);
+                    let c = _mm_loadu_si128(s.add(i + 32) as *const __m128i);
+                    let e = _mm_loadu_si128(s.add(i + 48) as *const __m128i);
+                    _mm_store_si128(d.add(i) as *mut __m128i, a);
+                    _mm_store_si128(d.add(i + 16) as *mut __m128i, b);
+                    _mm_store_si128(d.add(i + 32) as *mut __m128i, c);
+                    _mm_store_si128(d.add(i + 48) as *mut __m128i, e);
+                    i += 64;
+                }
+            }
+            let done = head + body;
+            dst[done..n].copy_from_slice(&src[done..n]);
+            return;
+        }
+    }
+    dst.copy_from_slice(src);
+}

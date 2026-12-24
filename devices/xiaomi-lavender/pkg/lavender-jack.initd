@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Xiaomi Redmi Note 7 headphone jack: switch between speaker and headphones"
+
+command=/usr/libexec/cheip/lavender-jack
+command_background=true
+pidfile=/run/lavender-jack.pid
+output_log=/var/log/lavender-jack.log
+error_log=/var/log/lavender-jack.log
+
+depend() {
+	need localmount
+	after local
+}

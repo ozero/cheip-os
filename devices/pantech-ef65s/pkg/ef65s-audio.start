@@ -1,0 +1,45 @@
+#!/bin/sh
+for i in $(seq 1 30); do
+    grep -q EF65S /proc/asound/cards 2>/dev/null && break
+    sleep 1
+done
+grep -q EF65S /proc/asound/cards 2>/dev/null || exit 0
+amixer -q -c EF65SQ6 cset name="SLIMBUS_0_RX Audio Mixer MultiMedia1" 1
+amixer -q -c EF65SQ6 cset name="MultiMedia2 Mixer SLIMBUS_0_TX" 1
+amixer -q -c EF65SQ6 cset name="Speaker Volume" 6
+amixer -q -c EF65SQ6 cset name="HPHL Volume" 14
+amixer -q -c EF65SQ6 cset name="HPHR Volume" 14
+amixer -q -c EF65SQ6 cset name="Earpiece Volume" 4
+amixer -q -c EF65SQ6 cset name="Capture Digital Volume" 95
+amixer -q -c EF65SQ6 cset name="Handset Mic Switch" 1
+cat > /etc/asound.conf.new <<'EOF'
+# Cheip OS: sound goes to the phone, v2
+pcm.!default {
+	type asym
+	playback.pcm {
+		type plug
+		slave {
+			pcm "hw:EF65SQ6,0"
+			format S16_LE
+			rate 48000
+			channels 2
+		}
+	}
+	capture.pcm {
+		type plug
+		slave {
+			pcm "hw:EF65SQ6,1"
+			format S16_LE
+			rate 48000
+			channels 1
+		}
+	}
+}
+ctl.!default {
+	type hw
+	card EF65SQ6
+}
+EOF
+chmod 644 /etc/asound.conf.new && mv /etc/asound.conf.new /etc/asound.conf
+pkill -f '/usr/bin/[e]f65s-jack-watch' 2>/dev/null || true
+nohup /usr/bin/ef65s-jack-watch </dev/null >/dev/null 2>&1 &

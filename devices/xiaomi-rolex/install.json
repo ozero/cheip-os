@@ -1,0 +1,48 @@
+{
+  "_": "Install steps for the Redmi 4A (rolex). lk2nd goes to the boot partition, Cheip OS to userdata. MIUI is replaced.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Install to the internal memory (lk2nd + fastboot)"
+      },
+      "summary": {
+        "en": "Replaces MIUI. lk2nd goes to the boot partition and starts Cheip OS from the userdata partition."
+      },
+      "requirements": {
+        "en": [
+          "Redmi 4A (rolex). Not the Redmi 5A (riva) or other MSM8917 phones",
+          "The bootloader unlocked (Mi Unlock)",
+          "A USB data cable and fastboot on the computer",
+          "lk2nd.img for msm8952 (it covers MSM8917) from the lk2nd releases",
+          "Battery charged to at least 50%",
+          "A backup: everything on the phone is erased"
+        ]
+      },
+      "steps": [
+        {
+          "title": { "en": "Start fastboot" },
+          "body": { "en": "With the phone off, hold Volume Down + Power until the fastboot screen appears. Connect the cable." }
+        },
+        {
+          "title": { "en": "Write lk2nd to boot" },
+          "body": { "en": "`fastboot flash boot lk2nd.img`. Only the boot partition: never write to aboot, sbl1, rpm, tz or modem." }
+        },
+        {
+          "title": { "en": "Start lk2nd fastboot" },
+          "body": { "en": "`fastboot reboot`, and hold Volume Down while the phone starts. The lk2nd menu appears." }
+        },
+        {
+          "title": { "en": "Write Cheip OS to userdata" },
+          "body": { "en": "`fastboot flash userdata xiaomi-rolex.img`. A few minutes." }
+        },
+        {
+          "title": { "en": "Restart" },
+          "body": { "en": "`fastboot reboot`. The first start takes longer." }
+        }
+      ],
+      "revert": {
+        "en": "Start fastboot (Volume Down + Power) and flash a stock MIUI fastboot ROM with Mi Flash, or a custom recovery and ROM."
+      }
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "name": "Lenovo ZUK Z2 Plus (Z2131/Z2132)",
+  "codename": "zuk-z2-plus",
+  "arch": "aarch64",
+  "status": "port",
+  "maintainer": "prashanthca",
+  "works": [
+    "display",
+    "backlight",
+    "touch",
+    "gpu",
+    "wifi",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "home-key",
+    "cpufreq",
+    "browser"
+  ],
+  "missing": [
+    "audio",
+    "bluetooth",
+    "camera",
+    "sensors",
+    "rotation",
+    "vibration",
+    "modem",
+    "gps",
+    "suspend"
+  ],
+  "install": "emmc",
+  "notes": "Qualcomm MSM8996 (Snapdragon 820, 4x Kryo), 4 GB RAM, Adreno 530, 1080x1920 Tianma OTM1901A DSI panel (rotation 180), Goodix GT915L touch, QCA6174 PCIe Wi-Fi, PMI8996 fuel gauge. Runs Cheip OS directly on mainline DRM/KMS (linuxkms-skia-opengl, SLINT_SCALE_FACTOR=3, LIBSEAT_BACKEND=noop) with DRM DPMS panel off/on and PMI8994 MPP1 backlight control."
+}

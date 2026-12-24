@@ -207,6 +207,26 @@
    "works": null,
    "missing": null,
    "folder": "lenovo-lxf-p5100"
+  },
+  {
+   "id": "samsung-gtowifi",
+   "name": "Galaxy Tab A 8.0 (2019) Wi-Fi",
+   "maker": "Samsung",
+   "status": "progress",
+   "install": "fastboot",
+   "match": {
+    "usb": [
+     "SM-T290",
+     "gtowifi"
+    ],
+    "fastboot": [
+     "gtowifi",
+     "lk2nd"
+    ]
+   },
+   "works": null,
+   "missing": null,
+   "folder": "samsung-gtowifi"
   }
  ]
 }

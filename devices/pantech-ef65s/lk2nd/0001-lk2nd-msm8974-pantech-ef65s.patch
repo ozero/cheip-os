@@ -1,0 +1,86 @@
+diff --git a/lk2nd/device/dts/msm8974/rules.mk b/lk2nd/device/dts/msm8974/rules.mk
+index c46aaf4..8fdc192 100644
+--- a/lk2nd/device/dts/msm8974/rules.mk
++++ b/lk2nd/device/dts/msm8974/rules.mk
+@@ -8,6 +8,7 @@ QCDTBS += \
+ 	$(LOCAL_DIR)/msm8974-blackberry-wolverine.dtb \
+ 	$(LOCAL_DIR)/msm8974-htc-m8.dtb \
+ 	$(LOCAL_DIR)/msm8974-lge-d855.dtb \
++	$(LOCAL_DIR)/msm8974-pantech-ef65s.dtb \
+ 
+ ADTBS += \
+ 	$(LOCAL_DIR)/msm8974-lge-hammerhead.dtb \
+diff --git a/lk2nd/ramoops/ramoops.c b/lk2nd/ramoops/ramoops.c
+index 39cee71..e6a3bad 100644
+--- a/lk2nd/ramoops/ramoops.c
++++ b/lk2nd/ramoops/ramoops.c
+@@ -62,8 +62,13 @@ static int lk2nd_ramoops_dt_update(void *dtb, const char *cmdline, enum boot_typ
+ 	if (boot_type & (BOOT_DOWNSTREAM | BOOT_LK2ND))
+ 		return 0;
+ 
+-	if (!lk2nd_cmdline_scan_arg(cmdline, "lk2nd.pass-ramoops", args, sizeof(args)))
++	if (!lk2nd_cmdline_scan_arg(cmdline, "lk2nd.pass-ramoops", args, sizeof(args))) {
++#ifdef LK2ND_RAMOOPS_DEFAULT
++		strlcpy(args, LK2ND_RAMOOPS_DEFAULT, sizeof(args));
++#else
+ 		return 0;
++#endif
++	}
+ 
+ 	get_ramoops_region(&region);
+ 
+diff --git a/lk2nd/ramoops/rules.mk b/lk2nd/ramoops/rules.mk
+index d8856fb..be7070f 100644
+--- a/lk2nd/ramoops/rules.mk
++++ b/lk2nd/ramoops/rules.mk
+@@ -4,3 +4,7 @@ MODULES += lib/libfdt
+ 
+ OBJS += \
+ 	$(LOCAL_DIR)/ramoops.o \
++
++ifneq ($(LK2ND_RAMOOPS_DEFAULT),)
++DEFINES += LK2ND_RAMOOPS_DEFAULT="$(LK2ND_RAMOOPS_DEFAULT)"
++endif
+diff --git a/lk2nd/device/dts/msm8974/msm8974-pantech-ef65s.dts b/lk2nd/device/dts/msm8974/msm8974-pantech-ef65s.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/lk2nd/device/dts/msm8974/msm8974-pantech-ef65s.dts
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include <skeleton32.dtsi>
++#include <lk2nd.dtsi>
++
++/ {
++	qcom,msm-id = <QCOM_ID_MSM8974 0x20002>,
++		      <QCOM_ID_MSM8274 0x20002>,
++		      <QCOM_ID_MSM8674 0x20002>;
++
++	qcom,board-id = <6516 0>;
++};
++
++&lk2nd {
++	model = "Pantech Vega Pop-Up Note (IM-A920S)";
++	compatible = "pantech,ef65s";
++
++	lk2nd,dtb-files = "msm8974-pantech-ef65s";
++
++	gpio-keys {
++		compatible = "gpio-keys";
++		down {
++			lk2nd,code = <KEY_VOLUMEDOWN>;
++			gpios = <&pmic 2 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
++		};
++
++		up {
++			lk2nd,code = <KEY_VOLUMEUP>;
++			gpios = <&pmic 5 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
++		};
++
++		home {
++			lk2nd,code = <KEY_HOME>;
++			gpios = <&pmic 7 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
++		};
++	};
++};

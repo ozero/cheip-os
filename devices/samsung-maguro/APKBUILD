@@ -1,0 +1,52 @@
+# Device fixes for Cheip OS on the Samsung Galaxy Nexus (GT-I9250, maguro)
+pkgname=cheip-device-samsung-maguro
+pkgver=0.1
+pkgrel=0
+pkgdesc="Cheip OS: Galaxy Nexus (samsung-maguro) device fixes"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell firmware-samsung-maguro"
+options="!check"
+source="shell.env brcmfmac4330-sdio.bin bcm4330.hcd asound.state asound.conf"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+
+	# BCM4330 firmware for the mainline drivers: brcmfmac (SDIO) and
+	# btbcm (UART, which requests brcm/BCM4330B1.hcd).  The .bin comes
+	# from linux-firmware; the .hcd is the stock BCM4330 patch.
+	install -Dm644 "$srcdir"/brcmfmac4330-sdio.bin \
+		"$pkgdir"/lib/firmware/brcm/brcmfmac4330-sdio.bin
+	install -Dm644 "$srcdir"/bcm4330.hcd \
+		"$pkgdir"/lib/firmware/brcm/BCM4330B1.hcd
+
+	# firmware-samsung-maguro installs the vendor NVRAM as bcmdhd.cal.
+	# brcmfmac asks for a BRCM-named text file; expose the same data.
+	mkdir -p "$pkgdir"/lib/firmware/brcm
+	ln -s /lib/firmware/postmarketos/bcmdhd/bcm4330/bcmdhd.cal \
+		"$pkgdir"/lib/firmware/brcm/brcmfmac4330-sdio.txt
+	ln -s /lib/firmware/postmarketos/bcmdhd/bcm4330/bcmdhd.cal \
+		"$pkgdir"/lib/firmware/brcm/brcmfmac4330-sdio.ti,tuna.txt
+
+	# TWL6040 mixer defaults: the high-performance PLL, the loudspeaker
+	# (Handsfree) path and the output switches the Galaxy Nexus needs.
+	# The `alsa` OpenRC service restores this at boot; it is not enabled
+	# by default in the image, so ship the runlevel link too.
+	install -Dm644 "$srcdir"/asound.state \
+		"$pkgdir"/var/lib/alsa/asound.state
+	# The stereo -> 4-channel upmix (the loudspeaker is on DL2). The
+	# shell keeps this file when its first line is the marker; the
+	# helper writes the same config after Bluetooth headphones.
+	install -Dm644 "$srcdir"/asound.conf "$pkgdir"/etc/asound.conf
+	mkdir -p "$pkgdir"/etc/runlevels/default
+	ln -s /etc/init.d/alsa "$pkgdir"/etc/runlevels/default/alsa
+}
+
+sha512sums="
+7cdf22eee57fe68eb92746063481d64b464d3c70e30ce2dcd5850491f5a467fef546ef50068d52d5a28e8bfbae5bc2241ff35e8f750a397850b8193ae51eda9e  shell.env
+542433604fcc780f9de66201c44caa49a2daef2ff64da6768a3c657b4d9a328ab6d5cfb41f59be8d106b2dfd61443afcd078088c2d5700dcc20a3b8bda919d44  brcmfmac4330-sdio.bin
+248ee9daf02359fbd8edf042454ffcfdd16de10a80ce3b915a2c265d0b5a573492024c4d6e44dd1f2340412f649a6e5dea787e76dfc0bc70023410ae09274b1a  bcm4330.hcd
+e7586e474187ca2fdf61d02d6dcbe99e2f5c9a8d19945c4f1e64e3b51fef667b1dc80234defe39b45096919766c4e6241336791d57d9f2e55a354fd5e9daa25a  asound.state
+e0a47cb0a6c3addfe0a948ae8f3e8d6d4632ffd2fabff13fa340cdc6f5c5ea7651aaf9915b6792d730817dad92e0bda323766e4e656383fae13f8448c227eb7a  asound.conf
+"

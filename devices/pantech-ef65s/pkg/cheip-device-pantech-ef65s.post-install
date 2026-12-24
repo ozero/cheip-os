@@ -1,0 +1,12 @@
+#!/bin/sh
+C=/etc/plymouth/plymouthd.conf
+if ! grep -q "^Theme=cheip" "$C" 2>/dev/null; then
+	mkdir -p /etc/plymouth
+	printf '# Cheip OS boot logo (cheip-device-pantech-ef65s)\n[Daemon]\nTheme=cheip\n' > "$C"
+fi
+mkdir -p /var/lib/cheip
+touch /var/lib/cheip/bootfix-rebooted
+if [ ! -s /var/lib/cheip/devname ]; then
+	printf 'Pantech Vega Pop-Up Note\n' > /var/lib/cheip/devname
+fi
+exit 0

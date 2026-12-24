@@ -1,7 +1,7 @@
 #!/bin/sh
 # Alpine edge sysroot for cross-compiling the shell (with Skia) on an x86 CI
 # runner. Usage: cross-sysroot.sh DIR   (prints nothing on success)
-# CHEIP_ARCH=armv7 (default) or aarch64
+# CHEIP_ARCH=armv7 (default), aarch64 or x86
 set -e
 S=$1
 A=${CHEIP_ARCH:-armv7}
@@ -19,6 +19,7 @@ C=$(dirname "$(dirname "$(find "$S/usr/include/c++" -path '*/bits/c++config.h' |
 V=$(dirname "$C")
 case $A in
 	aarch64) TRIPLES="aarch64-unknown-linux-musl aarch64-linux-musl" ;;
+	x86) TRIPLES="i686-unknown-linux-musl i686-linux-musl i586-unknown-linux-musl" ;;
 	*) TRIPLES="armv7-unknown-linux-musleabihf armv7-linux-musleabihf arm-unknown-linux-musleabihf" ;;
 esac
 for t in $TRIPLES; do

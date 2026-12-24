@@ -4,7 +4,7 @@ maintainer="XerlB <XerlB@users.noreply.github.com>"
 pkgname=device-xiaomi-nitrogen
 pkgdesc="Xiaomi Mi MAX 3"
 pkgver=1
-pkgrel=18
+pkgrel=20
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -40,6 +40,7 @@ source="
 	60-nitrogen-gpu.rules
 	61-nitrogen-flash.rules
 	62-nitrogen-ir.rules
+	63-nitrogen-focus.rules
 	cheip-camera
 	cheip-ir
 	ir-codes.json
@@ -83,6 +84,7 @@ package() {
 	install -Dm644 "$srcdir"/60-nitrogen-gpu.rules "$pkgdir"/usr/lib/udev/rules.d/60-nitrogen-gpu.rules
 	install -Dm644 "$srcdir"/61-nitrogen-flash.rules "$pkgdir"/usr/lib/udev/rules.d/61-nitrogen-flash.rules
 	install -Dm644 "$srcdir"/62-nitrogen-ir.rules "$pkgdir"/usr/lib/udev/rules.d/62-nitrogen-ir.rules
+	install -Dm644 "$srcdir"/63-nitrogen-focus.rules "$pkgdir"/usr/lib/udev/rules.d/63-nitrogen-focus.rules
 	install -Dm755 "$srcdir"/cheip-camera "$pkgdir"/usr/libexec/cheip/cheip-camera
 	install -Dm755 "$builddir"/libnitrogenisp.so "$pkgdir"/usr/libexec/cheip/libnitrogenisp.so
 	install -Dm755 "$srcdir"/cheip-ir "$pkgdir"/usr/libexec/cheip/cheip-ir

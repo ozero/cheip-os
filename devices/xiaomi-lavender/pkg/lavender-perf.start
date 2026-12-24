@@ -1,0 +1,6 @@
+#!/bin/sh
+# Tune eMMC read-ahead and zram VM responsiveness on Xiaomi Redmi Note 7
+[ -w /sys/block/mmcblk1/queue/read_ahead_kb ] && echo 512 > /sys/block/mmcblk1/queue/read_ahead_kb 2>/dev/null || true
+[ -w /proc/sys/vm/page-cluster ] && echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true
+[ -w /proc/sys/vm/swappiness ] && echo 80 > /proc/sys/vm/swappiness 2>/dev/null || true
+exit 0

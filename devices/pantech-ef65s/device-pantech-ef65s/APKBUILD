@@ -1,0 +1,41 @@
+# Reference: <https://postmarketos.org/devicepkg>
+maintainer="Personal Port <noreply@example.org>"
+pkgname=device-pantech-ef65s
+pkgver=1
+pkgrel=3
+pkgdesc="Pantech Vega Pop-Up Note (IM-A920S)"
+url="https://postmarketos.org"
+arch="armv7"
+license="MIT"
+depends="
+	firmware-qcom-adreno-a330
+	linux-postmarketos-qcom-msm8974
+	mkbootimg
+	postmarketos-base
+	soc-qcom-msm8974
+"
+makedepends="devicepkg-dev"
+source="
+	30-gpu-a330-firmware.files
+	deviceinfo
+	kernel-cmdline.conf
+	modules-initfs
+"
+options="!check !archcheck"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+	install -Dm644 "$srcdir"/30-gpu-a330-firmware.files \
+		"$pkgdir"/usr/share/mkinitfs/files/30-gpu-a330-firmware.files
+}
+
+sha512sums="
+aea50e283c8936c389e64777e63e7c1ada2021c7bf01ed7faf95fc7fb9c47319123c4b547e9d31d2bb1e6a3df33ba19fbbadaddeb13bad1f7aae722d7d969e99  30-gpu-a330-firmware.files
+f0cb97e30fad69e813e342b04232427d315e08a9c7c0c3011f699c9b2e759c752fa3e5d3ea66040d621397338a268965aea97ea993c6ad099f69ef3d5f03b361  deviceinfo
+29850e961623b211b2b23b51cf4ef0aee33d50036404bbd8a945262a1377aeff2430ed8f237f5ce0a62bfe227b148904c18e17cc9eeb0375064a659d59f0164d  kernel-cmdline.conf
+bafd673086258f0f1a3d2e72b000893bc894c88ce3b9edfe067e372d8bc8edec9aa4d5819c676857d20384089738c50e683fd2c94ad9a5d92ee5d766470c51d8  modules-initfs
+"

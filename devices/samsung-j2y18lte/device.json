@@ -1,0 +1,36 @@
+{
+  "name": "Samsung Galaxy J2 Pro 2018 (SM-J250F)",
+  "codename": "samsung-j2y18lte",
+  "arch": "aarch64",
+  "chip": "Snapdragon 425 (MSM8917)",
+  "ram": "1.5 GB",
+  "status": "port",
+  "maintainer": "Kyoto-v1",
+  "tested": "0.6.40",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "home-key",
+    "browser",
+    "android-apps",
+    "updates",
+    "gps"
+  ],
+  "missing": [
+    "modem",
+    "flashlight",
+    "power-off",
+    "rotation",
+    "sensors",
+    "camera"
+  ],
+  "install": "fastboot",
+  "notes": "MSM8917, Adreno 308 (freedreno), 540x960. Not on postmarketOS yet: this port runs on KaitoKID's Debian 13 arm64 with youheng7185's mainline kernel (linux_j2y18lte) and lk2nd in the boot partition; lk2nd reads extlinux from the ext2 cache partition and starts Debian from userdata. Android apps through Waydroid (LineageOS 20). Updates come from the port's own signed GitHub releases (Settings > System update). Builds and scripts: https://github.com/Kyoto-v1/j2pro-port"
+}

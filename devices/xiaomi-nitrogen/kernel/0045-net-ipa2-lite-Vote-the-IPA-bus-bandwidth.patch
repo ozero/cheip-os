@@ -1,0 +1,121 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: Vote the bus bandwidth of the IPA like the vendor driver
+
+What: the driver takes the three interconnect paths of the device tree
+(ipa-mem, ipa-imem, cpu-cfg) and votes 80 MB/s average / 640 MB/s peak for
+the two memory paths and 80 MB/s peak for the register path. Removed again
+when the driver goes away. The probe waits (deferral) for the bus providers,
+but if the paths can not be had or voted it only logs a warning and goes on:
+a missing vote must not keep the modem from getting its IPA.
+
+Why: the pull request lists the interconnects in the device tree but never
+uses them. A listed but unused interconnect keeps the buses at the boot
+loader level until the IPA has probed and then lets them drop, with the IPA
+DMA (BAM) running over them. Code and numbers from patch 05 of
+1DKT8H/linux-sdm660-lavender-modem (without its filter parts). The numbers
+match the stock Mi MAX 3 tree: qcom,msm-bus,vectors-KBps "SVS" case = ab
+80000 / ib 640000 for memory and 80000 / 80000 for the register path.
+NOT from stock: the second memory path (ipa-imem, to IMEM), which comes from
+the pull request / 1DKT8H.
+
+Test: compiled in the quick loop with W=1. Not run on the phone.
+
+---
+--- a/drivers/net/ipa2-lite/ipa.c
++++ b/drivers/net/ipa2-lite/ipa.c
+@@ -7,6 +7,7 @@
+ #include <linux/etherdevice.h>
+ #include <linux/if_arp.h>
+ #include <linux/if_rmnet.h>
++#include <linux/interconnect.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
+@@ -33,6 +34,7 @@
+ #define IPA_RX_LEN			(2048)
+ #define IPA_TX_STOP_FREE_THRESH		(0)
+ #define IPA_PIPE_IRQ_MASK		(P_PRCSD_DESC_EN | P_ERR_EN | P_TRNSFR_END_EN)
++#define IPA_ICC_COUNT			3
+ #define EP_DMA_DIR(ep)			((ep)->is_rx ? DMA_FROM_DEVICE : DMA_TO_DEVICE)
+ 
+ static bool enable = true;
+@@ -100,6 +102,7 @@
+ 	void *ssr_cookie;
+ 	void __iomem *mmio;
+ 	struct ipa_dma_obj system_hdr;
++	struct icc_bulk_data icc[IPA_ICC_COUNT];
+ };
+ 
+ struct ipa_ndev {
+@@ -170,6 +173,45 @@
+ 	return ret;
+ }
+ 
++static void ipa_icc_disable(void *data)
++{
++	struct ipa *ipa = data;
++	int i;
++
++	for (i = IPA_ICC_COUNT - 1; i >= 0; i--)
++		icc_set_bw(ipa->icc[i].path, 0, 0);
++}
++
++/* The vendor driver votes bus bandwidth for the IPA (stock device tree,
++ * "SVS" case of qcom,msm-bus,vectors-KBps: 80 MB/s average and 640 MB/s peak
++ * to memory, 80 MB/s for the register path). Without a vote the buses may be
++ * lowered once their providers have all probed.
++ */
++static int ipa_icc_enable(struct ipa *ipa)
++{
++	struct device *dev = ipa->dev;
++	int ret, i;
++
++	ipa->icc[0] = (struct icc_bulk_data){ .name = "ipa-mem", .avg_bw = 80000, .peak_bw = 640000 };
++	ipa->icc[1] = (struct icc_bulk_data){ .name = "ipa-imem", .avg_bw = 80000, .peak_bw = 640000 };
++	ipa->icc[2] = (struct icc_bulk_data){ .name = "cpu-cfg", .avg_bw = 0, .peak_bw = 80000 };
++
++	ret = devm_of_icc_bulk_get(dev, IPA_ICC_COUNT, ipa->icc);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < IPA_ICC_COUNT; i++) {
++		ret = icc_set_bw(ipa->icc[i].path, ipa->icc[i].avg_bw, ipa->icc[i].peak_bw);
++		if (ret) {
++			while (i--)
++				icc_set_bw(ipa->icc[i].path, 0, 0);
++			return ret;
++		}
++	}
++
++	return devm_add_action_or_reset(dev, ipa_icc_disable, ipa);
++}
++
+ static void ipa_reset_hw(struct ipa *ipa)
+ {
+ 	iowrite32(1, ipa->mmio + REG_IPA_COMP_SW_RESET_OFST);
+@@ -1144,6 +1186,15 @@
+ 	init_waitqueue_head(&ipa->uc_cmd_wq);
+ 	platform_set_drvdata(pdev, ipa);
+ 
++	/* A missing bus vote must not keep the modem from getting its IPA:
++	 * only wait for the providers, otherwise go on without the votes.
++	 */
++	ret = ipa_icc_enable(ipa);
++	if (ret == -EPROBE_DEFER)
++		return ret;
++	if (ret)
++		dev_warn(dev, "no bus bandwidth votes (%d), going on without\n", ret);
++
+ 	ipa->mmio = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR_OR_NULL(ipa->mmio))
+ 		return PTR_ERR(ipa->mmio) ?: -ENOMEM;
+--- a/drivers/net/ipa2-lite/Kconfig
++++ b/drivers/net/ipa2-lite/Kconfig
+@@ -1,6 +1,7 @@
+ config QCOM_IPA2_LITE
+ 	tristate "Qualcomm IPA 2.X support (SDM630/636/660, partial)"
+ 	depends on NET
++	depends on INTERCONNECT
+ 	depends on ARCH_QCOM || COMPILE_TEST
+ 	depends on QCOM_RPROC_COMMON || (QCOM_RPROC_COMMON=n && COMPILE_TEST)
+ 	select QCOM_QMI_HELPERS

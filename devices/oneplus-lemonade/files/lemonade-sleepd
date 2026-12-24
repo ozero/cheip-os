@@ -1,0 +1,48 @@
+#!/bin/sh
+# OnePlus 9 (oneplus-lemonade): true sleep (s2idle) while the screen is off.
+# Cuts AMOLED panel power and drops idle draw to ~40 mA when off cable.
+LOG=/var/log/cheip-lemonade-sleep.txt
+OFF=/run/cheip-screen-off
+WAIT=10      # seconds of screen off before entering s2idle
+AWAKE=8      # seconds awake after wake-up so a power key press reaches the shell
+PERIOD=900   # longest single sleep interval (15 minutes)
+
+log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG"; }
+on_cable() {
+	for p in /sys/class/power_supply/*; do
+		case "$(cat "$p/type" 2>/dev/null)" in
+		USB*|Mains|Wireless) [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && return 0 ;;
+		esac
+	done
+	return 1
+}
+sound_on() { grep -qs "state: RUNNING" /proc/asound/card*/pcm*/sub*/status; }
+may_sleep() {
+	[ -e "$OFF" ] || return 1
+	[ -e /var/lib/cheip/lemonade-nosleep ] && return 1
+	on_cable && return 1
+	sound_on && return 1
+	return 0
+}
+
+[ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 200000 ] && mv -f "$LOG" "$LOG.old"
+log "start (pid $$)"
+since=0
+while :; do
+	if ! may_sleep; then since=0; sleep 2; continue; fi
+	since=$((since + 2))
+	if [ "$since" -lt "$WAIT" ]; then sleep 2; continue; fi
+	before=$(cat /sys/power/suspend_stats/success 2>/dev/null)
+	t0=$(date +%s)
+	rtcwake -m freeze -s "$PERIOD" >/dev/null 2>&1
+	t1=$(date +%s)
+	after=$(cat /sys/power/suspend_stats/success 2>/dev/null)
+	if [ "$after" = "$before" ]; then
+		log "sleep refused (last $(cat /sys/power/suspend_stats/last_failed_dev 2>/dev/null)): waiting 30 s"
+		sleep 30
+	else
+		log "slept $((t1 - t0)) s"
+	fi
+	sleep "$AWAKE"
+	since=$WAIT
+done

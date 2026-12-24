@@ -1,0 +1,41 @@
+{
+  "name": "Xiaomi Redmi Note 7",
+  "codename": "xiaomi-lavender",
+  "arch": "aarch64",
+  "chip": "Snapdragon 660 (SDM660)",
+  "ram": "4 GB",
+  "pmos_device": "xiaomi-lavender",
+  "status": "port",
+  "maintainer": "ariefwijaya",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "storage",
+    "battery",
+    "charging",
+    "smart-charging",
+    "wifi",
+    "bluetooth",
+    "vibration",
+    "power-key",
+    "suspend",
+    "sensors",
+    "audio",
+    "flashlight",
+    "gps",
+    "cpufreq",
+    "camera",
+    "modem",
+    "sms"
+  ],
+  "missing": [
+    "calls",
+    "mobile-data",
+    "fingerprint",
+    "ir-blaster"
+  ],
+  "install": "fastboot",
+  "notes": "SDM660 (Snapdragon 660, Kryo 260 ARMv8.0-A), 4 GB RAM, Adreno 512, 1080x2340 LCD (Tianma, Shenchao, or BOE panel variants), eMMC + microSD. Uses linux-postmarketos-qcom-sdm660 (7.2.15-sdm660) with kernel patches 0001-0014 in devices/xiaomi-lavender/kernel/ (MAX98937 speaker, pm660l_flash LED, ath10k_snoc WCN3990 fixes, CAMSS + s5kgm1/ov13855/s5k5e8 cameras, SDM660 OSM + CPRh + SAW4 cpufreq 300-1843.2/2208.0 MHz, IPA v2.6L rmnet_ipa0, q6voice CS-Voice, qseecom_mobile, Adreno 512 647 MHz + SMMU IRQ), cheip-device-xiaomi-lavender 0.1.0-r23, generic aarch64 Skia shell build (build/cross-shell-aarch64.sh), and mandatory 'fastboot erase dtbo'. Verified live on Global M1901F7G (Shenchao): 60 Hz Skia OpenGL, Adreno 512 up to 647 MHz, nt36672a-ts touch, 4 GB zram0, pm660-charger 80% Smart Charging (lavender-charge-limit), Wi-Fi, BlueZ 5.88, UCM2 audio + MAX98937 + lavender-jack + alsasink, rear s5kgm1 + front ov13855 cameras (qcom-venus masked to avdec_h264), GPS QMI LOC + XTRA, 4 IIO sensors, LTE registration + SMS + Auto-APN ('Mobile data'), and local q6voice voice-hold / ringtone playback. End-to-end live voice calls and active cellular data bearer depend on SIM/carrier testing; QC 3.0 18W fast charging, fingerprint HAL, and IR blaster are not supported yet."
+}

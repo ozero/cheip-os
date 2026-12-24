@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+import glob
+import os
+import struct
+import subprocess
+
+
+def set_route(jack_in):
+    if jack_in:
+        cmds = [
+            ["amixer", "-q", "-c", "EF65SQ6", "cset", "name=Speaker Switch", "0"],
+            ["amixer", "-q", "-c", "EF65SQ6", "cset", "name=Headphones Switch", "1"],
+        ]
+    else:
+        cmds = [
+            ["amixer", "-q", "-c", "EF65SQ6", "cset", "name=Headphones Switch", "0"],
+            ["amixer", "-q", "-c", "EF65SQ6", "cset", "name=Speaker Switch", "1"],
+        ]
+    for c in cmds:
+        subprocess.run(c, check=False)
+
+
+def get_jack_state():
+    out = subprocess.run(
+        ["amixer", "-c", "EF65SQ6", "cget", "iface=CARD,name=Headphones Jack"],
+        capture_output=True,
+        text=True,
+    )
+    return ": values=on" in out.stdout
+
+
+def find_jack_evdev():
+    for namep in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        try:
+            if "Headphone Jack" in open(namep).read():
+                ev = namep.split("/")[4]
+                return f"/dev/input/{ev}"
+        except OSError:
+            pass
+    return None
+
+
+set_route(get_jack_state())
+evpath = find_jack_evdev()
+if not evpath:
+    raise SystemExit(0)
+
+# struct input_event on 32-bit armv7: sec(u32), usec(u32), type(u16), code(u16), value(i32) = 16 bytes
+fd = os.open(evpath, os.O_RDONLY)
+while True:
+    buf = os.read(fd, 16)
+    if len(buf) < 16:
+        break
+    _, _, ev_type, code, val = struct.unpack("<IIHHi", buf)
+    if ev_type == 5 and code == 2:  # EV_SW, SW_HEADPHONE_INSERT
+        set_route(bool(val))

@@ -1,0 +1,2 @@
+# Redmi 4A: notification LED while charging (red below 90 %, green from 90 %)
+SUBSYSTEM=="power_supply", KERNEL=="cw2015-battery|smb347-*", ACTION=="add|change", RUN+="/usr/libexec/cheip/rolex-charge-led"

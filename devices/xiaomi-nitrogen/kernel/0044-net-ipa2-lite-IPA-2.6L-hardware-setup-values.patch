@@ -1,0 +1,39 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: IPA 2.6L reset values of the SDM660 downstream driver
+
+What: for IPA 2.6L, COMP_CFG is written with 0x11 (the pull request wrote 1)
+and BAM_CNFG_BITS is left at its reset value (the pull request wrote
+0xfffff7ff). Other versions are unchanged.
+
+Why: patch 04 of 1DKT8H/linux-sdm660-lavender-modem ("match IPA 2.6L reset
+values used by SDM660"): it says the SDM660 downstream driver does this, and
+that their modem then boots without the IPA assertion on a Redmi Note 7.
+NOT checked against the vendor source here (we do not have it). If the modem
+still stops, dropping this patch is the first thing to try.
+
+Test: compiled in the quick loop. Not run on the phone.
+
+---
+--- a/drivers/net/ipa2-lite/ipa.c
++++ b/drivers/net/ipa2-lite/ipa.c
+@@ -174,7 +174,8 @@
+ {
+ 	iowrite32(1, ipa->mmio + REG_IPA_COMP_SW_RESET_OFST);
+ 	iowrite32(0, ipa->mmio + REG_IPA_COMP_SW_RESET_OFST);
+-	iowrite32(1, ipa->mmio + REG_IPA_COMP_CFG_OFST);
++	/* IPA 2.6L: the SDM660 downstream driver writes 0x11 here */
++	iowrite32(ipa->version == 26 ? 0x11 : 1, ipa->mmio + REG_IPA_COMP_CFG_OFST);
+ 	if (ipa->version >= 25)
+ 		iowrite32(0x1fff7f, ipa->mmio + REG_IPA_BCR_OFST);
+ 
+@@ -182,7 +183,9 @@
+ 	iowrite32(0, ipa->mmio + REG_BAM_CTRL);
+ 
+ 	iowrite32(0x10, ipa->mmio + REG_BAM_DESC_CNT_TRSHLD);
+-	iowrite32((u32)~BIT(11), ipa->mmio + REG_BAM_CNFG_BITS);
++	/* IPA 2.6L: the downstream driver leaves BAM_CNFG_BITS at its reset value */
++	if (ipa->version != 26)
++		iowrite32((u32)~BIT(11), ipa->mmio + REG_BAM_CNFG_BITS);
+ 	rmw32(ipa->mmio + REG_BAM_CTRL, BAM_EN, BAM_EN);
+ 
+ 	iowrite32(BAM_ERROR_EN | BAM_HRESP_ERR_EN, ipa->mmio + REG_BAM_IRQ_EN);

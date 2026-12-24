@@ -1,0 +1,37 @@
+CONFIG_DRM_SIMPLEDRM=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_BATTERY_MAX17040=y
+CONFIG_CHARGER_GPIO=y
+CONFIG_LEDS_AN30259A=y
+CONFIG_BMA180=y
+CONFIG_INV_MPU3050_I2C=y
+CONFIG_BMP085_I2C=y
+CONFIG_INPUT_PWM_VIBRA=y
+CONFIG_GNSS=y
+CONFIG_GNSS_SIRF_SERIAL=y
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_NCM=y
+CONFIG_USB_CONFIGFS_RNDIS=y
+CONFIG_USB_F_NCM=y
+CONFIG_USB_F_RNDIS=y
+CONFIG_POWER_RESET_RESTART=y
+CONFIG_SYSCON_REBOOT_MODE=y
+
+# The Galaxy Nexus LK starts the zImage at the factory entry layout.
+# CONFIG_EFI selects the EFI stub, which moves the decompressor to 0x1000
+# and leaves the phone at the Google logo; the factory/TWRP kernels have
+# no EFI stub.  There is no UEFI on this phone.
+# CONFIG_EFI is not set
+# Keep the factory-style, non-kCFI kernel for the first bring-up.
+# CONFIG_CFI is not set
+# BTF is only needed for BPF CO-RE and adds about 1 MB to the zImage;
+# the boot partition is only 8 MiB.
+# CONFIG_DEBUG_INFO_BTF is not set
+# CONFIG_DEBUG_INFO_BTF_MODULES is not set
+# The OMAP4 cpuidle driver (omap4_idle_init) hangs during late init on
+# tuna; without it the CPUs still reach WFI.
+# CONFIG_CPU_IDLE is not set

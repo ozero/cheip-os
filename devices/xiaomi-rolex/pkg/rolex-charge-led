@@ -1,0 +1,38 @@
+#!/bin/sh
+# Redmi 4A (xiaomi-rolex): the notification LED while charging, like MIUI:
+# red below 90 %, green from 90 % and when full, off on battery.
+#
+# Run by udev (rolex-charge-led.rules) when the fuel gauge (cw2015-battery)
+# or the charger (smb347-*) reports a change: the gauge sends one for each
+# percent and each status, so nothing polls. The device tree's default
+# triggers (red cw2015-battery-charging, green cw2015-battery-full) light
+# the LED until the first run; from then on this script sets it (trigger
+# none). The shell does not use these LEDs.
+PS=/sys/class/power_supply
+L=/sys/class/leds
+G=$PS/cw2015-battery
+[ -d "$G" ] || exit 0
+[ -d "$L/red:status" ] && [ -d "$L/green:status" ] || exit 0
+
+st=$(cat "$G/status" 2>/dev/null)
+cap=$(cat "$G/capacity" 2>/dev/null)
+case "$cap" in ''|*[!0-9]*) cap=0 ;; esac
+
+plugged=false
+for c in "$PS"/smb347-*; do
+	[ "$(cat "$c/online" 2>/dev/null)" = 1 ] && plugged=true
+done
+
+red=0 green=0
+if $plugged; then
+	if [ "$st" = Full ] || [ "$cap" -ge 90 ]; then green=1; else red=1; fi
+fi
+
+set_led() {
+	d="$L/$1:status"
+	[ "$(cat "$d/trigger" 2>/dev/null | grep -o '\[none\]')" = "[none]" ] || echo none > "$d/trigger"
+	if [ "$2" = 1 ]; then cat "$d/max_brightness" > "$d/brightness"; else echo 0 > "$d/brightness"; fi
+}
+set_led red "$red"
+set_led green "$green"
+exit 0

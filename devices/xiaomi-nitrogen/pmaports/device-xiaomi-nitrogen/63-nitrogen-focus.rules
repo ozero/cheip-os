@@ -1,0 +1,5 @@
+# The shell runs as a normal user: the camera screen moves the rear lens
+# (autofocus) through the camera's I2C bus and GPIO 50 of the main pin
+# controller, so those two are for the video group.
+ACTION=="add|change", SUBSYSTEM=="i2c-dev", ATTR{name}=="Qualcomm-CCI", GROUP="video", MODE="0660"
+ACTION=="add|change", SUBSYSTEM=="gpio", KERNEL=="gpiochip*", KERNELS=="3100000.pinctrl", GROUP="video", MODE="0660"

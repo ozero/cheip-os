@@ -1,0 +1,5 @@
+# Pixel 3a XL: the motion and proximity sensors sit behind the audio DSP,
+# like the light sensor and the compass, which postmarketOS's own rule
+# (80-iio-sensor-proxy.rules) already offers to iio-sensor-proxy. Their axes
+# need no mount matrix: the four orientations came out right on the phone.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-proximity"

@@ -1,0 +1,63 @@
+{
+  "_": "Install steps for the Pantech Vega Pop-Up Note / Sky A920S (IM-A920S / ef65s). lk2nd goes to the boot partition, Cheip OS to userdata, from TWRP. Android is replaced.",
+  "methods": {
+    "emmc": {
+      "name": {
+        "en": "Install to the internal memory (TWRP)",
+        "vi": "Cài vào bộ nhớ trong (TWRP)"
+      },
+      "summary": {
+        "en": "Replaces Android. lk2nd in the boot partition starts Cheip OS from the userdata partition.",
+        "vi": "Thay thế Android. lk2nd ở phân vùng boot sẽ khởi động Cheip OS từ phân vùng userdata."
+      },
+      "requirements": {
+        "en": [
+          "Pantech Vega Pop-Up Note (IM-A920S / ef65s) with unlocked bootloader and TWRP recovery",
+          "A full TWRP backup off the phone (efs, modemst1, modemst2, rawdata, recovery, boot)",
+          "A USB data cable and adb (or a microSD card / USB OTG) for flashing"
+        ],
+        "vi": [
+          "Pantech Sky A920S (IM-A920S / ef65s) đã mở khóa bootloader và có TWRP",
+          "Đã sao lưu toàn bộ máy ra máy tính (đặc biệt efs, modemst1, modemst2, rawdata)",
+          "Cáp USB và adb (hoặc thẻ nhớ / USB OTG)"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Boot TWRP and back up critical partitions",
+            "vi": "Vào TWRP và sao lưu các phân vùng quan trọng"
+          },
+          "body": {
+            "en": "Back up `modemst1`, `modemst2`, `rawdata`, `efs` and `boot` to your computer before making any changes. Never overwrite `recovery`, `modem`, `modemst1`, `modemst2` or `efs`.",
+            "vi": "Sao lưu `modemst1`, `modemst2`, `rawdata`, `efs` và `boot` ra máy tính. Không bao giờ ghi đè `recovery`, `modem`, `modemst1`, `modemst2`, `efs`."
+          }
+        },
+        {
+          "title": {
+            "en": "Test lk2nd in RAM first",
+            "vi": "Chạy thử lk2nd trên RAM trước"
+          },
+          "body": {
+            "en": "From bootloader fastboot, run `fastboot boot lk2nd.img` to confirm lk2nd boots and detects `pantech,ef65s` before flashing it to `boot`.",
+            "vi": "Từ fastboot của máy, chạy `fastboot boot lk2nd.img` để chắc chắn lk2nd khởi động và nhận diện đúng `pantech,ef65s`."
+          }
+        },
+        {
+          "title": {
+            "en": "Write lk2nd to boot and Cheip OS to userdata",
+            "vi": "Nạp lk2nd vào boot và Cheip OS vào userdata"
+          },
+          "body": {
+            "en": "In TWRP: either install the all-in-one TWRP zip via `adb sideload cheip-os-pantech-ef65s-twrp.zip` (or microSD/USB-OTG), or manually write `lk2nd.img` to `/dev/block/platform/msm_sdcc.1/by-name/boot` and stream the raw image to `/dev/block/platform/msm_sdcc.1/by-name/userdata`, then reboot.",
+            "vi": "Trong TWRP: cài gói zip tổng hợp qua `adb sideload cheip-os-pantech-ef65s-twrp.zip` (hoặc thẻ nhớ/USB-OTG), hoặc nạp tay `lk2nd.img` vào `boot` và ảnh Cheip OS vào `userdata` rồi khởi động lại."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Boot into TWRP recovery and restore your stock backup or flash a stock/LineageOS ROM.",
+        "vi": "Vào lại TWRP và khôi phục bản sao lưu hoặc flash ROM Android gốc."
+      }
+    }
+  }
+}

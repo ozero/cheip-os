@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Redmi 4A (xiaomi-rolex): flashlight and notification LED in the device tree.
+
+The qcom-msm89x7 device tree has neither, so the flashlight button does
+nothing and /sys/class/leds only has the mmc LEDs. From the Xiaomi rolex
+device tree (msm8917 wingtech common camera.dtsi and rolex led.dtsi):
+  - flashlight: SGM3780 on GPIO 93 (enable) and GPIO 90 (flash), driven
+    by the mainline sgm3140 driver like the msm8917-xiaomi-wingtech patch
+    tested on the Redmi 5A. Torch = enable high, flash low: the shell's
+    flashlight writes brightness of the LED named "white:flash"
+  - notification LED: AW2013 RGB at 0x45 on i2c@78b6000 (BLSP1 QUP2, next
+    to the panel's TPS65132), supplies l10 and l5, mainline leds-aw2013.
+    Red follows charging and green a full battery (the CW2015 battery
+    triggers: the SMB358 USB supply only has an "online" one), until the
+    shell drives it for notifications
+
+Safe to run again: a tree that already has the nodes is left alone, and a
+DTB that does not decompile or recompile is never replaced.
+
+Usage: rolex-leds-dtb [DTB ...]
+Without arguments it edits every *xiaomi-rolex*.dtb under /boot and
+/usr/share/dtbs. Needs dtc.
+"""
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+SEARCH = ["/boot", "/usr/share/dtbs"]
+# LED_COLOR_ID_* from dt-bindings/leds/common.h
+WHITE, RED, GREEN, BLUE = 0, 1, 2, 3
+
+
+def log(msg):
+    print("rolex-leds-dtb: " + msg)
+
+
+def block_end(s, i):
+    depth = 1
+    while i < len(s) and depth:
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+        i += 1
+    return i - 1
+
+
+def enclosing_start(s, idx):
+    depth = 0
+    for j in range(idx, -1, -1):
+        if s[j] == "}":
+            depth += 1
+        elif s[j] == "{":
+            if depth == 0:
+                return j + 1
+            depth -= 1
+    return -1
+
+
+def phandle_of(pattern, s):
+    m = re.search(pattern + r"\s*\{[^}]*?phandle\s*=\s*<(0x[0-9a-fA-F]+)>", s)
+    return m.group(1) if m else None
+
+
+def regulator(s, name):
+    """phandle of PM8937 regulator l10, l5... (inside the RPM regulator block)"""
+    m = re.search(r'compatible\s*=\s*"qcom,rpm-pm8937-regulators"', s)
+    if not m:
+        return None
+    st = enclosing_start(s, m.start())
+    if st <= 0:
+        return None
+    blk = s[st:block_end(s, st)]
+    return phandle_of(r"(?<![\w-])%s" % name, blk)
+
+
+def patch(src):
+    """Return the edited DTS text (unchanged when nothing applies)."""
+    tlmm = phandle_of(r"pinctrl@1000000", src)
+    if not tlmm:
+        log("tlmm (pinctrl@1000000) not found")
+        return src
+    used = [int(x, 16) for x in re.findall(r"phandle\s*=\s*<(0x[0-9a-fA-F]+)>", src)]
+    nxt = max(used) + 1
+    changed = False
+
+    # flashlight
+    if 'compatible = "sgmicro,sgm3140"' in src:
+        log("flashlight already there")
+    else:
+        ph_pin = "0x%x" % nxt
+        nxt += 1
+        m_t = re.search(r"pinctrl@1000000\s*\{", src)
+        te = block_end(src, m_t.end())
+        src = src[:te] + ("\n\t\tflash-led-default-state {\n"
+                          '\t\t\tpins = "gpio90", "gpio93";\n'
+                          '\t\t\tfunction = "gpio";\n'
+                          "\t\t\tdrive-strength = <0x02>;\n"
+                          "\t\t\tbias-disable;\n"
+                          "\t\t\tphandle = <%s>;\n"
+                          "\t\t};\n\t\t") % ph_pin + src[te:]
+        m_root = re.search(r"^/\s*\{", src, re.M)
+        re_end = block_end(src, m_root.end())
+        src = src[:re_end] + ("\n\tflash-led-controller {\n"
+                              '\t\tcompatible = "sgmicro,sgm3140";\n'
+                              "\t\tenable-gpios = <%s 0x5d 0x00>;\n"
+                              "\t\tflash-gpios = <%s 0x5a 0x00>;\n"
+                              '\t\tpinctrl-names = "default";\n'
+                              "\t\tpinctrl-0 = <%s>;\n"
+                              "\n\t\tled {\n"
+                              '\t\t\tfunction = "flash";\n'
+                              "\t\t\tcolor = <%d>;\n"
+                              "\t\t\tflash-max-timeout-us = <0x3d090>;\n"
+                              "\t\t};\n"
+                              "\t};\n") % (tlmm, tlmm, ph_pin, WHITE) + src[re_end:]
+        log("flashlight added (SGM3780, GPIO 93/90)")
+        changed = True
+
+    # notification LED
+    m_i2c = re.search(r"i2c@78b6000\s*\{", src)
+    l10, l5 = regulator(src, "l10"), regulator(src, "l5")
+    if not m_i2c:
+        log("i2c@78b6000 not found, notification LED left out")
+    elif re.search(r"[\w,-]+@45\s*\{", src[m_i2c.end():block_end(src, m_i2c.end())]):
+        log("notification LED already there")
+    elif not (l10 and l5):
+        log("regulators l10/l5 not found, notification LED left out")
+    else:
+        s0 = m_i2c.end()
+        e0 = block_end(src, s0)
+
+        def led(reg, color, trigger):
+            t = '\t\t\t\tlinux,default-trigger = "%s";\n' % trigger if trigger else ""
+            return ("\n\t\t\t\tled@%d {\n"
+                    "\t\t\t\t\treg = <%d>;\n"
+                    '\t\t\t\t\tfunction = "status";\n'
+                    "\t\t\t\t\tcolor = <%d>;\n"
+                    "\t\t\t\t\tled-max-microamp = <0x1388>;\n"
+                    "%s"
+                    "\t\t\t\t};\n") % (reg, reg, color, t.replace("\t\t\t\tlinux", "\t\t\t\t\tlinux"))
+        node = ("\n\t\t\tled-controller@45 {\n"
+                '\t\t\t\tcompatible = "awinic,aw2013";\n'
+                "\t\t\t\treg = <0x45>;\n"
+                "\t\t\t\t#address-cells = <0x01>;\n"
+                "\t\t\t\t#size-cells = <0x00>;\n"
+                "\t\t\t\tvcc-supply = <%s>;\n"
+                "\t\t\t\tvio-supply = <%s>;\n"
+                "%s%s%s"
+                "\t\t\t};\n\t\t") % (l10, l5,
+                                     led(0, RED, "cw2015-battery-charging"),
+                                     led(1, GREEN, "cw2015-battery-full"),
+                                     led(2, BLUE, None))
+        src = src[:e0] + node + src[e0:]
+        log("notification LED added (AW2013 at 0x45)")
+        changed = True
+
+    return src if changed else src
+
+
+def edit_dtb(dtb):
+    with tempfile.TemporaryDirectory() as tmp:
+        dts = os.path.join(tmp, "in.dts")
+        out = os.path.join(tmp, "out.dtb")
+        if subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", "-o", dts, dtb]).returncode:
+            log("%s: does not decompile, left alone" % dtb)
+            return False
+        src = open(dts, encoding="utf-8", errors="ignore").read()
+        new = patch(src)
+        if new == src:
+            return True
+        open(dts, "w", encoding="utf-8").write(new)
+        if subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", out, dts]).returncode:
+            log("%s: the edited tree does not compile, left alone" % dtb)
+            return False
+        tmp_dst = dtb + ".cheip-new"
+        with open(out, "rb") as f, open(tmp_dst, "wb") as g:
+            g.write(f.read())
+        os.replace(tmp_dst, dtb)
+        log("%s: LEDs added" % dtb)
+        return True
+
+
+def main():
+    dtbs = sys.argv[1:]
+    if not dtbs:
+        for d in SEARCH:
+            dtbs += glob.glob(os.path.join(d, "**", "*xiaomi-rolex*.dtb"), recursive=True)
+    if not dtbs:
+        log("no rolex DTB found")
+        return 0
+    for dtb in sorted(set(os.path.realpath(p) for p in dtbs)):
+        try:
+            edit_dtb(dtb)
+        except Exception as e:  # never break a package install
+            log("%s: %s" % (dtb, e))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

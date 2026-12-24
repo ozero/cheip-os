@@ -1,0 +1,28 @@
+{
+  "name": "Motorola Moto G (1st Gen, XT1032)",
+  "codename": "motorola-falcon",
+  "arch": "armv7",
+  "pmos_device": "motorola-falcon",
+  "status": "port",
+  "maintainer": "apeelme",
+  "works": [
+    "display",
+    "touch",
+    "backlight",
+    "gpu",
+    "wifi",
+    "audio",
+    "usb"
+  ],
+  "missing": [
+    "charging",
+    "battery",
+    "bluetooth",
+    "modem",
+    "camera",
+    "rotation",
+    "suspend"
+  ],
+  "install": "fastboot",
+  "notes": "MSM8226 (Snapdragon 400, 4x Cortex-A7 @ 1.2 GHz), 1 GB RAM, 8/16 GB eMMC, no microSD slot. Kernel linux-postmarketos-qcom-msm8226 6.16.12 plus kernel/0020-0023. Display 720x1280 MIPI video panel (mipi_mot_video_cmi_hd_450); GPU Adreno 305 (freedreno, 96 MB CMA, vram=64m, MDP5 RGB_0 forced to XRGB8888 by cheip-session). Boot: lk2nd in the boot partition, Cheip OS (pmOS_boot + pmOS_root) in userdata. Speaker audio via ADSP + SLIMbus + WCD9302; microphone, headphones and earpiece have ALSA controls but are untested. Buttons and vibrator are registered (gpio-keys, pm8941_pwrkey/resin, pm8xxx_vib) but not tested by hand. Charger (smbb) present but reports Discharging on USB and has no fuel gauge. Bluetooth (btqcomsmd) is blacklisted because it races wcn36xx. Sensors (qcom_smgr) time out."
+}

@@ -1,0 +1,149 @@
+From: runaroundhome <adriel@users.noreply.github.com>
+Subject: [PATCH] soc: qcom: add Google modemsmem (Pixel modem board record)
+
+What: a small driver that fills SMEM item 134 (SMEM_ID_VENDOR0) with the
+board's Google hardware platform, version and subtype, the way Google's
+downstream "modemsmem" driver does (LineageOS android_kernel_google_msm-4.14,
+drivers/soc/qcom/modemsmem/). The values come from the Google fields that
+the Pixel firmware appends to socinfo v0.15 (words 44..46).
+
+Why: on the Pixel 4a (sunfish) the bootloader reserves item 134 but leaves
+it zeroed for the kernel. Without the record the modem cannot pick its RF
+configuration: operating mode stays "offline", band capabilities are
+"none" and every "set online" fails with QMI DeviceNotReady, so there is
+no cellular service (and very likely no GNSS signal either).
+
+How tested: Pixel 4a, Cheip OS 0.6.x on linux-postmarketos-qcom-sm7150
+7.1-rc3. Built as an out-of-tree module with the same code and loaded with
+insmod: item 134 existed and was all zeros; written as platform 5, version
+14.40, subtype 0. After restarting the modem twice (the first restart
+reads the record, then it sits in "shutting-down" until restarted again)
+the modem lists its GSM/WCDMA/LTE bands, accepts "online" and registers
+on LTE; ModemManager then shows it registered (with the IPA driver loaded
+late, see the device README). This in-tree form compiles cleanly (W=1)
+against 7.1-rc3 but has not been booted yet. modem_flag (from ABL's
+/chosen/cdt/cdb2, not passed on by U-Boot) is left 0 and dsds 0.
+---
+diff --git a/drivers/soc/qcom/Kconfig b/drivers/soc/qcom/Kconfig
+index 2caadbb..c42bc7f 100644
+--- a/drivers/soc/qcom/Kconfig
++++ b/drivers/soc/qcom/Kconfig
+@@ -227,6 +227,16 @@ config QCOM_SOCINFO
+ 	 Say yes here to support the Qualcomm socinfo driver, providing
+ 	 information about the SoC to user space.
+ 
++config QCOM_GOOGLE_MODEMSMEM
++	tristate "Google Pixel modem SMEM board record (modemsmem)"
++	depends on QCOM_SMEM
++	help
++	  Google Pixel phones (e.g. the Pixel 4a, sunfish) reserve SMEM item 134
++	  and expect the kernel to fill it, before the modem boots, with the
++	  board's Google hardware platform, version and subtype. Without it the
++	  modem cannot pick its RF configuration: it stays offline and lists no
++	  bands. Load this module before the modem remoteproc starts.
++
+ config QCOM_SPM
+ 	tristate "Qualcomm Subsystem Power Manager (SPM)"
+ 	depends on ARCH_QCOM || COMPILE_TEST
+diff --git a/drivers/soc/qcom/Makefile b/drivers/soc/qcom/Makefile
+index b7f1d2a..0ea6414 100644
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -29,6 +29,7 @@ CFLAGS_smp2p.o := -I$(src)
+ obj-$(CONFIG_QCOM_SMP2P)	+= smp2p.o
+ obj-$(CONFIG_QCOM_SMSM)	+= smsm.o
+ obj-$(CONFIG_QCOM_SOCINFO)	+= socinfo.o
++obj-$(CONFIG_QCOM_GOOGLE_MODEMSMEM)	+= google_modemsmem.o
+ obj-$(CONFIG_QCOM_SPM)		+= spm.o
+ obj-$(CONFIG_QCOM_STATS)	+= qcom_stats.o
+ obj-$(CONFIG_QCOM_WCNSS_CTRL) += wcnss_ctrl.o
+diff --git b/drivers/soc/qcom/google_modemsmem.c b/drivers/soc/qcom/google_modemsmem.c
+new file mode 100644
+index 0000000..7653051
+--- /dev/null
++++ b/drivers/soc/qcom/google_modemsmem.c
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Mainline port of Google's "modemsmem" driver (Pixel 4a / sunfish).
++ * Before the modem boots, Google's kernel fills SMEM item 134 (SMEM_ID_VENDOR0)
++ * with the board's Google HW platform/version/subtype (from socinfo v0.15
++ * fields) so the modem firmware can pick its RF configuration.
++ * Reference: LineageOS android_kernel_google_msm-4.14 drivers/soc/qcom/modemsmem/.
++ */
++#include <linux/module.h>
++#include <linux/io.h>
++#include <linux/soc/qcom/smem.h>
++
++#define SMEM_ID_VENDOR0		134
++#define SMEM_HW_SW_BUILD_ID	137
++#define MODEM_DSDS_MAGIC	0x44534453
++
++struct modem_smem_type {
++	u32 version, reserved_1, major_id, minor_id, subtype, platform,
++	    reserved_2, ftm_magic, efs_magic, modem_flag, dsds_magic,
++	    reserved_3[5];
++};
++
++static uint modem_flag;
++module_param(modem_flag, uint, 0444);
++MODULE_PARM_DESC(modem_flag, "value of /chosen/cdt/cdb2 modem_flag (hex in Android)");
++static bool dsds;
++module_param(dsds, bool, 0444);
++
++static int __init google_modemsmem_init(void)
++{
++	struct modem_smem_type ms = { 0 }, old;
++	void __iomem *p;
++	const u32 *si;
++	size_t sz;
++	int ret;
++
++	si = qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_HW_SW_BUILD_ID, &sz);
++	if (IS_ERR(si)) {
++		pr_err("modemsmem: no socinfo item: %ld\n", PTR_ERR(si));
++		return PTR_ERR(si);
++	}
++	if (sz < 188 || si[0] < 0x0f) {
++		pr_err("modemsmem: socinfo too old (fmt %#x size %zu)\n", si[0], sz);
++		return -EINVAL;
++	}
++	/* socinfo v0.15: nmodem_supported @172, then Google's g_* fields */
++	ms.platform = si[44];
++	ms.major_id = (si[45] >> 16) & 0xff;
++	ms.minor_id = si[45] & 0xff;
++	ms.subtype = si[46];
++	ms.modem_flag = modem_flag;
++	if (dsds)
++		ms.dsds_magic = MODEM_DSDS_MAGIC;
++	pr_info("modemsmem: socinfo fmt %#x nmodem %u g_platform %u g_version %#x g_subtype %u\n",
++		si[0], si[43], si[44], si[45], si[46]);
++
++	ret = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, SMEM_ID_VENDOR0, sizeof(ms));
++	if (ret && ret != -EEXIST) {
++		pr_err("modemsmem: alloc failed %d\n", ret);
++		return ret;
++	}
++	p = (void __iomem *)qcom_smem_get(QCOM_SMEM_HOST_ANY, SMEM_ID_VENDOR0, &sz);
++	if (IS_ERR((void __force *)p) || sz != sizeof(ms)) {
++		pr_err("modemsmem: get failed (size %zu)\n", sz);
++		return -ENOMEM;
++	}
++	memcpy_fromio(&old, p, sizeof(old));
++	pr_info("modemsmem: item %d %s; old: plat %u maj %u min %u sub %u flag %#x ftm %#x efs %#x dsds %#x\n",
++		SMEM_ID_VENDOR0, ret == -EEXIST ? "existed" : "allocated",
++		old.platform, old.major_id, old.minor_id, old.subtype,
++		old.modem_flag, old.ftm_magic, old.efs_magic, old.dsds_magic);
++	memcpy_toio(p, &ms, sizeof(ms));
++	wmb();
++	pr_info("modemsmem: set plat %u maj %u min %u sub %u flag %#x dsds %#x\n",
++		ms.platform, ms.major_id, ms.minor_id, ms.subtype, ms.modem_flag, ms.dsds_magic);
++	return 0;
++}
++
++static void __exit google_modemsmem_exit(void) { }
++
++module_init(google_modemsmem_init);
++module_exit(google_modemsmem_exit);
++MODULE_DESCRIPTION("Google modemsmem (SMEM item 134) for Pixel 4a modem");
++MODULE_LICENSE("GPL");

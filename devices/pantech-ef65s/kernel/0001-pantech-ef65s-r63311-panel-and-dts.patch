@@ -1,0 +1,1135 @@
+diff --git a/arch/arm/boot/dts/qcom/Makefile b/arch/arm/boot/dts/qcom/Makefile
+index 892171a..cd75c9c 100644
+--- a/arch/arm/boot/dts/qcom/Makefile
++++ b/arch/arm/boot/dts/qcom/Makefile
+@@ -44,6 +44,7 @@ dtb-$(CONFIG_ARCH_QCOM) += \
+ 	qcom-msm8960-cdp.dtb \
+ 	qcom-msm8960-samsung-expressatt.dtb \
+ 	qcom-msm8974-lge-nexus5-hammerhead.dtb \
++	qcom-msm8974-pantech-ef65s.dtb \
+ 	qcom-msm8974-samsung-hlte.dtb \
+ 	qcom-msm8974-samsung-lt03lte.dtb \
+ 	qcom-msm8974-sony-xperia-rhine-amami.dtb \
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974-pantech-ef65s.dts b/arch/arm/boot/dts/qcom/qcom-msm8974-pantech-ef65s.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974-pantech-ef65s.dts
+@@ -0,0 +1,731 @@
++// SPDX-License-Identifier: GPL-2.0
++#include "qcom-msm8974.dtsi"
++#include "pm8841.dtsi"
++#include "pm8941.dtsi"
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
++#include <dt-bindings/soc/qcom,apr.h>
++#include <dt-bindings/sound/qcom,q6afe.h>
++#include <dt-bindings/sound/qcom,q6asm.h>
++
++/ {
++	model = "Pantech Vega Pop-Up Note (IM-A920S)";
++	compatible = "pantech,ef65s", "qcom,msm8974";
++	chassis-type = "handset";
++
++	aliases {
++		mmc0 = &sdhc_1;
++		serial0 = &blsp1_uart1;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&gpio_keys_pin_a>;
++
++		key-volume-down {
++			label = "volume_down";
++			gpios = <&pm8941_gpios 2 GPIO_ACTIVE_LOW>;
++			linux,input-type = <1>;
++			linux,code = <KEY_VOLUMEDOWN>;
++			debounce-interval = <15>;
++		};
++
++		key-volume-up {
++			label = "volume_up";
++			gpios = <&pm8941_gpios 5 GPIO_ACTIVE_LOW>;
++			linux,input-type = <1>;
++			linux,code = <KEY_VOLUMEUP>;
++			debounce-interval = <15>;
++		};
++
++		key-home {
++			label = "home";
++			gpios = <&pm8941_gpios 7 GPIO_ACTIVE_LOW>;
++			linux,input-type = <1>;
++			linux,code = <KEY_HOME>;
++			wakeup-source;
++			debounce-interval = <15>;
++		};
++	};
++
++	touch_dvdd: regulator-touch-dvdd {
++		compatible = "regulator-fixed";
++		regulator-name = "touch_dvdd";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++
++		gpio = <&tlmm 94 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <10000>;
++	};
++
++	i2c-charger {
++		compatible = "i2c-gpio";
++
++		sda-gpios = <&tlmm 83 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		scl-gpios = <&tlmm 84 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++
++		pinctrl-0 = <&i2c_charger_pins>;
++		pinctrl-names = "default";
++
++		i2c-gpio,delay-us = <5>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++	};
++
++	usb_charger: charger {
++		compatible = "gpio-charger";
++		charger-type = "usb-sdp";
++
++		gpios = <&tlmm 5 GPIO_ACTIVE_LOW>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&charger_pins>;
++	};
++
++	ef65s_q6_sound: sound {
++		compatible = "pantech,ef65s-q6-sndcard";
++		model = "EF65S-Q6";
++		status = "okay";
++
++		mm1-dai-link {
++			link-name = "MultiMedia1";
++
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
++			};
++		};
++
++		mm2-dai-link {
++			link-name = "MultiMedia2";
++
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
++			};
++		};
++
++		slim-rx-dai-link {
++			link-name = "SLIM Playback";
++
++			cpu {
++				sound-dai = <&q6afedai SLIMBUS_0_RX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++
++			codec {
++				sound-dai = <&wcd9320 0>;
++			};
++		};
++
++		slim-tx-dai-link {
++			link-name = "SLIM Capture";
++
++			cpu {
++				sound-dai = <&q6afedai SLIMBUS_0_TX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++
++			codec {
++				sound-dai = <&wcd9320 1>;
++			};
++		};
++	};
++};
++
++&reserved_memory {
++	mem_hole@7b00000 {
++		reg = <0x07b00000 0x00500000>;
++		no-map;
++	};
++};
++
++&soc {
++	slimbam: dma-controller@fe104000 {
++		compatible = "qcom,bam-v1.4.0";
++		qcom,controlled-remotely;
++		reg = <0xfe104000 0x20000>;
++		num-channels = <31>;
++		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
++		#dma-cells = <1>;
++		qcom,ee = <1>;
++		qcom,num-ees = <2>;
++	};
++
++	slim_msm: slim-ngd@fe12f000 {
++		compatible = "qcom,slim-ngd-v1.5.0";
++		reg = <0xfe12f000 0x2c000>;
++		interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
++		dmas = <&slimbam 3>, <&slimbam 4>;
++		dma-names = "rx", "tx";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		ngd@1 {
++			reg = <1>;
++			#address-cells = <2>;
++			#size-cells = <0>;
++
++			wcd9320_ifd: codec@0,0 {
++				compatible = "slim217,a0";
++				reg = <0 0>;
++			};
++
++			wcd9320: codec@1,0 {
++				compatible = "slim217,a0";
++				reg = <1 0>;
++				#sound-dai-cells = <1>;
++				reset-gpios = <&tlmm 63 GPIO_ACTIVE_LOW>;
++				clocks = <&rpmcc RPM_SMD_DIV_A_CLK1>;
++				clock-names = "mclk";
++				interrupts-extended = <&tlmm 72 IRQ_TYPE_EDGE_RISING>;
++				irq-gpios = <&tlmm 72 GPIO_ACTIVE_HIGH>;
++
++				vdd-buck-supply = <&pm8941_s2>;
++				vdd-tx-h-supply = <&pm8941_s3>;
++				vdd-rx-h-supply = <&pm8941_s3>;
++				vddpx-1-supply = <&pm8941_s3>;
++				vdd-a-1p2v-supply = <&pm8941_l1>;
++				vddcx-1-supply = <&pm8941_l1>;
++				vddcx-2-supply = <&pm8941_l1>;
++				vdd-spkdrv-supply = <&pm8941_5v>;
++			};
++		};
++	};
++
++	blsp1_i2c5: i2c@f9927000 {
++		compatible = "qcom,i2c-qup-v2.1.1";
++		reg = <0xf9927000 0x1000>;
++		interrupts = <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&gcc GCC_BLSP1_QUP5_I2C_APPS_CLK>, <&gcc GCC_BLSP1_AHB_CLK>;
++		clock-names = "core", "iface";
++		pinctrl-names = "default", "sleep";
++		pinctrl-0 = <&blsp1_i2c5_default>;
++		pinctrl-1 = <&blsp1_i2c5_sleep>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++		clock-frequency = <400000>;
++
++		fuelgauge@36 {
++			compatible = "maxim,max17058";
++			reg = <0x36>;
++
++			maxim,double-soc;
++			maxim,rcomp = /bits/ 8 <0x5d>;
++
++			interrupt-parent = <&tlmm>;
++			interrupts = <27 IRQ_TYPE_LEVEL_LOW>;
++
++			pinctrl-names = "default";
++			pinctrl-0 = <&fuelgauge_pin>;
++
++			power-supplies = <&usb_charger>;
++
++			maxim,alert-low-soc-level = <2>;
++		};
++	};
++};
++
++&blsp1_i2c2 {
++	clock-frequency = <400000>;
++	status = "okay";
++
++	touchscreen@4a {
++		compatible = "atmel,maxtouch";
++		reg = <0x4a>;
++
++		interrupts-extended = <&tlmm 61 IRQ_TYPE_EDGE_FALLING>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&touch_pins>;
++
++		reset-gpios = <&tlmm 60 GPIO_ACTIVE_LOW>;
++		vdda-supply = <&pm8941_l10>;
++		vdd-supply = <&touch_dvdd>;
++
++		linux,keycodes = <KEY_APPSELECT KEY_BACK>;
++	};
++};
++
++&gpu {
++	status = "okay";
++};
++
++&mdss {
++	status = "okay";
++};
++
++&mdss_dsi0 {
++	status = "okay";
++
++	vdda-supply = <&pm8941_l2>;
++	vddio-supply = <&pm8941_l12>;
++
++	panel: panel@0 {
++		reg = <0>;
++		compatible = "pantech,ef65s-r63311";
++
++		reset-gpios = <&tlmm 13 GPIO_ACTIVE_LOW>;
++		vddio-switch-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
++		vddio-reg-gpios = <&tlmm 14 GPIO_ACTIVE_HIGH>;
++		vcip-reg-gpios = <&tlmm 34 GPIO_ACTIVE_HIGH>;
++		bl-en-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&panel_te_pin>;
++
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&mdss_dsi0_out>;
++			};
++		};
++	};
++};
++
++&mdss_dsi0_out {
++	remote-endpoint = <&panel_in>;
++	data-lanes = <0 1 2 3>;
++};
++
++&mdss_dsi0_phy {
++	status = "okay";
++
++	vddio-supply = <&pm8941_l12>;
++};
++
++&pm8941_gpios {
++	gpio_keys_pin_a: gpio-keys-active-state {
++		pins = "gpio2", "gpio5", "gpio7";
++		function = "normal";
++
++		bias-pull-up;
++		power-source = <PM8941_GPIO_S3>;
++	};
++
++	wcd9320_mclk_off: wcd9320-mclk-off-state {
++		pins = "gpio15";
++		function = "normal";
++		input-enable;
++		power-source = <PM8941_GPIO_S3>;
++	};
++
++	wcd9320_mclk_divclk: wcd9320-mclk-divclk-state {
++		pins = "gpio15";
++		function = "func1";
++		output-high;
++		bias-disable;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
++		power-source = <PM8941_GPIO_S3>;
++	};
++};
++
++&pm8941_0 {
++	ef65s_mclk_div: mclk-divider@5b00 {
++		compatible = "lumia,rm940-mclk-div-experiment";
++		reg = <0x5b00>;
++
++		pinctrl-names = "default", "divclk";
++		pinctrl-0 = <&wcd9320_mclk_off>;
++		pinctrl-1 = <&wcd9320_mclk_divclk>;
++	};
++};
++
++&pm8941_lpg {
++	status = "okay";
++
++	qcom,power-source = <1>;
++
++	multi-led {
++		color = <LED_COLOR_ID_RGB>;
++		function = LED_FUNCTION_STATUS;
++
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		led@7 {
++			reg = <7>;
++			color = <LED_COLOR_ID_RED>;
++		};
++
++		led@6 {
++			reg = <6>;
++			color = <LED_COLOR_ID_GREEN>;
++		};
++
++		led@5 {
++			reg = <5>;
++			color = <LED_COLOR_ID_BLUE>;
++		};
++	};
++
++	led@9 {
++		reg = <9>;
++		color = <LED_COLOR_ID_WHITE>;
++		function = LED_FUNCTION_KBD_BACKLIGHT;
++		label = "white:touchkey-left";
++		default-state = "on";
++	};
++
++	led@10 {
++		reg = <10>;
++		color = <LED_COLOR_ID_WHITE>;
++		function = LED_FUNCTION_KBD_BACKLIGHT;
++		label = "white:touchkey-right";
++		default-state = "on";
++	};
++};
++
++&pm8941_1 {
++	pm8941_torch: led-controller@d300 {
++		compatible = "qcom,pm8941-torch";
++		reg = <0xd300>;
++		torch-supply = <&pm8941_5v>;
++		label = "white:torch";
++	};
++};
++
++&pm8941_vib {
++	status = "okay";
++};
++
++&pronto {
++	status = "okay";
++
++	vddmx-supply = <&pm8841_s1>;
++	vddpx-supply = <&pm8941_s3>;
++
++	pinctrl-names = "default";
++	pinctrl-0 = <&wcnss_pin_a>;
++
++	iris {
++		vddxo-supply = <&pm8941_l6>;
++		vddrfa-supply = <&pm8941_l11>;
++		vddpa-supply = <&pm8941_l19>;
++		vdddig-supply = <&pm8941_s3>;
++	};
++
++	smd-edge {
++		qcom,remote-pid = <4>;
++		label = "pronto";
++
++		wcnss {
++			status = "okay";
++		};
++	};
++};
++
++&remoteproc_adsp {
++	status = "okay";
++
++	smd-edge {
++		apr {
++			compatible = "qcom,apr-v2";
++			qcom,smd-channels = "apr_audio_svc";
++			qcom,domain = <APR_DOMAIN_ADSP>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			q6core: service@3 {
++				compatible = "qcom,q6core";
++				reg = <APR_SVC_ADSP_CORE>;
++			};
++
++			q6afe: service@4 {
++				compatible = "qcom,q6afe";
++				reg = <APR_SVC_AFE>;
++
++				q6afedai: dais {
++					compatible = "qcom,q6afe-dais";
++					#address-cells = <1>;
++					#size-cells = <0>;
++					#sound-dai-cells = <1>;
++
++					dai@2 {
++						reg = <SLIMBUS_0_RX>;
++					};
++
++					dai@3 {
++						reg = <SLIMBUS_0_TX>;
++					};
++				};
++			};
++
++			q6asm: service@7 {
++				compatible = "qcom,q6asm";
++				reg = <APR_SVC_ASM>;
++
++				q6asmdai: dais {
++					compatible = "qcom,q6asm-dais";
++					#address-cells = <1>;
++					#size-cells = <0>;
++					#sound-dai-cells = <1>;
++
++					dai@0 {
++						reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
++					};
++
++					dai@1 {
++						reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
++					};
++				};
++			};
++
++			q6adm: service@8 {
++				compatible = "qcom,q6adm";
++				reg = <APR_SVC_ADM>;
++
++				q6routing: routing {
++					compatible = "qcom,q6adm-routing";
++					#sound-dai-cells = <0>;
++				};
++			};
++		};
++	};
++};
++
++&remoteproc_mss {
++	mss-supply = <&pm8841_s3>;
++	mx-supply = <&pm8841_s1>;
++	pll-supply = <&pm8941_l12>;
++	status = "okay";
++};
++
++&rpm_requests {
++	regulators-0 {
++		compatible = "qcom,rpm-pm8841-regulators";
++
++		pm8841_s1: s1 {
++			regulator-min-microvolt = <675000>;
++			regulator-max-microvolt = <1050000>;
++		};
++
++		pm8841_s3: s3 {
++			regulator-min-microvolt = <1050000>;
++			regulator-max-microvolt = <1050000>;
++		};
++	};
++
++	regulators-1 {
++		compatible = "qcom,rpm-pm8941-regulators";
++
++		vdd_l1_l3-supply = <&pm8941_s1>;
++		vdd_l2_lvs1_2_3-supply = <&pm8941_s3>;
++		vdd_l4_l11-supply = <&pm8941_s1>;
++		vdd_l6_l12_l14_l15-supply = <&pm8941_s2>;
++
++		pm8941_s1: s1 {
++			regulator-min-microvolt = <1300000>;
++			regulator-max-microvolt = <1300000>;
++			regulator-always-on;
++			regulator-boot-on;
++		};
++
++		pm8941_s2: s2 {
++			regulator-min-microvolt = <2150000>;
++			regulator-max-microvolt = <2150000>;
++			regulator-always-on;
++			regulator-boot-on;
++		};
++
++		pm8941_s3: s3 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-always-on;
++			regulator-boot-on;
++		};
++
++		pm8941_l1: l1 {
++			regulator-min-microvolt = <1225000>;
++			regulator-max-microvolt = <1225000>;
++			regulator-always-on;
++			regulator-boot-on;
++		};
++
++		pm8941_l2: l2 {
++			regulator-min-microvolt = <1200000>;
++			regulator-max-microvolt = <1200000>;
++		};
++
++		pm8941_l6: l6 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++		};
++
++		pm8941_l10: l10 {
++			regulator-min-microvolt = <2800000>;
++			regulator-max-microvolt = <2800000>;
++		};
++
++		pm8941_l11: l11 {
++			regulator-min-microvolt = <1225000>;
++			regulator-max-microvolt = <1350000>;
++		};
++
++		pm8941_l12: l12 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-always-on;
++			regulator-boot-on;
++		};
++
++		pm8941_l19: l19 {
++			regulator-min-microvolt = <2900000>;
++			regulator-max-microvolt = <3350000>;
++		};
++
++		pm8941_l20: l20 {
++			regulator-min-microvolt = <2950000>;
++			regulator-max-microvolt = <2950000>;
++			regulator-system-load = <200000>;
++			regulator-allow-set-load;
++			regulator-boot-on;
++		};
++
++		pm8941_l24: l24 {
++			regulator-min-microvolt = <3075000>;
++			regulator-max-microvolt = <3075000>;
++			regulator-boot-on;
++		};
++	};
++};
++
++&sdhc_1 {
++	status = "okay";
++
++	vmmc-supply = <&pm8941_l20>;
++	vqmmc-supply = <&pm8941_s3>;
++
++	pinctrl-names = "default", "sleep";
++	pinctrl-0 = <&sdc1_on>;
++	pinctrl-1 = <&sdc1_off>;
++};
++
++&tlmm {
++	panel_te_pin: panel-te-state {
++		pins = "gpio12";
++		function = "mdp_vsync";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	sdc1_on: sdc1-on-state {
++		clk-pins {
++			pins = "sdc1_clk";
++			drive-strength = <16>;
++			bias-disable;
++		};
++
++		cmd-data-pins {
++			pins = "sdc1_cmd", "sdc1_data";
++			drive-strength = <10>;
++			bias-pull-up;
++		};
++	};
++
++	touch_pins: touch-state {
++		int-pins {
++			pins = "gpio61";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-pull-up;
++		};
++
++		reset-pins {
++			pins = "gpio60";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++
++		dvdd-pins {
++			pins = "gpio94";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
++	blsp1_i2c5_default: blsp1-i2c5-default-state {
++		pins = "gpio25", "gpio26";
++		function = "blsp_i2c5";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	blsp1_i2c5_sleep: blsp1-i2c5-sleep-state {
++		pins = "gpio25", "gpio26";
++		function = "blsp_i2c5";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	fuelgauge_pin: fuelgauge-int-state {
++		pins = "gpio27";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	i2c_charger_pins: i2c-charger-state {
++		pins = "gpio83", "gpio84";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	wcnss_pin_a: wcnss-pin-active-state {
++		wlan-pins {
++			pins = "gpio36", "gpio37", "gpio38", "gpio39", "gpio40";
++			function = "wlan";
++			drive-strength = <6>;
++			bias-pull-down;
++		};
++
++		bt-pins {
++			pins = "gpio35", "gpio43", "gpio44";
++			function = "bt";
++			drive-strength = <2>;
++			bias-pull-down;
++		};
++	};
++
++	charger_pins: charger-state {
++		pins = "gpio5";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++};
++
++&usb {
++	status = "okay";
++
++	dr_mode = "peripheral";
++	phys = <&usb_hs1_phy>;
++	phy-select = <&tcsr 0xb000 0>;
++
++	hnp-disable;
++	srp-disable;
++	adp-disable;
++};
++
++&usb_hs1_phy {
++	status = "okay";
++
++	v1p8-supply = <&pm8941_l6>;
++	v3p3-supply = <&pm8941_l24>;
++
++	qcom,init-seq = /bits/ 8 <0x1 0x64>;
++};
+diff --git a/drivers/gpu/drm/panel/msm8974-generated/Kconfig b/drivers/gpu/drm/panel/msm8974-generated/Kconfig
+index 9589051..01d7a9c 100644
+--- a/drivers/gpu/drm/panel/msm8974-generated/Kconfig
++++ b/drivers/gpu/drm/panel/msm8974-generated/Kconfig
+@@ -15,6 +15,11 @@ config DRM_PANEL_FAIRPHONE_FP2_S6D6FA1
+ 	default DRM_PANEL_MSM8974_GENERATED
+ 	select DRM_KMS_HELPER
+ 
++config DRM_PANEL_PANTECH_EF65S_R63311
++	tristate "Pantech Sky A920S (EF65S) R63311"
++	default DRM_PANEL_MSM8974_GENERATED
++	select DRM_KMS_HELPER
++
+ config DRM_PANEL_SONY_LEO_NOVATEK_LGD
+ 	tristate "Sony LEO NOVATEK LGD"
+ 	default DRM_PANEL_MSM8974_GENERATED
+diff --git a/drivers/gpu/drm/panel/msm8974-generated/Makefile b/drivers/gpu/drm/panel/msm8974-generated/Makefile
+index f35ada0..40dd1d7 100644
+--- a/drivers/gpu/drm/panel/msm8974-generated/Makefile
++++ b/drivers/gpu/drm/panel/msm8974-generated/Makefile
+@@ -1,3 +1,4 @@
+ obj-$(CONFIG_DRM_PANEL_FAIRPHONE_FP2_OTM1902B) += panel-fairphone-fp2-otm1902b.o
+ obj-$(CONFIG_DRM_PANEL_FAIRPHONE_FP2_S6D6FA1) += panel-fairphone-fp2-s6d6fa1.o
++obj-$(CONFIG_DRM_PANEL_PANTECH_EF65S_R63311) += panel-pantech-ef65s-r63311.o
+ obj-$(CONFIG_DRM_PANEL_SONY_LEO_NOVATEK_LGD) += panel-sony-leo-novatek-lgd.o
+diff --git a/drivers/gpu/drm/panel/msm8974-generated/panel-pantech-ef65s-r63311.c b/drivers/gpu/drm/panel/msm8974-generated/panel-pantech-ef65s-r63311.c
+new file mode 100644
+index 0000000..bea822f
+--- /dev/null
++++ b/drivers/gpu/drm/panel/msm8974-generated/panel-pantech-ef65s-r63311.c
+@@ -0,0 +1,318 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Panel driver for Pantech Sky A920S (IM-A920S / ef65s) R63311 1080p video mode DSI panel.
++ * Derived from vendor dsi-panel-r63311-1080p-video-ef60.dtsi and mdss_dsi.c/mdss_dsi_panel.c.
++ */
++
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++
++#include <video/mipi_display.h>
++
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++#include <drm/drm_probe_helper.h>
++
++struct pantech_ef65s_r63311 {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *vddio_switch_gpio;
++	struct gpio_desc *vddio_reg_gpio;
++	struct gpio_desc *vcip_reg_gpio;
++	struct gpio_desc *bl_en_gpio;
++};
++
++static inline struct pantech_ef65s_r63311 *to_r63311(struct drm_panel *panel)
++{
++	return container_of(panel, struct pantech_ef65s_r63311, panel);
++}
++
++static void r63311_reset(struct pantech_ef65s_r63311 *ctx)
++{
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	msleep(20);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	msleep(20);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	msleep(20);
++}
++
++static int r63311_on(struct pantech_ef65s_r63311 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xb0, 0x00);
++	mipi_dsi_dcs_nop_multi(&dsi_ctx);
++	mipi_dsi_dcs_nop_multi(&dsi_ctx);
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xc7,
++					 0x00, 0x01, 0x0a, 0x16, 0x2a, 0x4d,
++					 0x41, 0x4d, 0x58, 0x63, 0x6c, 0x74,
++					 0x0d, 0x18, 0x20, 0x2a, 0x37, 0x46,
++					 0x39, 0x51, 0x5c, 0x65, 0x6d, 0x76);
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xc8,
++					 0x00, 0x01, 0x0a, 0x16, 0x2a, 0x4d,
++					 0x41, 0x4d, 0x58, 0x63, 0x6c, 0x74,
++					 0x0d, 0x18, 0x20, 0x2a, 0x37, 0x46,
++					 0x39, 0x51, 0x5c, 0x65, 0x6d, 0x76);
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xc9,
++					 0x00, 0x01, 0x0a, 0x16, 0x2a, 0x4d,
++					 0x41, 0x4d, 0x58, 0x63, 0x6c, 0x74,
++					 0x0d, 0x18, 0x20, 0x2a, 0x37, 0x46,
++					 0x39, 0x51, 0x5c, 0x65, 0x6d, 0x76);
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xce,
++					 0x00, 0x38, 0x00, 0xc1, 0xd2, 0x05,
++					 0x01);
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xd6, 0x01);
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xb0, 0x03);
++	mipi_dsi_dcs_nop_multi(&dsi_ctx);
++	mipi_dsi_dcs_nop_multi(&dsi_ctx);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_CABC_MIN_BRIGHTNESS,
++				     0x00, 0x28);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++				     0x00, 0x6e);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
++				     0x2c);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_POWER_SAVE,
++				     0x01);
++	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
++	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 120);
++
++	return dsi_ctx.accum_err;
++}
++
++static int r63311_off(struct pantech_ef65s_r63311 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++
++	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 20);
++	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 80);
++
++	return dsi_ctx.accum_err;
++}
++
++static void r63311_power_off_rails(struct pantech_ef65s_r63311 *ctx)
++{
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	msleep(5);
++	gpiod_set_value_cansleep(ctx->vcip_reg_gpio, 0);
++	msleep(100);
++	gpiod_set_value_cansleep(ctx->vddio_reg_gpio, 0);
++	msleep(50);
++	gpiod_set_value_cansleep(ctx->vddio_switch_gpio, 0);
++}
++
++static int r63311_prepare(struct drm_panel *panel)
++{
++	struct pantech_ef65s_r63311 *ctx = to_r63311(panel);
++	struct device *dev = &ctx->dsi->dev;
++	int ret;
++
++	gpiod_set_value_cansleep(ctx->vddio_switch_gpio, 1);
++	msleep(50);
++	gpiod_set_value_cansleep(ctx->vddio_reg_gpio, 1);
++	msleep(10);
++	gpiod_set_value_cansleep(ctx->vcip_reg_gpio, 1);
++	msleep(5);
++
++	r63311_reset(ctx);
++
++	ret = r63311_on(ctx);
++	if (ret < 0) {
++		dev_err(dev, "Failed to initialize panel: %d\n", ret);
++		r63311_power_off_rails(ctx);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int r63311_unprepare(struct drm_panel *panel)
++{
++	struct pantech_ef65s_r63311 *ctx = to_r63311(panel);
++	struct device *dev = &ctx->dsi->dev;
++	int ret;
++
++	gpiod_set_value_cansleep(ctx->bl_en_gpio, 0);
++
++	ret = r63311_off(ctx);
++	if (ret < 0)
++		dev_err(dev, "Failed to un-initialize panel: %d\n", ret);
++
++	r63311_power_off_rails(ctx);
++
++	return 0;
++}
++
++static const struct drm_display_mode r63311_mode = {
++	.clock = (1080 + 100 + 10 + 50) * (1920 + 4 + 2 + 4) * 60 / 1000,
++	.hdisplay = 1080,
++	.hsync_start = 1080 + 100,
++	.hsync_end = 1080 + 100 + 10,
++	.htotal = 1080 + 100 + 10 + 50,
++	.vdisplay = 1920,
++	.vsync_start = 1920 + 4,
++	.vsync_end = 1920 + 4 + 2,
++	.vtotal = 1920 + 4 + 2 + 4,
++	.width_mm = 66,
++	.height_mm = 117,
++	.type = DRM_MODE_TYPE_DRIVER,
++};
++
++static int r63311_get_modes(struct drm_panel *panel,
++			    struct drm_connector *connector)
++{
++	return drm_connector_helper_get_modes_fixed(connector, &r63311_mode);
++}
++
++static const struct drm_panel_funcs r63311_panel_funcs = {
++	.prepare = r63311_prepare,
++	.unprepare = r63311_unprepare,
++	.get_modes = r63311_get_modes,
++};
++
++static int r63311_bl_update_status(struct backlight_device *bl)
++{
++	struct pantech_ef65s_r63311 *ctx = bl_get_data(bl);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	u16 brightness = backlight_get_brightness(bl);
++	const u8 payload[] = {
++		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++		0x00,
++		brightness & 0xff,
++	};
++
++	gpiod_set_value_cansleep(ctx->bl_en_gpio, brightness > 0 ? 1 : 0);
++
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, payload, sizeof(payload));
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	return dsi_ctx.accum_err;
++}
++
++static const struct backlight_ops r63311_bl_ops = {
++	.update_status = r63311_bl_update_status,
++};
++
++static struct backlight_device *
++r63311_create_backlight(struct pantech_ef65s_r63311 *ctx)
++{
++	struct device *dev = &ctx->dsi->dev;
++	const struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.brightness = 110,
++		.max_brightness = 216,
++	};
++
++	return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
++					      &r63311_bl_ops, &props);
++}
++
++static int r63311_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	struct pantech_ef65s_r63311 *ctx;
++	int ret;
++
++	ctx = devm_drm_panel_alloc(dev, struct pantech_ef65s_r63311, panel,
++				   &r63311_panel_funcs,
++				   DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
++				     "Failed to get reset-gpios\n");
++
++	ctx->vddio_switch_gpio = devm_gpiod_get(dev, "vddio-switch",
++						GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->vddio_switch_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->vddio_switch_gpio),
++				     "Failed to get vddio-switch-gpios\n");
++
++	ctx->vddio_reg_gpio = devm_gpiod_get(dev, "vddio-reg", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->vddio_reg_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->vddio_reg_gpio),
++				     "Failed to get vddio-reg-gpios\n");
++
++	ctx->vcip_reg_gpio = devm_gpiod_get(dev, "vcip-reg", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->vcip_reg_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->vcip_reg_gpio),
++				     "Failed to get vcip-reg-gpios\n");
++
++	ctx->bl_en_gpio = devm_gpiod_get(dev, "bl-en", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->bl_en_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->bl_en_gpio),
++				     "Failed to get bl-en-gpios\n");
++
++	ctx->dsi = dsi;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_HSE |
++			  MIPI_DSI_MODE_NO_EOT_PACKET |
++			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
++
++	ctx->panel.prepare_prev_first = true;
++
++	ctx->panel.backlight = r63311_create_backlight(ctx);
++	if (IS_ERR(ctx->panel.backlight))
++		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
++				     "Failed to create backlight\n");
++
++	drm_panel_add(&ctx->panel);
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret < 0) {
++		drm_panel_remove(&ctx->panel);
++		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
++	}
++
++	return 0;
++}
++
++static void r63311_remove(struct mipi_dsi_device *dsi)
++{
++	struct pantech_ef65s_r63311 *ctx = mipi_dsi_get_drvdata(dsi);
++	int ret;
++
++	ret = mipi_dsi_detach(dsi);
++	if (ret < 0)
++		dev_err(&dsi->dev, "Failed to detach from DSI host: %d\n", ret);
++
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id r63311_of_match[] = {
++	{ .compatible = "pantech,ef65s-r63311" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, r63311_of_match);
++
++static struct mipi_dsi_driver r63311_driver = {
++	.probe = r63311_probe,
++	.remove = r63311_remove,
++	.driver = {
++		.name = "panel-pantech-ef65s-r63311",
++		.of_match_table = r63311_of_match,
++	},
++};
++module_mipi_dsi_driver(r63311_driver);
++
++MODULE_AUTHOR("Pantech Sky A920S Cheip Port");
++MODULE_DESCRIPTION("DRM driver for Pantech EF65S R63311 1080p video mode DSI panel");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/power/supply/max17040_battery.c b/drivers/power/supply/max17040_battery.c
+index c1640bc..ab304a7 100644
+--- a/drivers/power/supply/max17040_battery.c
++++ b/drivers/power/supply/max17040_battery.c
+@@ -16,6 +16,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/power_supply.h>
+ #include <linux/of.h>
++#include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/slab.h>
+ #include <linux/iio/consumer.h>
+@@ -404,7 +405,15 @@ static int max17040_get_property(struct power_supply *psy,
+ 		val->intval = chip->low_soc_alert;
+ 		break;
+ 	case POWER_SUPPLY_PROP_STATUS:
+-		power_supply_get_property_from_supplier(psy, psp, val);
++		val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++		if (power_supply_get_property_from_supplier(psy, psp, val) < 0) {
++			union power_supply_propval online;
++
++			if (!power_supply_get_property_from_supplier(psy,
++					POWER_SUPPLY_PROP_ONLINE, &online) &&
++			    online.intval)
++				val->intval = POWER_SUPPLY_STATUS_CHARGING;
++		}
+ 		break;
+ 	case POWER_SUPPLY_PROP_TEMP:
+ 		if (!chip->channel_temp)
+@@ -478,6 +487,7 @@ static int max17040_probe(struct i2c_client *client)
+ 	chip->data = max17040_family[chip_id];
+ 
+ 	i2c_set_clientdata(client, chip);
++	psy_cfg.fwnode = dev_fwnode(&client->dev);
+ 	psy_cfg.drv_data = chip;
+ 
+ 	/* Switch to devm_iio_channel_get_optional when available  */

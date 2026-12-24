@@ -1,0 +1,92 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: Module parameter for the active IPA clock rate
+
+What: module parameter ipa2_lite.clk_mhz (read at load, 0444). Allowed values
+40 (default, exactly today's behaviour), 75, 100, 150, 200. Any other value
+falls back to 40. The rate is used at probe and every time the runtime-PM
+resume raises the clock from its idle rate (9.6 MHz, unchanged). If the clock
+refuses the rate the driver goes back to 40 MHz. One line is logged at probe:
+"probe: clk_mhz=N, asked R Hz, clk_set_rate result X, clock now Y Hz".
+
+Why: the downstream driver and the lavender work (1DKT8H patch 06) run the
+IPA 2.6L core at 75 MHz or more; our fixed 40 MHz is the pull request's guess.
+The parameter lets one image test it with a modprobe option and a reboot.
+
+Test: compiled in the quick loop with W=1. Not run on the phone.
+
+---
+--- a/drivers/net/ipa2-lite/ipa.c
++++ b/drivers/net/ipa2-lite/ipa.c
+@@ -46,6 +46,10 @@ bool ipa_debug = true;
+ module_param_named(debug, ipa_debug, bool, 0644);
+ MODULE_PARM_DESC(debug, "Log QMI messages and IPA events (default 1 in this test image)");
+ 
++static unsigned int clk_mhz = 40;
++module_param(clk_mhz, uint, 0444);
++MODULE_PARM_DESC(clk_mhz, "IPA core clock while active in MHz: 40 (default), 75, 100, 150 or 200");
++
+ static bool test_mode;
+ module_param(test_mode, bool, 0644);
+ 
+@@ -142,6 +146,41 @@ static const u32 ipa_rules[] = {
+ 	[RT4_EP4_OFF + 2] = 0,
+ };
+ 
++/* The active IPA clock rate in Hz for the clk_mhz parameter; anything that is
++ * not in the list falls back to the old fixed 40 MHz.
++ */
++static unsigned long ipa_active_rate(void)
++{
++	switch (clk_mhz) {
++	case 40:
++	case 75:
++	case 100:
++	case 150:
++	case 200:
++		return clk_mhz * 1000000UL;
++	default:
++		return 40000000UL;
++	}
++}
++
++/* Set the active rate; if the clock refuses it, go back to 40 MHz. */
++static void ipa_set_active_rate(struct ipa *ipa, const char *when)
++{
++	unsigned long want = ipa_active_rate();
++	int ret;
++
++	ret = clk_set_rate(ipa->clk, want);
++	if (ret && want != 40000000UL) {
++		dev_warn(ipa->dev, "%s: clk_set_rate(%lu) failed (%d), using 40 MHz\n",
++			 when, want, ret);
++		want = 40000000UL;
++		ret = clk_set_rate(ipa->clk, want);
++	}
++	dev_info(ipa->dev, "%s: clk_mhz=%u%s, asked %lu Hz, clk_set_rate result %d, clock now %lu Hz\n",
++		 when, clk_mhz, ipa_active_rate() == clk_mhz * 1000000UL ? "" : " (not in the list)",
++		 want, ret, clk_get_rate(ipa->clk));
++}
++
+ static inline void rmw32(void __iomem *reg, u32 mask, u32 val)
+ {
+ 	iowrite32((ioread32(reg) & ~mask) | (val & mask), reg);
+@@ -1286,7 +1325,7 @@ static int ipa_probe_hw(struct platform_device *pdev)
+ 		return dev_err_probe(dev, PTR_ERR(ipa->clk),
+ 				     "failed to get clock\n");
+ 
+-	clk_set_rate(ipa->clk, 40000000);
++	ipa_set_active_rate(ipa, "probe");
+ 
+ 	dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+ 
+@@ -1493,8 +1532,8 @@ static int ipa_runtime_resume(struct device *dev)
+ {
+ 	struct ipa *ipa = dev_get_drvdata(dev);
+ 
+-	ipa_dbg(dev, "runtime resume: IPA clock 40 MHz\n");
+-	clk_set_rate(ipa->clk, 40000000);
++	ipa_dbg(dev, "runtime resume: IPA clock to the active rate\n");
++	clk_set_rate(ipa->clk, ipa_active_rate());
+ 
+ 	return 0;
+ }

@@ -27,8 +27,8 @@ def check(path):
             errs.append(f"device.json: '{k}' is missing")
     if d.get("codename") != codename:
         errs.append(f"device.json: codename '{d.get('codename')}' is not the folder name '{codename}'")
-    if d.get("arch") not in ("armv6", "armv7", "aarch64"):
-        errs.append("device.json: arch must be armv6, armv7 or aarch64")
+    if d.get("arch") not in ("armv6", "armv7", "aarch64", "x86"):
+        errs.append("device.json: arch must be armv6, armv7, aarch64 or x86")
     if d.get("status") not in STATUSES:
         errs.append(f"device.json: status must be one of {sorted(STATUSES)}")
     if not re.fullmatch(r"[A-Za-z0-9-]+", str(d.get("maintainer", ""))):

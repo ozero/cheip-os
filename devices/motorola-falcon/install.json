@@ -1,0 +1,18 @@
+{
+  "method": "fastboot",
+  "before": [
+    "Unlock the bootloader (Motorola unlock code)",
+    "Charge to at least 50%",
+    "Back up the stock boot partition (stock-boot.img) so Android can be restored",
+    "Back up your data: the userdata partition is erased"
+  ],
+  "flash": [
+    { "partition": "boot", "file": "lk2nd.img" },
+    { "partition": "userdata", "file": "cheip-os-motorola-falcon.img" }
+  ],
+  "after": [
+    "Flash userdata from lk2nd's own fastboot: reboot after flashing boot and hold Volume Down",
+    "The phone has no microSD slot: it boots Cheip OS from userdata",
+    "To go back: fastboot flash boot stock-boot.img from the Motorola bootloader and reformat userdata"
+  ]
+}

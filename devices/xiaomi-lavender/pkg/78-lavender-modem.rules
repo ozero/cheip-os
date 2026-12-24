@@ -1,0 +1,4 @@
+# ModemManager pairs QRTR QMI with rmnet_ipa0 when IPA v2.6L is loaded, or
+# with lavender-modem's mmstub0 dummy link as a fallback.
+ACTION!="remove", SUBSYSTEM=="net", KERNEL=="rmnet_ipa*", ENV{ID_MM_QCOM_SOC}="1", ENV{ID_MM_PHYSDEV_UID}="qcom-soc", ENV{ID_MM_CANDIDATE}="1"
+ACTION!="remove", SUBSYSTEM=="net", KERNEL=="mmstub0", ENV{ID_MM_QCOM_SOC}="1", ENV{ID_MM_PHYSDEV_UID}="qcom-soc", ENV{ID_MM_CANDIDATE}="1", ENV{NM_UNMANAGED}="1"

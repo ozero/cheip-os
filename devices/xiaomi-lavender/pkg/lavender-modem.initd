@@ -1,0 +1,48 @@
+#!/sbin/openrc-run
+description="Redmi Note 7 modem: stand-in network port, radio on when the SIM is ready"
+
+command=/usr/libexec/cheip/lavender-modem-watch
+command_background=true
+pidfile=/run/lavender-modem.pid
+output_log=/var/log/lavender-modem.log
+error_log=/var/log/lavender-modem.log
+
+depend() {
+	need localmount
+	# polkit before NetworkManager asks for it over D-Bus (ModemManager
+	# needs the polkit service to be running)
+	want dbus polkit
+	after modules dbus polkit rmtfs
+	before modemmanager networkmanager
+}
+
+# Before ModemManager starts, so that it finds the port in its first scan
+start_pre() {
+	modprobe -q ipa || true
+	modprobe -q q6voice-dai || true
+	modprobe -q qcom_qseecom_mobile || true
+	# Expose TrustZone fingerprint TA (fpctzapp.*) from modem image if present
+	for f in /run/msm-firmware-loader/mnt/modem/image/fpctzapp.*; do
+		[ -e "$f" ] || continue
+		dst="/lib/firmware/$(basename "$f")"
+		[ -e "$dst" ] || ln -sf "$f" "$dst" 2>/dev/null || true
+	done
+	if [ ! -e /var/lib/cheip/airplane ]; then
+		/usr/libexec/cheip/lavender-modem-watch --once >> /var/log/lavender-modem.log 2>&1 || true
+	fi
+	i=0
+	while [ "$i" -lt 5 ] && [ ! -e /sys/class/net/rmnet_ipa0 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ -e /sys/class/net/rmnet_ipa0 ]; then
+		[ -e /sys/class/net/mmstub0 ] && ip link del mmstub0 2>/dev/null || true
+	elif [ ! -e /sys/class/net/mmstub0 ]; then
+		ip link add mmstub0 type dummy || return 1
+	fi
+	udevadm settle -t 5 || true
+}
+
+stop_post() {
+	ip link del mmstub0 2>/dev/null || true
+}

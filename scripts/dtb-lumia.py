@@ -288,6 +288,28 @@ def add_sound(dts):
     return add_children(dts, root, card)
 
 
+def add_wled(dts):
+    """Lumia 640 only: its LCD (LG Display panel), unlike the OLED 735, has a
+    separate LED backlight. Windows drives it from the PMIC: oempanel.sys has
+    iPmicLedControl, "LED current: %d mA, PWM", an LED fault ISR and
+    PmicTrans, through qchwnled.sys; nothing for it answers on I2C. The PM8226
+    WLED is the same block as the PM8941 one (0xd800 on the second SID), so
+    it goes by "qcom,pm8941-wled" (CONFIG_BACKLIGHT_QCOM_WLED). With it
+    /sys/class/backlight exists and the shell's bl_power turns the light off
+    with the screen. Current limit and string count are guesses (20 mA is the
+    driver default, 2 strings is usual for a 5" 720p LCD), not read from the
+    phone yet."""
+    if '"microsoft,dempsey"' not in dts or "qcom,pm8941-wled" in dts:
+        return dts
+    m = re.compile(r"^\t+pm8226@1 \{", re.M).search(dts)
+    if not m:
+        raise ValueError("no pm8226@1")
+    return add_children(dts, m.start(), lambda ind: node_text("wled@d800", [
+        'compatible = "qcom,pm8941-wled"', "reg = <0xd800>", 'label = "backlight"',
+        "qcom,current-limit = <0x14>", "qcom,num-strings = <0x02>",
+        "default-brightness = <0x800>"], ind))
+
+
 def add_voice(dts):
     """Voice calls: the CS voice services of the ADSP (MVM 9, CVS 10, CVP 11,
     as the msm8916 mainline tree) and a CS-Voice front end on the sound card.
@@ -322,8 +344,13 @@ def add_voice(dts):
 def main():
     src, dst = sys.argv[1], sys.argv[2]
     dts = subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", src], check=True, capture_output=True, text=True).stdout
+    # dtc 1.7.0 (Ubuntu 24.04 runners) prints a string list as one string with
+    # \0 inside ("a\0b"), dtc 1.7.2 as "a", "b". Both compile to the same bytes,
+    # but the checks below look for '"microsoft,tesla"': on 1.7.0 every
+    # tesla-only block was skipped without a word. Write it the 1.7.2 way.
+    dts = re.sub(r'"[^"\n]*\\0[^"\n]*"', lambda m: ", ".join(f'"{p}"' for p in m.group(0)[1:-1].split("\\0")), dts)
 
-    used = {int(x, 16) for x in re.findall(r"phandle = <0x([0-9a-f]+)>", dts)}
+    used ={int(x, 16) for x in re.findall(r"phandle = <0x([0-9a-f]+)>", dts)}
     nxt = max(used or {0}) + 1
 
     # --- 1. SMP through the parking protocol --------------------------------
@@ -397,6 +424,16 @@ def main():
         # like the other WCN3620 phones, from L8 (Windows votes L8 and L13)
         iris = set_prop(iris, "compatible", '"qcom,wcn3620"')
         iris = set_prop(iris, "vdddig-supply", f"<{ph['l8']:#x}>")
+        # Lumia 830 CANDIDATE (hypothesis, see fix-wifi/README): same 19.2 MHz
+        # crystal clock as the 735, but the 3660 radio family. Needs the kernel
+        # patch kernel-iris-3660-19p2.patch; "qcom,wcn3660" stays second so
+        # wcn36xx still picks the right RF type. WITHOUT that kernel patch the
+        # driver matches plain wcn3660 = 48 MHz crystal: the Wi-Fi core did not
+        # start in that earlier test (start timed out), so only use both together.
+        # Not proven on the phone yet: it only applies when the test build asks for it
+        # (CHEIP_TEST_IRIS, set by the Kernel debug workflow with patches=true)
+        if '"microsoft,tesla"' in dts and os.environ.get("CHEIP_TEST_IRIS"):
+            iris = set_prop(iris, "compatible", '"qcom,wcn3660-xo19p2", "qcom,wcn3660"')
         body = body[:i] + iris + body[e:]
         i = body.index("wcnss {")
         e = block(body, i)
@@ -486,6 +523,18 @@ def main():
         except (Exception, SystemExit) as e:
             print(f"i2c {addr} not enabled: {e}", file=sys.stderr)
 
+    # --- 3e. Lumia 640 LCD backlight (PM8226 WLED), see add_wled ------------
+    try:
+        new = add_wled(dts)
+        if new != dts:
+            test = subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", "/dev/null", "-"],
+                                  input=new, text=True, capture_output=True)
+            if test.returncode:
+                raise ValueError(test.stderr.strip()[:300])
+            dts = new
+    except (Exception, SystemExit) as e:
+        print(f"WLED backlight not added: {e}", file=sys.stderr)
+
     # --- 3c. Touchscreen: give the Synaptics chip time after power on. Without
     # it the first read after a warm reboot got no answer (-ENXIO) and there
     # was no touch at all until a cold start
@@ -493,6 +542,26 @@ def main():
         dts, _ = edit_node(dts, r"^\t+touchscreen@4b \{", lambda b: set_prop(b, "syna,startup-delay-ms", "<0xc8>"))
     except (Exception, SystemExit) as e:
         print(f"touch delay not added: {e}", file=sys.stderr)
+
+    # --- 3e. Lumia 830: the three keys under the screen (back, Windows, search)
+    # are RMI4 function 1A of the same Synaptics chip (the kernel logs
+    # "rmi4-00.fn1a"). The kernel driver is kernel/0012; its keymap comes from
+    # this child node (bit 0 of the chip's button byte first). Without the
+    # driver the node is ignored, so the DT is safe on its own. The shell
+    # already handles KEY_BACK, KEY_HOME and KEY_MENU (shell/src/keys.rs)
+    if '"microsoft,tesla"' in dts and "rmi4-f1a@1a" not in dts:
+        try:
+            m = re.compile(r"^\t+touchscreen@4b \{", re.M).search(dts)
+            if not m:
+                raise ValueError("no touchscreen@4b")
+            new = add_children(dts, m.start(), lambda ind: node_text(
+                "rmi4-f1a@1a", ["reg = <0x1a>", "linux,keycodes = <0x9e 0x66 0x8b>"], ind))
+            test = subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", "/dev/null", "-"], input=new, text=True, capture_output=True)
+            if test.returncode:
+                raise ValueError(test.stderr.strip()[:300])
+            dts = new
+        except (Exception, SystemExit) as e:
+            print(f"touch keys not added: {e}", file=sys.stderr)
 
     # --- 4. GPU: Adreno 305B, render only -------------------------------------
     # MDSS stays off (the screen is the UEFI framebuffer); the kernel patch
@@ -710,10 +779,43 @@ def main():
     except (Exception, SystemExit) as e:
         print(f"modem not enabled: {e}", file=sys.stderr)
 
+    # --- 8. Backlight (Lumia 830) ---------------------------------------------
+    # The 830's backlight is the WLED of the second PM8226 (SPMI usid 1, block
+    # 0xd800), which the UEFI leaves on with strings 0 and 1 (Windows drives it
+    # the same way in qcpmic8626.sys). The v3 WLED of the PM8226 is what the
+    # pm8941-wled driver handles (CONFIG_BACKLIGHT_QCOM_WLED). With the node the
+    # kernel makes /sys/class/backlight/wled, so the shell's bl_power write turns
+    # the panel light off when the power key is pressed (#144). 15 mA per string
+    # to start low: Windows allows up to 25 mA
+    backlight = "no backlight"
+    if '"microsoft,tesla"' in dts and "wled@d800" not in dts:
+        try:
+            m = re.compile(r"^\t+pm8226@1 \{", re.M).search(dts)
+            if not m:
+                raise ValueError("no pm8226@1")
+            new = add_children(dts, m.start(), lambda ind: node_text("wled@d800", [
+                'compatible = "qcom,pm8941-wled"',
+                "reg = <0xd800>",
+                "qcom,enabled-strings = <0x00 0x01>",
+                "qcom,current-limit = <15>",
+                "qcom,current-boost-limit = <525>",
+                "qcom,ovp = <27>",
+                "qcom,switching-freq = <800>",
+                "default-brightness = <3276>",
+                'status = "okay"',
+            ], ind))
+            test = subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", "/dev/null", "-"], input=new, text=True, capture_output=True)
+            if test.returncode:
+                raise ValueError(test.stderr.strip()[:300])
+            dts = new
+            backlight = "WLED backlight"
+        except (Exception, SystemExit) as e:
+            print(f"backlight not added: {e}", file=sys.stderr)
+
     out = subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", dst, "-"], input=dts, text=True, capture_output=True)
     if out.returncode:
         raise SystemExit(out.stderr)
-    print(f"DTB patched: SMP parking protocol, GPU, Wi-Fi pronto enabled (supplies {ph}), {audio}, {modem}")
+    print(f"DTB patched: SMP parking protocol, GPU, Wi-Fi pronto enabled (supplies {ph}), {audio}, {modem}, {backlight}")
 
 
 if __name__ == "__main__":

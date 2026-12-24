@@ -1,0 +1,42 @@
+# Reference: <https://postmarketos.org/deviceinfo>
+# Please use double quotes only. You can source this file in shell scripts.
+
+deviceinfo_format_version="0"
+deviceinfo_name="Samsung Galaxy Nexus"
+deviceinfo_manufacturer="Samsung"
+deviceinfo_codename="samsung-maguro"
+deviceinfo_year="2011"
+deviceinfo_chassis="handset"
+deviceinfo_keyboard="false"
+deviceinfo_external_storage="false"
+deviceinfo_flash_method="fastboot"
+deviceinfo_arch="armv7"
+deviceinfo_screen_width="720"
+deviceinfo_screen_height="1280"
+
+# Fastboot related
+deviceinfo_generate_bootimg="true"
+deviceinfo_append_dtb="true"
+deviceinfo_dtb="omap4-samsung-maguro"
+# OMAP4460 DRAM starts at 0x80000000; the stock boot.img loads the kernel
+# at 0x80008000, the ramdisk at 0x81000000 and the tags at 0x80000100.
+deviceinfo_flash_offset_base="0x80000000"
+deviceinfo_flash_offset_kernel="0x00008000"
+# The mainline kernel is ~26 MB decompressed (kernel ends near
+# 0x818EEC58), so the stock 0x81000000 ramdisk address would be
+# overwritten during decompression.  Keep it at 0x82000000.
+deviceinfo_flash_offset_ramdisk="0x02000000"
+deviceinfo_flash_offset_second="0x00f00000"
+deviceinfo_flash_offset_tags="0x00000100"
+deviceinfo_flash_pagesize="2048"
+
+# The Android boot partition is only 8 MiB.  Keep the main initramfs
+# minimal (busybox and the modules needed to find the rootfs) and leave
+# udev, fsck tools, the on-screen keyboard and the splash in a separate
+# initramfs-extra under the pmOS_boot partition inside userdata.
+deviceinfo_create_initfs_extra="true"
+deviceinfo_initfs_compression="zstd:best"
+
+# LK hands over an initialized display.  Keep the DSS clocks and power
+# domains on so the simple-framebuffer keeps scanning out.
+deviceinfo_kernel_cmdline="console=tty0 loglevel=8 ignore_loglevel clk_ignore_unused pd_ignore_unused"

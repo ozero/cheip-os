@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+# Redmi 4A (rolex): load the charger and fuel gauge drivers after boot
+description="Load the SMB358 charger and CW2015 fuel gauge drivers (rolex)"
+
+depend() {
+	after *
+}
+
+start() {
+	ebegin "Loading the rolex charger drivers in the background"
+	/usr/libexec/cheip/rolex-charger-load >/dev/null 2>&1 &
+	eend 0
+}

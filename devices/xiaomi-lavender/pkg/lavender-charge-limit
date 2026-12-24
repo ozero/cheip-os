@@ -1,0 +1,27 @@
+#!/bin/sh
+# Smart Charging (80% Battery Health limit): watches user preference in
+# /home/cheip/.local/share/cheip/charge-limit and toggles pm660-charger
+# charge_behaviour between auto and inhibit-charge with 5% hysteresis.
+LIMIT_FILE=/home/cheip/.local/share/cheip/charge-limit
+BAT=/sys/class/power_supply/qcom-battery/capacity
+CB=/sys/class/power_supply/pm660-charger/charge_behaviour
+
+while true; do
+	limit=100
+	if [ -r "$LIMIT_FILE" ]; then
+		val=$(tr -dc '0-9' < "$LIMIT_FILE" 2>/dev/null)
+		[ -n "$val" ] && limit=$val
+	fi
+	if [ -w "$CB" ] && [ -r "$BAT" ]; then
+		cap=$(cat "$BAT" 2>/dev/null || echo 0)
+		case "$cap" in ''|*[!0-9]*) cap=0 ;; esac
+		if [ "$limit" -ge 100 ]; then
+			grep -q '\[auto\]' "$CB" 2>/dev/null || echo auto > "$CB" 2>/dev/null || true
+		elif [ "$cap" -ge "$limit" ]; then
+			grep -q '\[inhibit-charge\]' "$CB" 2>/dev/null || echo inhibit-charge > "$CB" 2>/dev/null || true
+		elif [ "$cap" -le $((limit - 5)) ]; then
+			grep -q '\[auto\]' "$CB" 2>/dev/null || echo auto > "$CB" 2>/dev/null || true
+		fi
+	fi
+	sleep 15
+done

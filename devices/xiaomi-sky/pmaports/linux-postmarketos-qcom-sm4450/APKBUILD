@@ -1,20 +1,19 @@
-# Maintainer: manjuu08 <manjuu08@users.noreply.github.com>
+maintainer="manjuu08 <manjuu08.dev@gmail.com>"
 # Mainline kernel for the Snapdragon 4 Gen 2 (SM4450), Cheip OS bring-up.
-# build.sh copies the DTS, config-additions and kernel/*.patch next to this file.
+# build.sh copies the DTS and kernel/*.patch next to this file.
 _flavor=postmarketos-qcom-sm4450
 pkgname=linux-$_flavor
 pkgver=6.18
-pkgrel=77
+pkgrel=83
 pkgdesc="Mainline kernel for SM4450 devices"
 arch="aarch64"
 _carch="arm64"
 url="https://kernel.org"
 license="GPL-2.0-only"
-options="!strip !check !tracedeps pmb:cross-native pmb:kconfigcheck-community"
-makedepends="bash bc bison devicepkg-dev findutils flex openssl-dev perl
-	gmp-dev mpc1-dev mpfr-dev xz zstd python3 dtc"
+options="!strip !check !tracedeps pmb:cross-native"
+makedepends="bash bc bison clang devicepkg-dev findutils flex lld llvm openssl-dev perl postmarketos-installkernel
+	gmp-dev mpc1-dev mpfr-dev xz zstd python3 dtc pahole elfutils-dev linux-headers"
 source="https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.tar.xz
-	0001-sky-boot-probes.patch
 	0002-sm4450-ufs.patch
 	0003-nvmem-reboot-mode-small-cells.patch
 	0004-input-nt36xxx-spi-touchscreen.patch
@@ -35,7 +34,7 @@ source="https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.t
 	0021-asoc-lpass-rx-macro-v2-5-rx2-stride.patch
 	0022-asoc-lpass-tx-macro-default-hpf-150hz.patch
 	sm4450-xiaomi-sky.dts
-	config-additions"
+	config-$_flavor.aarch64"
 builddir="$srcdir/linux-$pkgver"
 
 prepare() {
@@ -44,25 +43,24 @@ prepare() {
 	echo 'dtb-$(CONFIG_ARCH_QCOM) += sm4450-xiaomi-sky.dtb' >> arch/arm64/boot/dts/qcom/Makefile
 	# __symbols__: ABL applies the Gunyah hypervisor's overlay, which needs labels
 	echo 'DTC_FLAGS_sm4450-xiaomi-sky := -@' >> arch/arm64/boot/dts/qcom/Makefile
-	make ARCH="$_carch" defconfig
-	scripts/kconfig/merge_config.sh -m .config "$srcdir"/config-additions
-	make ARCH="$_carch" olddefconfig
+	cp "$srcdir"/config-$_flavor.$CARCH .config
+	make ARCH="$_carch" LLVM=1 olddefconfig
 }
 
 build() {
 	unset LDFLAGS
-	make ARCH="$_carch" CC="${CC:-gcc}" KBUILD_BUILD_VERSION="$((pkgrel + 1))-$_flavor"
+	make ARCH="$_carch" LLVM=1 KBUILD_BUILD_VERSION="$((pkgrel + 1))-$_flavor"
 }
 
 package() {
 	mkdir -p "$pkgdir"/boot
 	make zinstall modules_install dtbs_install \
-		ARCH="$_carch" \
+		ARCH="$_carch" LLVM=1 \
 		INSTALL_PATH="$pkgdir"/boot \
-		INSTALL_MOD_PATH="$pkgdir" \
+		INSTALL_MOD_PATH="$pkgdir"/usr \
 		INSTALL_MOD_STRIP=1 \
 		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
-	rm -f "$pkgdir"/lib/modules/*/build "$pkgdir"/lib/modules/*/source
+	rm -f "$pkgdir"/usr/lib/modules/*/build "$pkgdir"/usr/lib/modules/*/source
 	install -D "$builddir"/include/config/kernel.release \
 		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
 }

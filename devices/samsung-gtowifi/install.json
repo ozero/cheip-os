@@ -1,0 +1,97 @@
+{
+  "_": "Install steps for the Samsung Galaxy Tab A 8.0 (2019) Wi-Fi (gtowifi). lk2nd already sits in the boot partition and serves the standard fastboot protocol: the rootfs goes to userdata, the boot image 512 KiB behind lk2nd. Android is replaced.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Install to the internal memory (fastboot)",
+        "it": "Installa nella memoria interna (fastboot)"
+      },
+      "summary": {
+        "en": "Replaces Android. lk2nd in the boot partition starts Cheip OS from the userdata partition.",
+        "it": "Sostituisce Android. lk2nd nella partizione boot avvia Cheip OS dalla partizione userdata."
+      },
+      "requirements": {
+        "en": [
+          "Galaxy Tab A 8.0 (2019) Wi-Fi SM-T290 (gtowifi). Not the LTE SM-T295",
+          "lk2nd already installed in the boot partition",
+          "A USB data cable and fastboot on the computer",
+          "Battery charged to at least 50%",
+          "A backup: everything on the tablet is erased"
+        ],
+        "it": [
+          "Galaxy Tab A 8.0 (2019) Wi-Fi SM-T290 (gtowifi). Non il LTE SM-T295",
+          "lk2nd già installato nella partizione boot",
+          "Un cavo USB dati e fastboot sul computer",
+          "Batteria carica almeno al 50%",
+          "Un backup: tutto quello che c'è sul tablet viene cancellato"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Enter lk2nd fastboot",
+            "it": "Entra in fastboot lk2nd"
+          },
+          "body": {
+            "en": "With the tablet off, hold Volume Down and press Power; keep holding until lk2nd shows its menu. Connect the USB cable.",
+            "it": "A tablet spento, tieni premuto Volume Giù e premi Accensione; continua a tenere premuto finché lk2nd mostra il suo menu. Collega il cavo USB."
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS to userdata",
+            "it": "Scrivi Cheip OS in userdata"
+          },
+          "body": {
+            "en": "fastboot flash userdata samsung-gtowifi.img. About two minutes. Android and your data are erased: make the backup first.",
+            "it": "fastboot flash userdata samsung-gtowifi.img. Circa due minuti. Android e i tuoi dati vengono cancellati: fai prima il backup."
+          }
+        },
+        {
+          "title": {
+            "en": "Test without writing",
+            "it": "Prova senza scrivere"
+          },
+          "body": {
+            "en": "fastboot boot samsung-gtowifi-boot.img starts Cheip OS from RAM; the boot partition stays as it is. When the lock screen appears, hold Power + Volume Down to restart into lk2nd.",
+            "it": "fastboot boot samsung-gtowifi-boot.img avvia Cheip OS dalla RAM; la partizione boot resta com'è. Quando compare la schermata di blocco, tieni premuti Accensione + Volume Giù per riavviare in lk2nd."
+          }
+        },
+        {
+          "title": {
+            "en": "Write the boot image",
+            "it": "Scrivi l'immagine di boot"
+          },
+          "body": {
+            "en": "fastboot flash boot samsung-gtowifi-boot.img. lk2nd stays in place: the image is written 512 KiB into the partition, behind it.",
+            "it": "fastboot flash boot samsung-gtowifi-boot.img. lk2nd resta al suo posto: l'immagine viene scritta a 512 KiB nella partizione, dietro di esso."
+          }
+        },
+        {
+          "title": {
+            "en": "Restart",
+            "it": "Riavvia"
+          },
+          "body": {
+            "en": "fastboot reboot. Cheip OS starts in about a minute.",
+            "it": "fastboot reboot. Cheip OS si avvia in circa un minuto."
+          }
+        }
+      ],
+      "flash": [
+        {
+          "partition": "userdata",
+          "file": "samsung-gtowifi.img"
+        },
+        {
+          "partition": "boot",
+          "file": "samsung-gtowifi-boot.img"
+        }
+      ],
+      "revert": {
+        "en": "In lk2nd fastboot: fastboot flash boot stock-boot.img and fastboot flash userdata stock-userdata.img, or reinstall the stock firmware with Odin.",
+        "it": "In fastboot lk2nd: fastboot flash boot stock-boot.img e fastboot flash userdata stock-userdata.img, o reinstalla il firmware stock con Odin."
+      }
+    }
+  }
+}

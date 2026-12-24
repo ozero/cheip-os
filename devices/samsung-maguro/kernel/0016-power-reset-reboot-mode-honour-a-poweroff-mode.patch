@@ -1,0 +1,30 @@
+From: Cheip OS port <noreply@cheipstudio.org>
+Subject: [PATCH] power: reset: reboot-mode: honour a poweroff mode
+
+The power-off path calls the reboot notifier with SYS_POWER_OFF and a
+NULL command.  reboot-mode looked the command up as "normal", so a
+bootloader flag could not tell a power off from a plain restart.
+
+Look up "poweroff" for SYS_POWER_OFF and fall back to the old behaviour
+when the DT does not describe a mode-poweroff property.
+diff --git a/drivers/power/reset/reboot-mode.c b/drivers/power/reset/reboot-mode.c
+--- a/drivers/power/reset/reboot-mode.c
++++ b/drivers/power/reset/reboot-mode.c
+@@ -107,7 +107,13 @@
+ 	unsigned int magic;
+ 
+ 	reboot = container_of(this, struct reboot_mode_driver, reboot_notifier);
+-	magic = get_reboot_mode_magic(reboot, cmd);
++	if (mode == SYS_POWER_OFF) {
++		magic = get_reboot_mode_magic(reboot, "poweroff");
++		if (!magic)
++			magic = get_reboot_mode_magic(reboot, cmd);
++	} else {
++		magic = get_reboot_mode_magic(reboot, cmd);
++	}
+ 	if (magic)
+ 		reboot->write(reboot, magic);
+ 
+-- 
+2.43.0
+

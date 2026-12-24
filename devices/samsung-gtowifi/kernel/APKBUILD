@@ -1,0 +1,82 @@
+# Mainline kernel for the Samsung Galaxy Tab A 8.0 (2019) Wi-Fi (gtowifi).
+# Source: yarons/linux_msm89x7 branch gtowifi/android-7.2.8-r21 (msm89x7-mainline
+# 7.2.8 with the whole gtowifi board work: sdm429-samsung-gtowifi.dts, MDP5 +
+# 12nm DSI PHY + ILI9881C panel, PMI632 charger/gauge, wcn36xx Wi-Fi, ADSP
+# audio with the aw87319 amplifiers, cameras, suspend). The branch already
+# carries every board patch, so this package has no patches of its own yet:
+# fixes for this tablet go in kernel/*.patch (numbered, with a header) and
+# kernel/config-additions.
+_flavor="samsung-gtowifi"
+pkgname=linux-$_flavor
+pkgver=7.2.8
+pkgrel=0
+_commit="bfc65082a3642a2f1448e942e573fea4f51518d9"
+pkgdesc="Mainline kernel for the Samsung Galaxy Tab A 8.0 (2019) Wi-Fi (gtowifi)"
+arch="aarch64"
+_carch="arm64"
+url="https://github.com/yarons/linux_msm89x7"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps pmb:cross-native"
+# linux-headers: with CONFIG_MODULE_SIG the build compiles scripts/sign-file,
+# which includes <asm-generic/int-ll64.h>; only Alpine's linux-headers
+# provides that header inside the buildroot (distros ship it through
+# linux-libc-dev, which is why the failure never shows elsewhere).
+# pahole + elfutils-dev: CONFIG_DEBUG_INFO_BTF — pahole generates the
+# vmlinux BTF and resolve_btfids links against libelf.
+makedepends="
+	bash
+	bc
+	bison
+	devicepkg-dev
+	dtc
+	elfutils-dev
+	findutils
+	flex
+	gmp-dev
+	linux-headers
+	mpc1-dev
+	mpfr-dev
+	openssl-dev
+	pahole
+	perl
+	postmarketos-installkernel
+	python3
+	xz
+	zstd
+"
+source="
+	https://github.com/yarons/linux_msm89x7/archive/$_commit.tar.gz
+	config-$_flavor.$arch
+	config-additions
+"
+builddir="$srcdir/linux_msm89x7-$_commit"
+
+prepare() {
+	default_prepare
+	cp "$srcdir"/config-$_flavor.$arch .config
+	# the device's own lines go in last, they win over the base config
+	scripts/kconfig/merge_config.sh -m .config "$srcdir"/config-additions
+	make ARCH="$_carch" olddefconfig
+}
+
+build() {
+	unset LDFLAGS
+	make ARCH="$_carch" CC="${CC:-gcc}" KBUILD_BUILD_VERSION="$((pkgrel + 1))-$_flavor"
+}
+
+package() {
+	mkdir -p "$pkgdir"/boot
+	make zinstall modules_install dtbs_install \
+		ARCH="$_carch" \
+		INSTALL_PATH="$pkgdir"/boot \
+		INSTALL_MOD_PATH="$pkgdir" \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
+	rm -f "$pkgdir"/lib/modules/*/build "$pkgdir"/lib/modules/*/source
+	install -D "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+}
+
+# SKIP while the port is being brought up (as devices/xiaomi-sky's kernel):
+# run `abuild checksum` before an image for other people.
+sha512sums="SKIP"

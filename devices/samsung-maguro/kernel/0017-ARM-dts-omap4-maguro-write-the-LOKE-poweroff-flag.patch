@@ -1,0 +1,58 @@
+From: Cheip OS port <noreply@cheipstudio.org>
+Subject: [PATCH] ARM: dts: omap4: maguro: write the LOKE poweroff flag
+
+The Samsung Galaxy Nexus has no kernel power-off of its own: the
+TWL6030 rails are cut by the LOKE bootloader.  The stock kernel writes
+a reboot flag to OMAP4 SAR RAM before the warm reset: "POFF" tells LOKE
+to power the phone off (or enter charger mode when USB is connected),
+"NORM" (and the recovery/fastboot values) is a normal restart.
+
+Describe the SAR RAM as a syscon, store the reboot mode in its flag
+word at offset 0xff4, and power off by resetting the SoC after the flag
+is written, like the stock kernel does.  OMAP's omap_dt_match_table
+only descends into simple-bus nodes, so the syscon lists simple-bus as
+well as simple-mfd for its reboot-mode child to be populated.
+diff --git a/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts b/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
+--- a/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
++++ b/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
+@@ -66,6 +66,37 @@
+ 		ranges;
+ 	};
+ 
++	/*
++	 * OMAP4 SAR RAM: the last word of its first bank (offset 0xff4)
++	 * holds the reboot flag that the Samsung LOKE bootloader reads
++	 * after a warm reset.  "POFF" makes LOKE power the phone off (or
++	 * enter charger mode when USB is connected); "NORM" is a normal
++	 * reboot.  The OMAP4 restart handler does the warm reset, so
++	 * power off writes the flag and then restarts the SoC.
++	 * OMAP's omap_dt_match_table only populates the children of
++	 * simple-bus nodes, not simple-mfd ones, so list simple-bus too.
++	 */
++	sar_ram: syscon@4a326000 {
++		compatible = "syscon", "simple-mfd", "simple-bus";
++		reg = <0x4a326000 0x1000>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		reboot-mode {
++			compatible = "syscon-reboot-mode";
++			offset = <0xff4>;
++			mode-normal = <0x4d524f4e>;
++			mode-recovery = <0x52564352>;
++			mode-bootloader = <0x54534146>;
++			mode-poweroff = <0x46464f50>;
++		};
++	};
++
++	restart-poweroff {
++		compatible = "restart-poweroff";
++	};
++
+ 	framebuffer@bea70000 {
+ 		compatible = "simple-framebuffer";
+ 		reg = <0xbea70000 (720 * 1280 * 4)>;
+-- 
+2.43.0
+

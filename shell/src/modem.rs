@@ -12,40 +12,46 @@ fn mmcli(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-/// mmcli -K escapes the values like C strings (g_strescape): every byte
-/// outside ASCII becomes \ooo in octal, a new line \n. This puts them back
+/// mmcli -K prints every value through g_strescape: letters outside ASCII come
+/// as octal bytes ("caf\303\251" for "café"), and \\ \" \n \r \t \b \f as
+/// themselves. Back to the real text (SMS with accents, operator names).
 pub fn unescape(s: &str) -> String {
     if !s.contains('\\') {
         return s.to_string();
     }
     let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] != b'\\' || i + 1 == b.len() {
+        if b[i] != b'\\' || i + 1 >= b.len() {
             out.push(b[i]);
             i += 1;
             continue;
         }
-        let digits = b[i + 1..].iter().take(3).take_while(|c| (b'0'..=b'7').contains(*c)).count();
-        if digits > 0 {
-            let n = b[i + 1..=i + digits].iter().fold(0u32, |n, c| n * 8 + u32::from(c - b'0'));
-            out.push(n as u8);
-            i += 1 + digits;
+        let c = b[i + 1];
+        if (b'0'..=b'7').contains(&c) {
+            // up to three octal digits make one byte
+            let mut v: u32 = 0;
+            let mut n = 0;
+            while n < 3 && i + 1 + n < b.len() && (b'0'..=b'7').contains(&b[i + 1 + n]) {
+                v = v * 8 + (b[i + 1 + n] - b'0') as u32;
+                n += 1;
+            }
+            out.push((v & 0xff) as u8);
+            i += 1 + n;
             continue;
         }
-        out.push(match b[i + 1] {
+        out.push(match c {
             b'n' => b'\n',
-            b't' => b'\t',
             b'r' => b'\r',
+            b't' => b'\t',
             b'b' => 8,
             b'f' => 12,
-            b'v' => 11,
-            c => c,
+            other => other,
         });
         i += 2;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy(&out).to_string()
 }
 
 /// Output "chiave : valore" di mmcli -K
@@ -607,9 +613,25 @@ pub fn sms_create_arg(number: &str, text: &str) -> String {
 }
 
 pub fn send_sms(number: &str, text: &str) -> bool {
+    send_sms_retry(number, text, 1, std::time::Duration::ZERO)
+}
+
+/// Sends an SMS; when that fails (a network that drops the phone every minute
+/// or two) the same message goes out again after a pause, up to `tries` times.
+/// One SMS object is made and reused; it is deleted if every try fails.
+pub fn send_sms_retry(number: &str, text: &str, tries: u32, pause: std::time::Duration) -> bool {
     let Some(out) = mmcli(&["-m", "any", &sms_create_arg(number, text)]) else { return false };
     let Some(path) = parse_paths(&out, "SMS").into_iter().next() else { return false };
-    mmcli(&["-s", &path, "--send"]).is_some()
+    for i in 0..tries.max(1) {
+        if i > 0 {
+            std::thread::sleep(pause);
+        }
+        if mmcli(&["-s", &path, "--send"]).is_some() {
+            return true;
+        }
+    }
+    delete_sms(&path);
+    false
 }
 
 #[cfg(test)]
@@ -703,6 +725,17 @@ modem.3gpp.operator-name                     : TIM";
         assert_eq!(unescape("a\\"), "a\\");
         assert_eq!(unescape("però"), "però");
         assert_eq!(sms_create_arg("+39 333-1", "l'ora"), "--messaging-create-sms=text='l\u{2019}ora',number='+393331'");
+    }
+
+    #[test]
+    fn sms_accents_come_back() {
+        // what mmcli -K prints for "café à ü ñ, 5 € "ok"\n" (the euro sign is three bytes)
+        let kv = parse_kv("sms.content.text : caf\\303\\251 \\303\\240 \\303\\274 \\303\\261, 5 \\342\\202\\254 \\\"ok\\\"\\nline2 back\\\\slash");
+        assert_eq!(kv["sms.content.text"], "café à ü ñ, 5 € \"ok\"\nline2 back\\slash");
+        assert_eq!(unescape("plain text"), "plain text");
+        assert_eq!(unescape("end\\"), "end\\");
+        // an octal escape followed by a digit: \0401 is a space then "1"
+        assert_eq!(unescape("a\\0401"), "a 1");
     }
 }
 
@@ -868,7 +901,9 @@ mod apn_tests {
 
     #[test]
     fn finds_internet_apn() {
-        let xml = r#"<serviceproviders><country code="it"><provider><name>TIM</name><gsm>
+        let xml = r#"<serviceproviders><country code="it">
+            <provider><name>CDMA Only</name><cdma><sid value="1"/></cdma></provider>
+            <provider><name>TIM</name><gsm>
             <network-id mcc="222" mnc="01"/>
             <apn value="wap.tim.it"><usage type="wap"/></apn>
             <apn value="ibox.tim.it"><usage type="internet"/></apn></gsm></provider>

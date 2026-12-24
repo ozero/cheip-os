@@ -1,0 +1,74 @@
+#!/sbin/openrc-run
+# Galaxy Tab A 10.1: more memory for apps and the browser.
+# - zram (compressed RAM) at 2.5 GB instead of 1 GB
+# - the 25 GB USERDATA partition (Android's, left as it is) is mounted at
+#   /mnt/userdata: a 3 GB swap file there backs the zram, and a Storage
+#   folder in every home holds files
+# - homes, Android and Flatpak apps, /opt and /usr/local live on USERDATA
+# - swap tuned for zram: no read-ahead, caches kept a bit longer
+
+description="More memory: zram and swap on USERDATA"
+
+depend() {
+	need localmount
+	after postmarketos-zram-swap swapfile
+	before cheip-shell sshd waydroid-container
+}
+
+start() {
+	ebegin "Adding memory"
+	z=/sys/block/zram0
+	if [ -e $z ] && { [ "$(cat $z/disksize)" -lt 2684354560 ] || ! grep -q "\[lz4\]" $z/comp_algorithm; }; then
+		swapoff /dev/zram0 2>/dev/null
+		echo 1 > $z/reset
+		# lz4: unpacks several times faster than zstd (apps come back from zram sooner)
+		echo lz4 > $z/comp_algorithm 2>/dev/null
+		echo 2560M > $z/disksize && mkswap /dev/zram0 >/dev/null && swapon -p 100 /dev/zram0
+	fi
+	echo 0 > /proc/sys/vm/page-cluster
+	# MGLRU: pages used in the last second are never thrown out; if memory
+	# runs out anyway the biggest app is killed instead of the tablet freezing
+	echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
+	echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null
+	echo 50 > /proc/sys/vm/vfs_cache_pressure
+	d=/dev/disk/by-partlabel/USERDATA
+	m=/mnt/userdata
+	mkdir -p $m
+	if [ -e $d ] && { mountpoint -q $m || mount -o noatime,nodev,nosuid $d $m; } && mountpoint -q $m; then
+		f=$m/cheip-swap
+		free=$(df -k $m | awk 'NR==2 {print $4}')
+		if [ ! -e $f ] && [ "${free:-0}" -gt 4194304 ]; then
+			fallocate -l 3G $f && chmod 600 $f && mkswap $f >/dev/null || rm -f $f
+		fi
+		[ -e $f ] && swapon -p 10 $f 2>/dev/null
+		# the folders that grow live on USERDATA (25 GB), not on the 3 GB
+		# system: homes (files, downloads, browser), Android and Flatpak
+		# apps, /opt, /usr/local. Moved over once, then bound in place;
+		# without USERDATA they simply stay where they are
+		for dir in home var/lib/waydroid var/lib/flatpak opt usr/local; do
+			t=$m/cheip-root/$dir
+			mkdir -p "/$dir"
+			mountpoint -q "/$dir" && continue
+			if [ ! -e "$t/.cheip-moved" ]; then
+				mkdir -p "$t" && cp -a "/$dir/." "$t/" && touch "$t/.cheip-moved" || continue
+			fi
+			mount --bind "$t" "/$dir"
+		done
+		# Samsung's video codec firmware, kept here (not shipped): the MFC
+		# loads it when a player first opens it
+		echo -n $m/cheip-firmware > /sys/module/firmware_class/parameters/path 2>/dev/null
+		mkdir -p $m/cheip-storage
+		for h in /home/*; do
+			[ -d "$h" ] || continue
+			u=$(stat -c %U "$h")
+			mkdir -p "$m/cheip-storage/$u" && chown "$u": "$m/cheip-storage/$u"
+			[ -e "$h/Storage" ] || ln -s "$m/cheip-storage/$u" "$h/Storage"
+		done
+	fi
+	eend 0
+}
+
+stop() {
+	swapoff /mnt/userdata/cheip-swap 2>/dev/null
+	return 0
+}

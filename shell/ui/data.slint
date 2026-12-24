@@ -11,7 +11,10 @@ export struct NotifItem { id: int, app: string, app-id: string, glyph: string, t
 export struct ToggleItem { id: string, label: string, glyph: string, on: bool }
 export struct RecentItem { id: string, name: string, glyph: string, mem: int, state: string, android: bool, shot: image, has-shot: bool }
 export struct DayCell { n: int, col: int, row: int, in-month: bool, today: bool, selected: bool, has-events: bool }
-export struct EventItem { id: int, h: int, m: int, time: string, title: string, remind: int, remind-label: string, day: string, past: bool }
+// readonly: from a calendar link (source: its name); end: "" when not known
+export struct EventItem { id: int, h: int, m: int, time: string, title: string, remind: int, remind-label: string, day: string, past: bool, end: string, all-day: bool, place: string, readonly: bool, source: string }
+// a calendar added by its link: status is when it was updated, or what went wrong
+export struct CalLinkItem { id: string, name: string, host: string, status: string, failed: bool, events: int }
 // one line of a checklist: idx is its place in the note (for edits)
 export struct CheckRow { idx: int, text: string, done: bool }
 export struct NoteItem { id: int, title: string, body: string, pinned: bool, col: int, row: int, checklist: bool, preview: [CheckRow], more: int }
@@ -19,7 +22,11 @@ export struct NoteItem { id: int, title: string, body: string, pinned: bool, col
 // first / last round the group corners; known: the number is a contact
 export struct CallRow { name: string, number: string, when: string, dir: string, initial: string, day: string, detail: string, first: bool, last: bool, known: bool }
 // section: the header when this row starts a group (Favorites, A, B...)
-export struct ContactRow { name: string, number: string, initial: string, favorite: bool, section: string, first: bool, last: bool }
+// label: "mobile", "home", "work" or "other" (shown through ContactLabel)
+export struct NumberRow { number: string, label: string }
+// number / label: the number a tap uses (the first, or the one that matched);
+// numbers: all of the contact's numbers
+export struct ContactRow { name: string, number: string, label: string, numbers: [NumberRow], initial: string, favorite: bool, section: string, first: bool, last: bool }
 // selected: ticked in multi-select
 export struct ThreadRow { number: string, name: string, last: string, when: string, unread: int, initial: string, selected: bool }
 // day: a day separator above this bubble ("" none); state: delivery line under
@@ -68,6 +75,8 @@ export global Sys {
     // previews of the device are drawn sideways
     in property <bool> tablet: false;
     in property <string> dev: "phone";
+    // Centered cutout width (notch/punch-hole) in logical px, 0 = none
+    in property <length> notch-width: 0px;
     // Display & touch
     in-out property <int> display-size: 1;
     in-out property <int> screen-timeout: 1;
@@ -107,6 +116,12 @@ export global Sys {
     callback standby-pick(string);
     // System navigation: true = Back/Home/Recents buttons, false = gestures
     in-out property <bool> nav-buttons: false;
+    // System navigation with the phone's own Home and Back keys (nav_buttons
+    // 2): nothing for it on the screen, no gesture bar either. Only where
+    // such keys were found when the shell started (has-nav-keys), gestures
+    // otherwise
+    in-out property <bool> nav-keys: false;
+    in-out property <bool> has-nav-keys: false;
     // Home widget: which tiles it shows (Settings > Wallpaper & style)
     in-out property <bool> w-show: false;
     // the big home widget: clock and up to three things chosen
@@ -409,6 +424,25 @@ export global Cal {
     // id (-1 new), time, title, reminder index
     callback save-event(int, string, string, int);
     callback delete-event(int);
+    // Other calendars: added by their link, and .ics files
+    in property <[CalLinkItem]> links;
+    in-out property <bool> links-open: false;
+    in property <bool> syncing: false;
+    // set by add-link when the link was taken (the fields empty again)
+    in-out property <bool> link-added: false;
+    callback open-links();
+    // name (may be empty), link
+    callback add-link(string, string);
+    callback remove-link(string);
+    callback refresh-links();
+    callback import-file();
+    // an .ics file opened: the question before its events are added
+    in-out property <bool> import-open: false;
+    in property <string> import-name;
+    in property <int> import-count;
+    in property <string> import-text;
+    callback import-confirm();
+    callback import-cancel();
 }
 
 export global Notes {
@@ -533,6 +567,23 @@ export global Remote {
     callback find-save(string);
 }
 
+// The words for a number's kind ("mobile", "home", "work", "other")
+export global ContactLabel {
+    public pure function text(l: string) -> string {
+        if (l == "home") { return @tr("Home"); }
+        if (l == "work") { return @tr("Work"); }
+        if (l == "other") { return @tr("Other"); }
+        return @tr("Mobile");
+    }
+    // the next kind, for the form's label button
+    public pure function next(l: string) -> string {
+        if (l == "mobile") { return "home"; }
+        if (l == "home") { return "work"; }
+        if (l == "work") { return "other"; }
+        return "mobile";
+    }
+}
+
 export global Phone {
     in property <bool> modem-ok: false;
     in property <string> modem-label: "Modem not available";
@@ -555,10 +606,24 @@ export global Phone {
     in-out property <string> call-tones: "";
     callback tone(string);
     callback add-contact(string, string);
-    // old number ("" for a new contact), name, number
-    callback save-contact(string, string, string);
+    // the contact form's numbers, kept in Rust while it is open
+    in property <[NumberRow]> form-nums;
+    // the form opens: number of the contact edited ("" new), number to start with
+    callback form-start(string, string);
+    callback form-add();
+    // row, label, number
+    callback form-set(int, string, string);
+    callback form-remove(int);
+    // old number ("" for a new contact), name; the numbers are form-nums.
+    // false: nothing saved (no name or no number)
+    callback save-contact(string, string) -> bool;
+    // the saved contact that has this number, with all its numbers (empty name: none)
+    callback lookup(string) -> ContactRow;
     callback remove-contact(string);
     callback toggle-favorite(string);
+    // blocked numbers: calls rejected, texts hidden
+    pure callback is-blocked(string) -> bool;
+    callback set-blocked(string, bool);
     // open Messages on this number
     callback message(string);
     // contacts matching what is on the keypad (digits or letters, T9)
@@ -605,6 +670,8 @@ export global Msg {
     in-out property <string> status: "";
     // the open thread's number is a saved contact
     in property <bool> open-known: false;
+    // the open thread's number is blocked
+    in property <bool> open-blocked: false;
     in property <string> open-initial: "";
     // search in the conversation list (names, numbers, texts)
     in property <string> query: "";

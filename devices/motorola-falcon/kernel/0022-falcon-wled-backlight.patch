@@ -1,0 +1,18 @@
+--- a/arch/arm/boot/dts/qcom/msm8226-motorola-falcon.dts
++++ b/arch/arm/boot/dts/qcom/msm8226-motorola-falcon.dts
+@@ -424,3 +424,15 @@
+ 	v1p8-supply = <&pm8226_l10>;
+ 	v3p3-supply = <&pm8226_l20>;
+ };
++
++&pm8226_1 {
++	pm8226_wled: wled@d800 {
++		compatible = "qcom,pm8941-wled";
++		reg = <0xd800>;
++		label = "backlight";
++		qcom,num-strings = <1>;
++		qcom,current-limit = <18>;
++		default-brightness = <512>;
++		status = "okay";
++	};
++};

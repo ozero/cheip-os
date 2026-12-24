@@ -1,0 +1,26 @@
+#!/bin/sh
+# Xiaomi Redmi Note 7: enable ALSA UCM HiFi verb with Speaker (MAX98937) and Mic at boot,
+# falling back to Earpiece when the MAX98937 speaker path is not present.
+modprobe snd-soc-max98927 2>/dev/null || true
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	grep -q "Xiaomi Redmi Note 7" /proc/asound/cards 2>/dev/null && break
+	sleep 2
+done
+UCM_SRC=/usr/share/cheip/ucm2/Xiaomi/lavender
+UCM_DST=/usr/share/alsa/ucm2/Xiaomi/lavender
+if [ -f "$UCM_SRC/HiFi.conf" ] && ! grep -q 'SectionDevice\."Speaker"' "$UCM_DST/HiFi.conf" 2>/dev/null; then
+	mkdir -p "$UCM_DST"
+	cp -f "$UCM_SRC/HiFi.conf" "$UCM_DST/HiFi.conf"
+	[ -f "$UCM_SRC/lavender.conf" ] && cp -f "$UCM_SRC/lavender.conf" "$UCM_DST/lavender.conf"
+fi
+{
+	alsaucm -c "Xiaomi Redmi Note 7" set _boot "" || true
+	alsaucm -c "Xiaomi Redmi Note 7" set _verb HiFi set _enadev Speaker set _enadev Mic || \
+		alsaucm -c "Xiaomi Redmi Note 7" set _verb HiFi set _enadev Earpiece set _enadev Mic
+	amixer -q -c 0 sset Speaker 5 || true
+	amixer -q -c 0 sset Digital 92 || true
+	amixer -c 0 cset name='LPI_MI2S_RX_0 Voice Mixer CS-Voice' 1 || true
+	amixer -c 0 cset name='CS-Voice Capture Mixer LPI_MI2S_TX_3' 1 || true
+} > /var/log/cheip-lavender-audio.txt 2>&1
+touch /run/lavender-audio-ready
+exit 0

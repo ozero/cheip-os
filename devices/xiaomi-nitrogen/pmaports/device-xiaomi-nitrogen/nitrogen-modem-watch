@@ -3,8 +3,16 @@
 # it, and without mobile data nothing here would: no network, no SMS. Enable
 # it whenever it is ready, except in airplane mode (flag of cheip-airplane).
 # Nothing happens without a SIM (state "failed") or before its PIN ("locked").
+#
+# Free's network drops this phone off LTE about 1-2 minutes after it
+# registered (no voice-over-LTE here) and then it stays "searching" (on a
+# network that refuses it) until the radio is restarted. Switching the radio
+# off and on registers it again within ~10 s and needs no PIN. So: searching
+# for 15 s in a row (3 checks, 5 s apart) -> one radio off/on, at most every 40 s.
 FLAG=/var/lib/cheip/airplane
 last=
+bad=0
+cooldown=0
 while true; do
 	info=$(mmcli -m any -K 2>/dev/null)
 	state=$(printf '%s\n' "$info" | sed -n 's/^modem\.generic\.state  *: *//p')
@@ -21,5 +29,19 @@ while true; do
 	elif [ "$state" = disabled ]; then
 		mmcli -m any --enable
 	fi
-	sleep 15
+	if [ ! -e "$FLAG" ] && [ "$state" = searching ]; then
+		bad=$((bad + 1))
+	else
+		bad=0
+	fi
+	[ "$cooldown" -gt 0 ] && cooldown=$((cooldown - 1))
+	if [ "$bad" -ge 3 ] && [ "$cooldown" -eq 0 ]; then
+		echo "$(date '+%F %T') modem: searching too long, radio off/on"
+		mmcli -m any --set-power-state-low >/dev/null 2>&1
+		sleep 4
+		mmcli -m any --set-power-state-on >/dev/null 2>&1
+		bad=0
+		cooldown=8
+	fi
+	sleep 5
 done

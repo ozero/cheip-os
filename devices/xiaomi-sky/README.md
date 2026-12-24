@@ -19,11 +19,11 @@ Per component, with the reasons: [STATUS.md](STATUS.md).
 | Path | What it is |
 |---|---|
 | `kernel/sm4450-xiaomi-sky.dts` | device tree on top of upstream `sm4450.dtsi` |
-| `kernel/*.patch` | kernel patches, each with what, why and how tested |
-| `kernel/config-additions` | merged on top of the arm64 `defconfig` |
-| `pmaports/linux-postmarketos-qcom-sm4450` | mainline kernel package |
+| `kernel/*.patch` | kernel patches, each with what, why and how tested (also as git commits in [manjuu08/linux-sm4450](https://github.com/manjuu08/linux-sm4450)) |
+| `kernel/config-additions` | what the kernel config changes from arm64 `defconfig`, and why |
+| `pmaports/linux-postmarketos-qcom-sm4450` | kernel package: Linux 6.18 with the patches and DTS above, built with Clang, and the full kernel config |
 | `pmaports/device-xiaomi-sky` | device package: `deviceinfo`, ADSP and USB services, charge limit, slot switching |
-| `build.sh` | copies both into pmaports and builds them |
+| `build.sh` | copies the packages into pmaports and builds them |
 | `tools/` | bring-up helpers; `gpt-slots.py` checks a partition table dump, `magisk-switch-cheipos/` is the Android side of slot switching, `sd-writer/` writes the image to the card on phones with no card reader |
 
 ## Install (by hand)

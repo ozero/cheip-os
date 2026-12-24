@@ -8,6 +8,22 @@ on:
     branches: [main]
     paths: ["kernel/**", "!kernel/cheip-audio.config", "!kernel/ssd/**", ".github/workflows/kernel-debug.yml"]
   workflow_dispatch:
+    inputs:
+      device:
+        description: "Which phone to build the boot images for"
+        type: choice
+        options: [superman-lte, tesla]
+        default: superman-lte
+      patches:
+        description: "tesla only: apply the Lumia 830 test patches (0003 Wi-Fi start answer, 0012 RMI4 F1A keys, 0013 iris 3660 at 19.2 MHz)"
+        type: boolean
+        default: false
+      boot_uuid:
+        description: "tesla only: pmos_boot_uuid of the card to boot (empty = the one in the stable release image)"
+        default: ""
+      root_uuid:
+        description: "tesla only: pmos_root_uuid of the card to boot (empty = the one in the stable release image)"
+        default: ""
 
 permissions:
   contents: write
@@ -21,12 +37,25 @@ jobs:
       - name: Toolchain
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q gcc-arm-linux-gnueabihf bc bison flex libssl-dev libelf-dev cpio zstd xz-utils python3 lz4
+          sudo apt-get install -y -q gcc-arm-linux-gnueabihf bc bison flex libssl-dev libelf-dev cpio zstd xz-utils python3 lz4 device-tree-compiler
 
       - name: Kernel source 6.16.12
         run: |
           curl -fsSL https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.16.12.tar.xz | tar -xJ
           mv linux-6.16.12 linux
+
+      - name: Lumia 830 test patches
+        if: inputs.device == 'tesla' && inputs.patches
+        run: |
+          set -e
+          for p in kernel/0003-*.patch kernel/0012-*.patch kernel/0013-*.patch; do
+            echo "== $p"
+            patch -N -p1 -d linux --dry-run < "$p"
+            patch -N -p1 -d linux < "$p"
+          done
+          test -f linux/drivers/input/rmi4/rmi_f1a.c
+          grep -q wcn3660_xo19p2_data linux/drivers/remoteproc/qcom_wcnss_iris.c
+          grep -q "start rsp full" linux/drivers/net/wireless/ath/wcn36xx/smd.c
 
       - name: Config
         working-directory: linux
@@ -47,11 +76,32 @@ jobs:
           make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- olddefconfig
           grep -E "CONFIG_DRM_SIMPLEDRM=|CONFIG_FRAMEBUFFER_CONSOLE=|CONFIG_USB_G_SERIAL=|CONFIG_U_SERIAL_CONSOLE=|CONFIG_USB_CHIPIDEA=" .config
 
+      - name: Config for the Lumia 830 test patches (built in, not modules)
+        if: inputs.device == 'tesla' && inputs.patches
+        working-directory: linux
+        run: |
+          # The initramfs and the card carry the modules of ANOTHER build, so a patched driver
+          # only takes effect when it is inside the kernel image. CFG80211 is "depends on
+          # RFKILL || !RFKILL", and RFKILL is a module in the base config, so it has to go in too
+          # (without it cfg80211, mac80211 and wcn36xx all stay =m and this step fails).
+          ./scripts/config --file .config \
+            -e RMI4_CORE -e RMI4_I2C -e RMI4_F1A \
+            -e RFKILL -e CFG80211 -e MAC80211 -e WCN36XX -e QCOM_WCNSS_PIL
+          make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- olddefconfig
+          bad=0
+          for o in RMI4_CORE RMI4_I2C RMI4_F1A RFKILL CFG80211 MAC80211 WCN36XX QCOM_WCNSS_PIL; do
+            v="$(sed -n "s/^CONFIG_$o=//p" .config)"
+            echo "CONFIG_$o=${v:-unset}"
+            [ "$v" = y ] || bad=1
+          done
+          if [ "$bad" -ne 0 ]; then echo "::error::one of the options is not built in (see the list above)"; exit 1; fi
+
       - name: Build
         working-directory: linux
         run: make ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- -j"$(nproc)" zImage dtbs
 
       - name: Boot images
+        if: inputs.device != 'tesla'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -83,10 +133,69 @@ jobs:
           ls -la out
 
       - name: Publish
+        if: inputs.device != 'tesla'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: kernel-debug
           name: Kernel debug (not for users)
           prerelease: true
           files: out/*.img
+          overwrite_files: true
+
+      # Lumia 830 (tesla): the 735 steps above are skipped. The images are named tesla-* so they never
+      # replace the 735 ones in the release.
+      - name: Lumia 830 device tree (tesla + scripts/dtb-lumia.py)
+        if: inputs.device == 'tesla'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # the iris compatible for the 19.2 MHz test (0013) is only written when the patches are on
+          CHEIP_TEST_IRIS: ${{ inputs.patches && '1' || '' }}
+        run: |
+          set -e
+          # The tesla DTB of the kernel tarball has no Pronto/Wi-Fi nodes (the release kernel adds them),
+          # so the base is the tesla DTB in the stable release image, as scripts/fix-extlinux.sh does
+          gh release download "v$(tr -d ' \n' < STABLE)" --repo "$GITHUB_REPOSITORY" -p dist-qcom-msm8226.img.xz -O img.xz
+          xz -dc img.xz | dd of=boot.part bs=512 skip=2048 count=997376 iflag=fullblock status=none
+          rm img.xz
+          debugfs -R "dump /initramfs initramfs" boot.part
+          debugfs -R "dump /qcom-msm8926-microsoft-tesla.dtb tesla-base.dtb" boot.part
+          test -s tesla-base.dtb
+          python3 scripts/dtb-lumia.py tesla-base.dtb tesla-lumia.dtb
+          test -s tesla-lumia.dtb
+          dtc -q -I dtb -O dts tesla-lumia.dtb > tesla-lumia.dts
+          if [ "${{ inputs.patches }}" = "true" ]; then
+            grep -q "rmi4-f1a@1a" tesla-lumia.dts || { echo "::error::no rmi4-f1a@1a node in the device tree"; exit 1; }
+            grep -q "qcom,wcn3660-xo19p2" tesla-lumia.dts || { echo "::error::iris is not qcom,wcn3660-xo19p2"; exit 1; }
+          fi
+
+      - name: Boot images (Lumia 830)
+        if: inputs.device == 'tesla'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOT_UUID: ${{ inputs.boot_uuid }}
+          ROOT_UUID: ${{ inputs.root_uuid }}
+        run: |
+          set -e
+          # initramfs and the device tree come from the previous step
+          cat linux/arch/arm/boot/zImage tesla-lumia.dtb > zimage-dtb
+          U="pmos_boot_uuid=${BOOT_UUID:-7380b564-bd4e-492b-9367-e37300a2f96b} pmos_root_uuid=${ROOT_UUID:-3315d630-fb3a-490e-a111-e8bcfb0f6bd4} pmos_rootfsopts=defaults"
+          mkdir -p out
+          # A: console on the screen
+          python3 kernel/mkbootimg.py --kernel zimage-dtb --ramdisk initramfs --base 0x10000000 --kernel_offset 0x8000 \
+            --ramdisk_offset 0x2800000 --tags_offset 0x2600000 --pagesize 2048 \
+            --cmdline "console=tty0 loglevel=8 ignore_loglevel pmos.debug-shell $U" -o out/tesla-debug-a.img
+          # C: kernel console also over USB serial
+          python3 kernel/mkbootimg.py --kernel zimage-dtb --ramdisk initramfs --base 0x10000000 --kernel_offset 0x8000 \
+            --ramdisk_offset 0x2800000 --tags_offset 0x2600000 --pagesize 2048 \
+            --cmdline "console=ttyGS0,115200 console=tty0 loglevel=8 ignore_loglevel pmos.debug-shell $U" -o out/tesla-debug-c.img
+          ls -la out
+
+      - name: Publish (Lumia 830)
+        if: inputs.device == 'tesla'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: kernel-debug
+          name: Kernel debug (not for users)
+          prerelease: true
+          files: out/tesla-*.img
           overwrite_files: true

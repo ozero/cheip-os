@@ -52,6 +52,11 @@ fn mount_matrix(dir: &std::path::Path) -> [[f32; 3]; 3] {
     m
 }
 
+/// The device tree says how the chip sits (see orientation)
+fn is_mounted(dir: &std::path::Path, m: &[[f32; 3]; 3]) -> bool {
+    dir.join("in_mount_matrix").exists() && *m != [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+}
+
 /// Cached IIO accelerometer sysfs directory and mount matrix
 fn accel_info() -> Option<&'static (std::path::PathBuf, [[f32; 3]; 3])> {
     static DIR: std::sync::OnceLock<Option<(std::path::PathBuf, [[f32; 3]; 3])>> = std::sync::OnceLock::new();
@@ -85,7 +90,8 @@ pub fn roll_deg() -> Option<f32> {
 /// when flat on a table or when no accelerometer is readable.
 pub fn device_orientation() -> Option<u32> {
     if let Some((x, y, z)) = accel_xyz() {
-        return orientation(x, y, z);
+        let mounted = accel_info().is_some_and(|(d, m)| is_mounted(d, m));
+        return orientation(x, y, z, mounted);
     }
     if RUNNING.load(Ordering::Relaxed) {
         return Some(WANTED.load(Ordering::Relaxed));
@@ -93,8 +99,10 @@ pub fn device_orientation() -> Option<u32> {
     None
 }
 
-/// How the phone is held, from one reading: None when flat or unsure
-fn orientation(x: f32, y: f32, z: f32) -> Option<u32> {
+/// How the phone is held, from one reading: None when flat or unsure.
+/// `mounted`: the device tree says how the chip sits, so the axes follow the
+/// standard and x > 0 is the right edge up
+fn orientation(x: f32, y: f32, z: f32, mounted: bool) -> Option<u32> {
     let (ax, ay) = (x.abs(), y.abs());
     // flat on the table: nothing to decide
     if ax.max(ay) < z.abs() * 0.55 {
@@ -102,7 +110,7 @@ fn orientation(x: f32, y: f32, z: f32) -> Option<u32> {
     }
     if ax > ay * 1.6 {
         // left and right were swapped on the Lumia 735: x > 0 is the top to the left
-        return Some(if x > 0.0 { 270 } else { 90 });
+        return Some(if (x > 0.0) != mounted { 270 } else { 90 });
     }
     if ay > ax * 1.6 {
         // upside down stays upright, like Android
@@ -202,6 +210,7 @@ fn start_sensor() {
             std::thread::sleep(std::time::Duration::from_secs(1));
         };
         let m = mount_matrix(&dir);
+        let mounted = is_mounted(&dir, &m);
         eprintln!("rotate: accelerometer at {}, mount {:?}", dir.display(), m);
         let (mut last, mut same) = (None, 0);
         let mut logged = 0;
@@ -216,7 +225,7 @@ fn start_sensor() {
             let x = m[0][0] * rx + m[0][1] * ry + m[0][2] * rz;
             let y = m[1][0] * rx + m[1][1] * ry + m[1][2] * rz;
             let z = m[2][0] * rx + m[2][1] * ry + m[2][2] * rz;
-            let o = orientation(x, y, z);
+            let o = orientation(x, y, z, mounted);
             if logged < 5 && o.is_some() && o != last {
                 eprintln!("rotate: x {x} y {y} z {z} -> {o:?}");
                 logged += 1;
@@ -361,5 +370,21 @@ pub fn apply(ui: &AppWindow, on: bool) {
     });
     if !on {
         turn(ui, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::orientation;
+
+    #[test]
+    fn sides_follow_the_mount_matrix() {
+        // readings of a Galaxy Tab A 10.5: right edge up, left edge up, upright
+        assert_eq!(orientation(16139.0, 1106.0, 2013.0, true), Some(90));
+        assert_eq!(orientation(-15566.0, -1912.0, -2141.0, true), Some(270));
+        assert_eq!(orientation(-880.0, 8473.0, 8782.0, true), Some(0));
+        // no mount matrix: as on the Lumia 735
+        assert_eq!(orientation(16139.0, 1106.0, 2013.0, false), Some(270));
+        assert_eq!(orientation(-250.0, -1490.0, -15870.0, true), None);
     }
 }

@@ -1,0 +1,57 @@
+From git@z Thu Jan  1 00:00:00 1970
+Subject: [PATCH v4 9/11] dt-bindings: input: touchscreen: st,stmfts:
+ Introduce STM FTS5
+From: David Heidelberg <david@ixit.cz>
+Date: Thu, 09 Apr 2026 00:15:52 +0200
+Message-Id: <20260409-stmfts5-v4-9-64fe62027db5@ixit.cz>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Introduce more recent STM FTS5 touchscreen support.
+
+Signed-off-by: David Heidelberg <david@ixit.cz>
+---
+ .../devicetree/bindings/input/touchscreen/st,stmfts.yaml  | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml b/Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml
+index 64c4f24ea3dd0..441fc92b9a4ed 100644
+--- a/Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml
++++ b/Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml
+@@ -16,10 +16,19 @@ description:
+ 
+ allOf:
+   - $ref: touchscreen.yaml#
++  - if:
++      properties:
++        compatible:
++          const: st,stmfts5
++    then:
++      required:
++        - mode-switch-gpios
+ 
+ properties:
+   compatible:
+-    const: st,stmfts
++    enum:
++      - st,stmfts
++      - st,stmfts5
+ 
+   reg:
+     maxItems: 1
+@@ -40,6 +49,10 @@ properties:
+   vdd-supply:
+     description: Power supply
+ 
++  mode-switch-gpios:
++    description: Switch between touchscreen SLPI and AP mode.
++    maxItems: 1
++
+   reset-gpios:
+     description: Reset GPIO (active-low)
+     maxItems: 1
+
+-- 
+2.53.0
+

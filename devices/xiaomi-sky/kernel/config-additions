@@ -1,3 +1,10 @@
+# What the kernel config changes from arm64 defconfig, and why. The build uses
+# pmaports/linux-postmarketos-qcom-sm4450/config-postmarketos-qcom-sm4450.aarch64
+# (the full config pmaports wants). After editing this file, regenerate that
+# in a 6.18 tree with kernel/*.patch applied (LLVM=1 on each make):
+#   make ARCH=arm64 defconfig
+#   scripts/kconfig/merge_config.sh -m .config config-additions
+#   make ARCH=arm64 olddefconfig && cp .config config-postmarketos-qcom-sm4450.aarch64
 # Merged on top of the arm64 defconfig by linux-postmarketos-qcom-sm4450
 CONFIG_ARCH_QCOM=y
 CONFIG_PINCTRL_SM4450=y
@@ -60,8 +67,9 @@ CONFIG_IR_SPI=m
 # NFC (NXP NCI on I2C, QUP wrapper 0 SE0)
 CONFIG_NFC_NXP_NCI=m
 CONFIG_NFC_NXP_NCI_I2C=m
-# GPU (Adreno 613): its clock controller
-CONFIG_SM_GPUCC_4450=m
+# GPU (Adreno 613): its clock controller, built in so the GPU SMMU never
+# waits for a module on a slow SD card
+CONFIG_SM_GPUCC_4450=y
 CONFIG_SM_DISPCC_4450=m
 CONFIG_DRM_PANEL_XIAOMI_SKY_TIANMA=m
 # Firewall: nftables.service (postmarketOS default ruleset)
@@ -80,3 +88,27 @@ CONFIG_QCOM_QFPROM=y
 # audio: WCD937x codec on SoundWire (the rest of the Qualcomm audio stack is =m in defconfig)
 CONFIG_SND_SOC_WCD937X_SDW=m
 CONFIG_SND_SOC_AW87390=m
+CONFIG_FW_LOADER_COMPRESS=y
+CONFIG_FW_LOADER_COMPRESS_ZSTD=y
+# pmbootstrap kconfig check, default category
+CONFIG_DM_CRYPT=y
+CONFIG_NLS_ASCII=y
+CONFIG_SYN_COOKIES=y
+CONFIG_UEVENT_HELPER=y
+CONFIG_NULL_TTY=m
+CONFIG_MODULE_COMPRESS=y
+CONFIG_MODULE_COMPRESS_ZSTD=y
+CONFIG_MODULE_DECOMPRESS=y
+CONFIG_UDMABUF=y
+CONFIG_SECURITY_PATH=y
+CONFIG_BPF_LSM=y
+CONFIG_DEBUG_INFO_DWARF5=y
+# CONFIG_DEBUG_INFO_REDUCED is not set
+CONFIG_DEBUG_INFO_BTF=y
+CONFIG_DEBUG_INFO_BTF_MODULES=y
+CONFIG_FTRACE=y
+CONFIG_KPROBES=y
+CONFIG_KPROBE_EVENTS=y
+# BPF LSM programs (systemd-nsresourced) attach through ftrace trampolines
+CONFIG_FUNCTION_TRACER=y
+CONFIG_DYNAMIC_FTRACE=y

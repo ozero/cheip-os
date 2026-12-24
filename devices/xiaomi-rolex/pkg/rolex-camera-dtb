@@ -1,0 +1,29 @@
+#!/bin/sh
+# Redmi 4A (xiaomi-rolex): the front camera (OV5675, camera-sensor@36 on the
+# first CCI bus) is turned the other way on this board than the qcom-msm89x7
+# device tree says: rotation 90 gave an upside-down picture in the Camera
+# app, 270 is upright (tested on the phone, preview and photo).
+#
+# Safe to run again: a tree with 270 already, or without the sensor, is left
+# alone. Usage: rolex-camera-dtb [DTB ...]; without arguments every
+# *xiaomi-rolex*.dtb under /boot and /usr/share/dtbs. Needs fdtget/fdtput (dtc).
+NODE=/soc@0/cci@1b0c000/i2c-bus@0/camera-sensor@36
+WANT=270
+log() { echo "rolex-camera-dtb: $*"; }
+if [ $# -eq 0 ]; then
+	set -- $(find /boot /usr/share/dtbs -name '*xiaomi-rolex*.dtb' 2>/dev/null)
+fi
+for f in "$@"; do
+	[ -f "$f" ] || continue
+	cur=$(fdtget "$f" "$NODE" rotation 2>/dev/null) || { log "$f: no front camera node, left alone"; continue; }
+	if [ "$cur" = "$WANT" ]; then
+		log "$f: front camera rotation already $WANT"
+		continue
+	fi
+	tmp=$(mktemp) || exit 1
+	cp "$f" "$tmp" && fdtput -t i "$tmp" "$NODE" rotation "$WANT" &&
+		[ "$(fdtget "$tmp" "$NODE" rotation)" = "$WANT" ] && cat "$tmp" > "$f" &&
+		log "$f: front camera rotation $cur -> $WANT" || log "$f: could not change, left alone"
+	rm -f "$tmp"
+done
+exit 0

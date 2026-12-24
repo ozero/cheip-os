@@ -1,0 +1,24 @@
+#!/bin/sh
+# Galaxy Tab A 10.1 (2016): route the RT5659 to the speaker when the card
+# appears (I2S AIF1 -> DAC1 -> Stereo DAC mixer -> DAC L2/R2 -> SPO).
+# Run by udev (90-gtaxl-audio.rules); the volume can still be changed later.
+c=${1:-0}
+a() { amixer -q -c "$c" cset name="$1" "$2"; }
+a "DAC IF1 DAC1 L Data Switch" on
+a "DAC IF1 DAC1 R Data Switch" on
+a "DAC1 MIXL DAC1 Switch" on
+a "DAC1 MIXR DAC1 Switch" on
+a "Stereo DAC MIXL DAC L1 Switch" on
+a "Stereo DAC MIXR DAC R1 Switch" on
+a "DAC L2 Source" "Stereo DAC Mixer"
+a "DAC R2 Source" "Stereo DAC Mixer"
+a "SPO L MIX DAC L2 Switch" on
+a "SPO R MIX DAC R2 Switch" on
+a "SPO Playback Switch" on,on
+a "Speaker Switch" on
+a "DAC1 Playback Switch" on,on
+a "DAC1 Playback Volume" 80%
+a "DAC2 Playback Switch" on,on
+a "DAC2 Playback Volume" 80%
+a "Speaker Playback Volume" 80%
+exit 0

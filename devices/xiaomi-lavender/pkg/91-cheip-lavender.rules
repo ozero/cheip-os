@@ -1,0 +1,10 @@
+# Xiaomi Redmi Note 7: the shell runs as the phone user and turns the panel
+# off and on through bl_power, so the video group may write it.
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys/class/backlight/%k/bl_power", RUN+="/bin/chmod g+w /sys/class/backlight/%k/bl_power"
+# Allow the shell user (video group) to configure and stream the CAMSS camera nodes
+# and allocate Soft ISP buffers via dma_heap / udmabuf.
+SUBSYSTEM=="media", KERNEL=="media[0-9]*", GROUP="video", MODE="0660"
+SUBSYSTEM=="video4linux", KERNEL=="video[0-9]*", GROUP="video", MODE="0660"
+SUBSYSTEM=="video4linux", KERNEL=="v4l-subdev[0-9]*", GROUP="video", MODE="0660"
+SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660"
+KERNEL=="udmabuf", GROUP="video", MODE="0660"

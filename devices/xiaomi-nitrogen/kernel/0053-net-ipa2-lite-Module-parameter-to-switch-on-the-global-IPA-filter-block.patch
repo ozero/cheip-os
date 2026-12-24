@@ -1,0 +1,48 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: Module parameter to switch on the global IPA filter block
+
+What: module parameter ipa2_lite.global_flt (read at load, 0444, default 0).
+With 1, probe writes 1 into IPA_FILTER (offset 0x48) right after the component
+reset, as 1DKT8H patch 06 and the downstream ipa_cfg_filter(0) do. With 0
+nothing is written (today's behaviour). Either way one line is logged:
+"global_flt=N: IPA_FILTER register was X, wrote Y, now Z" (a read of the
+register, so the hardware reset value is visible too).
+
+Why: 1DKT8H found the filter block disabled after the reset on SDM660; the
+modem installs embedded filters for pipe 4 and nothing selects its routes when
+the block is off. A test knob, not known to matter for the LTE drop.
+
+Test: compiled in the quick loop with W=1. Not run on the phone.
+
+---
+--- a/drivers/net/ipa2-lite/ipa.c
++++ b/drivers/net/ipa2-lite/ipa.c
+@@ -50,6 +50,10 @@ static unsigned int clk_mhz = 40;
+ module_param(clk_mhz, uint, 0444);
+ MODULE_PARM_DESC(clk_mhz, "IPA core clock while active in MHz: 40 (default), 75, 100, 150 or 200");
+ 
++static bool global_flt;
++module_param(global_flt, bool, 0444);
++MODULE_PARM_DESC(global_flt, "Set to 1 to switch on the global IPA filter block at probe (default 0, left as the hardware reset leaves it)");
++
+ static bool test_mode;
+ module_param(test_mode, bool, 0644);
+ 
+@@ -267,6 +271,17 @@ static void ipa_reset_hw(struct ipa *ipa)
+ 	if (ipa->version >= 25)
+ 		iowrite32(0x1fff7f, ipa->mmio + REG_IPA_BCR_OFST);
+ 
++	/* The downstream driver enables the filter block (ipa_cfg_filter(0)) */
++	{
++		u32 before = ioread32(ipa->mmio + REG_IPA_FILTER_OFST);
++
++		if (global_flt)
++			iowrite32(1, ipa->mmio + REG_IPA_FILTER_OFST);
++		dev_info(ipa->dev, "global_flt=%d: IPA_FILTER register was %#x, wrote %s, now %#x\n",
++			 global_flt, before, global_flt ? "1" : "nothing",
++			 ioread32(ipa->mmio + REG_IPA_FILTER_OFST));
++	}
++
+ 	iowrite32(BAM_SW_RST, ipa->mmio + REG_BAM_CTRL);
+ 	iowrite32(0, ipa->mmio + REG_BAM_CTRL);
+ 

@@ -1,0 +1,32 @@
+# Device fixes for Cheip OS on the Galaxy Tab 3 10.1 Wi-Fi (GT-P5210, santos10wifi)
+pkgname=cheip-device-samsung-santos10wifi
+pkgver=0.1
+pkgrel=2
+pkgdesc="Cheip OS: Galaxy Tab 3 10.1 Wi-Fi (samsung-santos10wifi) device fixes"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell networkmanager busybox e2fsprogs"
+options="!check"
+source="
+	50-santos10-network.conf
+	50-cheip-udhcpc
+	santos10-cpufreq.start
+	santos10-grow-root.start
+	santos10-wifi-ip.start
+	shell.env
+"
+
+package() {
+	# Kernel 3.4: NetworkManager's netlink address calls fail (EINVAL). NM
+	# only joins the network; udhcpc sets the address, routes and DNS
+	install -Dm644 "$srcdir"/50-santos10-network.conf "$pkgdir"/etc/NetworkManager/conf.d/50-santos10-network.conf
+	install -Dm755 "$srcdir"/50-cheip-udhcpc "$pkgdir"/etc/NetworkManager/dispatcher.d/50-cheip-udhcpc
+	# ...which needs every Wi-Fi profile at ipv4.method=disabled
+	install -Dm755 "$srcdir"/santos10-wifi-ip.start "$pkgdir"/etc/local.d/santos10-wifi-ip.start
+	# interactive governor: full speed at 60% load, not 99%
+	install -Dm755 "$srcdir"/santos10-cpufreq.start "$pkgdir"/etc/local.d/santos10-cpufreq.start
+	# the initramfs does not resize the root on kernel 3.x: grow it online
+	install -Dm755 "$srcdir"/santos10-grow-root.start "$pkgdir"/etc/local.d/santos10-grow-root.start
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+}

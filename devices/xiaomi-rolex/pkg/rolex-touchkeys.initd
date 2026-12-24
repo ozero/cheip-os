@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+# Redmi 4A: the capacitive keys below the screen as Recents, Home, Back
+description="Redmi 4A capacitive keys"
+command=/usr/libexec/cheip/rolex-touchkeys
+command_background=true
+pidfile=/run/${RC_SVCNAME}.pid
+output_log=/var/log/rolex-touchkeys.log
+error_log=/var/log/rolex-touchkeys.log
+
+depend() {
+	after udev
+	# the shell looks for key devices once, when it starts
+	before cheip-shell
+}
+
+start_pre() {
+	[ -e /dev/uinput ] || modprobe -q uinput || true
+}
+
+# A background start is done as soon as Python is launched, before its key
+# device exists: wait for it (3 s at most), or the shell starting next can
+# miss the keys until it is started again
+start_post() {
+	local i=0
+	while [ $i -lt 30 ]; do
+		grep -qsx 'rolex touch keys' /sys/class/input/input*/name && return 0
+		sleep 0.1
+		i=$((i + 1))
+	done
+	ewarn "rolex touch keys not there yet"
+	return 0
+}

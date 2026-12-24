@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+
+name="lavender-charge-limit"
+description="Smart charging 80% battery health limit daemon for Xiaomi Redmi Note 7"
+supervisor=supervise-daemon
+command="/usr/libexec/cheip/lavender-charge-limit"
+
+depend() {
+	need localmount
+	after udev
+}

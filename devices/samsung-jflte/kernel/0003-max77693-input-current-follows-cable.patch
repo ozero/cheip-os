@@ -1,0 +1,132 @@
+From: Pacuka
+Subject: [PATCH] power: max77693: input current limit follows the cable type
+
+The CHGIN limit from the device tree (500 mA on the Galaxy S4, safe on
+any USB host port) stayed the same on a wall charger, so the phone
+charged at 0.5 A and drained while in use. Follow the MUIC cable
+detection through extcon: 1000 mA on a CDP, 1500 mA on a DCP.
+
+---
+diff -ruN a/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts b/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts	2026-12-11 19:15:05.926538926 +0100
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts	2026-12-11 19:15:05.928260844 +0100
+@@ -119,10 +119,10 @@
+ 				 * Input current limit for the CHGIN buck. The
+ 				 * downstream table is per cable: 460 mA on USB
+ 				 * SDP/DCP, 1000 mA on CDP, 1700-1800 mA on wall
+-				 * chargers. This driver cannot follow the cable
+-				 * type, so use the value that is safe on any USB
+-				 * host port. Raise it once the input limit can
+-				 * follow the MUIC cable detection.
++				 * chargers. This is the value that is safe on any
++				 * USB host port; the driver raises it to 1000 mA
++				 * on a CDP and 1500 mA on a wall charger (DCP)
++				 * when the MUIC detects one.
+ 				 *
+ 				 * Fast charge is 2100 mA downstream for every
+ 				 * cable that allows more than USB; it only caps
+diff -ruN a/drivers/power/supply/max77693_charger.c b/drivers/power/supply/max77693_charger.c
+--- a/drivers/power/supply/max77693_charger.c	2026-12-11 19:15:05.925859021 +0100
++++ b/drivers/power/supply/max77693_charger.c	2026-12-11 19:15:05.927432960 +0100
+@@ -6,6 +6,7 @@
+ // Krzysztof Kozlowski <krzk@kernel.org>
+ 
+ #include <linux/devm-helpers.h>
++#include <linux/extcon.h>
+ #include <linux/module.h>
+ #include <linux/property.h>
+ #include <linux/platform_device.h>
+@@ -36,6 +37,12 @@
+ 	u32 thermal_regulation_temp;
+ 	u32 batttery_overcurrent;
+ 	u32 charge_input_threshold_volt;
++
++	/* Input current limit following the MUIC's cable detection */
++	struct extcon_dev *edev;
++	struct notifier_block cable_nb;
++	struct delayed_work cable_work;
++	unsigned int cable_tries;
+ };
+ 
+ static int max77693_get_charger_state(struct regmap *regmap, int *val)
+@@ -857,6 +864,66 @@
+ }
+ #endif /* CONFIG_OF */
+ 
++/*
++ * The CHGIN input limit from the device tree is what any USB host port
++ * allows. A dedicated or charging-downstream port allows more (USB BC 1.2):
++ * follow the cable type the MUIC detected, as the vendor kernel does.
++ */
++#define MAX77693_CHGIN_CDP_UA	1000000
++#define MAX77693_CHGIN_DCP_UA	1500000
++
++static void max77693_cable_work(struct work_struct *work)
++{
++	struct max77693_charger *chg = container_of(work,
++			struct max77693_charger, cable_work.work);
++	struct extcon_dev *edev = chg->edev;
++	u32 ua = chg->input_current_uamp;
++	int ret;
++
++	if (!edev) {
++		edev = extcon_get_extcon_dev("max77693-muic");
++		if (IS_ERR_OR_NULL(edev)) {
++			/* the MUIC may probe later: look again for a minute */
++			if (++chg->cable_tries < 12)
++				queue_delayed_work(system_freezable_wq,
++						   &chg->cable_work, 5 * HZ);
++			return;
++		}
++		chg->edev = edev;
++		ret = devm_extcon_register_notifier_all(chg->dev, edev,
++							&chg->cable_nb);
++		if (ret)
++			dev_warn(chg->dev, "no cable notifications: %d\n", ret);
++	}
++
++	if (extcon_get_state(edev, EXTCON_CHG_USB_DCP) > 0 ||
++	    extcon_get_state(edev, EXTCON_CHG_USB_FAST) > 0)
++		ua = max(ua, MAX77693_CHGIN_DCP_UA);
++	else if (extcon_get_state(edev, EXTCON_CHG_USB_CDP) > 0)
++		ua = max(ua, MAX77693_CHGIN_CDP_UA);
++
++	if (!ua)
++		return;
++	ret = regmap_update_bits(chg->max77693->regmap,
++			MAX77693_CHG_REG_CHG_CNFG_09,
++			CHG_CNFG_09_CHGIN_ILIM_MASK, ua / 20000);
++	if (ret)
++		dev_err(chg->dev, "cannot set input current limit: %d\n", ret);
++	else
++		dev_dbg(chg->dev, "input current limit %u uA\n", ua);
++}
++
++static int max77693_cable_notifier(struct notifier_block *nb,
++				   unsigned long event, void *ptr)
++{
++	struct max77693_charger *chg = container_of(nb,
++			struct max77693_charger, cable_nb);
++
++	/* the MUIC reports detection in steps: let it settle */
++	mod_delayed_work(system_freezable_wq, &chg->cable_work, HZ / 2);
++	return NOTIFY_OK;
++}
++
+ static int max77693_charger_probe(struct platform_device *pdev)
+ {
+ 	struct max77693_charger *chg;
+@@ -918,6 +985,13 @@
+ 		queue_delayed_work(system_freezable_wq, &chg->recharge_work, 30 * HZ);
+ 	}
+ 
++	chg->cable_nb.notifier_call = max77693_cable_notifier;
++	ret = devm_delayed_work_autocancel(&pdev->dev, &chg->cable_work,
++					   max77693_cable_work);
++	if (ret)
++		goto err;
++	queue_delayed_work(system_freezable_wq, &chg->cable_work, 0);
++
+ 	return 0;
+ 
+ err:

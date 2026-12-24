@@ -1,0 +1,744 @@
+--- a/drivers/slimbus/wcd9320-core.c
++++ b/drivers/slimbus/wcd9320-core.c
+@@ -85,6 +85,31 @@
+ MODULE_PARM_DESC(handoff_on_remove,
+ 		 "Leave the codec powered on unbind, to stage a handoff (research)");
+ 
++static unsigned int rxsb_fmt;
++module_param(rxsb_fmt, uint, 0644);
++MODULE_PARM_DESC(rxsb_fmt,
++		 "SLIM RX bit-width mode in 0x3ae: 0=match ALSA fmt (default), 1=force 24bit(0x00), 2=force 16bit(0x0a)");
++
++static unsigned int spk_pwrstg;
++module_param(spk_pwrstg, uint, 0644);
++MODULE_PARM_DESC(spk_pwrstg,
++		 "SPKR_DRV_DBG_PWRSTG (0x1e7) bitmask 0x24 on playback: 0=active/Taiko2.0 (default), 1=0x24 leakage clamp");
++
++static unsigned int rx7_mono;
++module_param(rx7_mono, uint, 0644);
++MODULE_PARM_DESC(rx7_mono,
++		 "RX7 MIX1 source: 0=RX1+RX2 (0x65, default), 1=RX1 mono (0x05)");
++
++static unsigned int cap_adc = 3;
++module_param(cap_adc, uint, 0644);
++MODULE_PARM_DESC(cap_adc,
++		 "Capture input: 0=DMIC, 3=ADC3->DEC4 (ef65s main mic, default), 4=ADC4->DEC3 (ef65s sub mic)");
++
++static unsigned int cap_micb = 3;
++module_param(cap_micb, uint, 0644);
++MODULE_PARM_DESC(cap_micb,
++		 "MICBIAS index (1..4) when cap_adc != 0 (default 3 for ef65s AMIC3)");
++
+ /* qcom,cdc-static-supplies, in the order downstream enables them. */
+ static const char * const wcd9320_supplies[] = {
+ 	"vdd-buck",	/* pm8941 s2, 2.15 V, 650 mA */
+@@ -5140,11 +5165,16 @@
+ 	dev_dbg(dev, "rx%u-digital: 0x%03x = %02x, rate field %02x = 48 kHz (asserted, not written)\n",
+ 		 n, c->b5, fs & 0xff, fs & WCD9320_RX1_FS_MASK);
+ 
+-	/* 1. the input mux: RXn MIX1 INP1 <- SLIM RXn (RX7: INP1 RX1, INP2 RX2) */
+-	ret = wcd9320_rx_write(wcd, ch, c->conn, c->inp_mask, c->inp,
+-			       c->inp == WCD9320_RX_MIX1_INP_RX1 ? "MIX1 INP1 = RX1" :
+-			       c->inp == WCD9320_RX_MIX1_INP_RX2 ? "MIX1 INP1 = RX2" :
+-			       "MIX1 INP1 = RX1, INP2 = RX2");
++	/* 1. the input mux: RXn MIX1 INP1 <- SLIM RXn (RX7: RX1+RX2 or RX1 mono) */
++	if (ch == 2 && rx7_mono)
++		ret = wcd9320_rx_write(wcd, ch, c->conn, c->inp_mask,
++				       WCD9320_RX_MIX1_INP_RX1,
++				       "RX7 MIX1 INP1 = RX1 (mono)");
++	else
++		ret = wcd9320_rx_write(wcd, ch, c->conn, c->inp_mask, c->inp,
++				       c->inp == WCD9320_RX_MIX1_INP_RX1 ? "MIX1 INP1 = RX1" :
++				       c->inp == WCD9320_RX_MIX1_INP_RX2 ? "MIX1 INP1 = RX2" :
++				       "MIX1 INP1 = RX1, INP2 = RX2");
+ 	if (ret)
+ 		goto unwind;
+ 
+@@ -5375,8 +5405,25 @@
+ 
+ #define WCD9320_CDC_CLK_RDAC_CLK_EN_CTL		0x30d
+ #define WCD9320_CDC_COMP1_B4_CTL		0x373
++#define WCD9320_CDC_CONN_RX_SB_B1_CTL		0x3ae
+ #define WCD9320_CDC_CONN_CLSH_CTL		0x3b0
+ 
++#define WCD9320_CDC_CLK_TX_RESET_B1_CTL		0x302
++#define WCD9320_CDC_CLK_TX_CLK_EN_B1_CTL	0x30a
++#define WCD9320_CDC_CLK_SD_CTL			0x313
++#define WCD9320_CDC_CONN_RX1_B3_CTL		0x382
++#define WCD9320_CDC_CONN_RX2_B3_CTL		0x385
++#define WCD9320_CDC_CONN_RX7_B3_CTL		0x390
++#define WCD9320_CDC_CONN_TX_B1_CTL		0x393
++#define WCD9320_CDC_CONN_EQ1_B1_CTL		0x397
++#define WCD9320_CDC_IIR1_GAIN_B1_CTL		0x340
++#define WCD9320_CDC_TX4_VOL_CTL_GAIN		0x239
++#define WCD9320_CDC_TX4_MUX_CTL			0x23b
++#define WCD9320_A_MICB_CFILT_2_CTL		0x12e
++#define WCD9320_A_MICB_CFILT_2_VAL		0x12f
++#define WCD9320_A_TX_3_4_EN			0x15d
++#define WCD9320_A_TX_3_4_TEST_CTL		0x162
++
+ /*
+  * The RDAC clock prerequisite candidate (r165).
+  *
+@@ -9797,16 +9844,15 @@
+ 	if (ret)
+ 		return ret;
+ 	wcd->spk_gain_base = cur & 0xff;
+-	/* downstream's reg default on 2.0, written once and left (programmed) */
+-	if (!wcd->spk_pwrstg_set) {
+-		ret = wcd9320_c2b_write(wcd, WCD9320_A_SPKR_DRV_DBG_PWRSTG,
+-					WCD9320_SPKR_PWRSTG_LEAK,
+-					WCD9320_SPKR_PWRSTG_LEAK,
+-					"speaker power stage: close leakage (24)");
+-		if (ret)
+-			return ret;
+-		wcd->spk_pwrstg_set = true;
+-	}
++	/* Taiko 2.0 keeps SPKR_DRV_DBG_PWRSTG (0x1e7) active (0x00) during playback */
++	ret = wcd9320_c2b_write(wcd, WCD9320_A_SPKR_DRV_DBG_PWRSTG,
++				WCD9320_SPKR_PWRSTG_LEAK,
++				spk_pwrstg ? WCD9320_SPKR_PWRSTG_LEAK : 0x00,
++				spk_pwrstg ? "speaker power stage: close leakage (24)"
++					   : "speaker power stage: active (00)");
++	if (ret)
++		return ret;
++	wcd->spk_pwrstg_set = true;
+ 	ret = wcd9320_c2b_write(wcd, WCD9320_A_SPKR_DRV_GAIN,
+ 				WCD9320_SPKR_GAIN_SRC | WCD9320_SPKR_GAIN_FIELD,
+ 				WCD9320_SPKR_GAIN_SRC |
+@@ -12410,6 +12456,10 @@
+ #define WCD9320_A_CDC_CONN_TX_SB_B1_CTL		0x3a3
+ #define WCD9320_CAP_MICB_SETTLE_MS		20	/* taiko_codec_enable_micbias */
+ #define WCD9320_CAP_LDOH_SETTLE_US		1000	/* __taiko_codec_enable_ldo_h */
++#define WCD9320_A_MICB_CFILT_3_CTL		0x134
++#define WCD9320_A_MICB_CFILT_3_VAL		0x135
++#define WCD9320_A_MICB_4_CTL			0x13d
++#define WCD9320_A_CDC_TX_4_GAIN			0x15f
+ 
+ enum wcd9320_cap_stage {
+ 	WCD9320_CAP_MCLK,
+@@ -12432,29 +12482,85 @@
+  * on CFILT1 at 1.8 V (ACDB: every DMIC path is CFILT1, index 28). Decimator n
+  * takes DMIC n (CONN_TX_B1 field n, value 1) and feeds SLIM TXn (value 8).
+  */
++static unsigned int wcd9320_cap_chan(const struct wcd9320 *wcd)
++{
++	if (cap_adc == 3)
++		return 4;
++	if (cap_adc == 4)
++		return 3;
++	return clamp_t(unsigned int, wcd->cap_dmic, 1, 4);
++}
++
+ static void wcd9320_cap_build(struct wcd9320 *wcd)
+ {
+-	unsigned int n = clamp_t(unsigned int, wcd->cap_dmic, 1, 4);
++	unsigned int n = wcd9320_cap_chan(wcd);
++	bool use_adc = (cap_adc == 3 || cap_adc == 4);
+ 	bool p34 = n > 2;
+ 	u16 micb = p34 ? WCD9320_A_MICB_3_CTL : WCD9320_A_MICB_1_CTL;
++	u16 cfilt_ctl = WCD9320_A_MICB_CFILT_1_CTL;
++	u16 cfilt_val = WCD9320_A_MICB_CFILT_1_VAL;
+ 	u8 dbit = BIT(n - 1), fsh = 2 * (n - 1);
+ 
+-	/* MIC BIAS: LDO_H 3.0 V and on (then 1 ms), CFILT1 1.8 V, the bias on CFILT1, on */
+-	wcd->cap_mb_ldo_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_LDO_H_MODE_1, 0x0c, 0x0c, "LDO_H 3.0 V (Windows' init)" };
+-	wcd->cap_mb_ldo_tb[1] = (struct wcd9320_cap_w){ WCD9320_A_LDO_H_MODE_1, 0x80, 0x80, "LDO_H on" };
+-	wcd->cap_mb_bias_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_MICB_CFILT_1_VAL, 0xfc, 24 << 2, "CFILT1 1.8 V (k 24, Windows' value)" };
+-	wcd->cap_mb_bias_tb[1] = (struct wcd9320_cap_w){ micb, 0x60, 0x00, "mic bias on CFILT1" };
+-	wcd->cap_mb_bias_tb[2] = (struct wcd9320_cap_w){ WCD9320_A_MICB_CFILT_1_CTL, 0x80, 0x80, "CFILT1 on" };
+-	wcd->cap_mb_bias_tb[3] = (struct wcd9320_cap_w){ micb, 0x80, 0x80, "mic bias on (External)" };
+-	/* the pair's clock at DIV_4 (2.4 MHz from 9.6 MHz), decimator n's DMIC rate, the clock on */
+-	wcd->cap_dmic_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CLK_DMIC_B1_CTL, p34 ? 0xe0 : 0x0e, p34 ? 0x40 : 0x04, "DMIC pair clock DIV_4 (2.4 MHz)" };
+-	wcd->cap_dmic_tb[1] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_DMIC_CTL, n), 0x07, 0x02, "decimator DMIC rate DIV_4" };
+-	wcd->cap_dmic_tb[2] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CLK_DMIC_B1_CTL, p34 ? 0x10 : 0x01, p34 ? 0x10 : 0x01, "DMIC pair clock on" };
+-	/* decimator n from DMIC n: CDC_CONN, the input, the DMIC select, mute; (the reset pulse); HPF, clock, unmute */
+-	wcd->cap_dec_pre_tb[0] = (struct wcd9320_cap_w){ WCD9320_CDC_CLK_OTHR_CTL, 0x04, 0x04, "CDC_CONN on" };
+-	wcd->cap_dec_pre_tb[1] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CONN_TX_B1_CTL, 0x03 << fsh, 0x01 << fsh, "decimator input = DMIC n" };
+-	wcd->cap_dec_pre_tb[2] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_MUX_CTL, n), 0x01, 0x01, "decimator DMIC (not ADC) select" };
+-	wcd->cap_dec_pre_tb[3] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_VOL_CTL_CFG, n), 0x01, 0x01, "decimator digital mute" };
++	if (use_adc) {
++		switch (cap_micb) {
++		case 2:
++			cfilt_ctl = WCD9320_A_MICB_CFILT_2_CTL;
++			cfilt_val = WCD9320_A_MICB_CFILT_2_VAL;
++			micb = WCD9320_A_MICB_2_CTL;
++			break;
++		case 3:
++			cfilt_ctl = WCD9320_A_MICB_CFILT_3_CTL;
++			cfilt_val = WCD9320_A_MICB_CFILT_3_VAL;
++			micb = WCD9320_A_MICB_3_CTL;
++			break;
++		case 4:
++			cfilt_ctl = WCD9320_A_MICB_CFILT_3_CTL;
++			cfilt_val = WCD9320_A_MICB_CFILT_3_VAL;
++			micb = WCD9320_A_MICB_4_CTL;
++			break;
++		default:
++			cfilt_ctl = WCD9320_A_MICB_CFILT_1_CTL;
++			cfilt_val = WCD9320_A_MICB_CFILT_1_VAL;
++			micb = WCD9320_A_MICB_1_CTL;
++			break;
++		}
++		wcd->cap_mb_ldo_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_LDO_H_MODE_1, 0x0c, 0x0c, "LDO_H 3.0 V" };
++		wcd->cap_mb_ldo_tb[1] = (struct wcd9320_cap_w){ WCD9320_A_LDO_H_MODE_1, 0x80, 0x80, "LDO_H on" };
++		wcd->cap_mb_bias_tb[0] = (struct wcd9320_cap_w){ cfilt_val, 0xfc, 27 << 2, "CFILT 2.7 V" };
++		wcd->cap_mb_bias_tb[1] = (struct wcd9320_cap_w){ micb, 0x60, 0x00, "mic bias on CFILT" };
++		wcd->cap_mb_bias_tb[2] = (struct wcd9320_cap_w){ cfilt_ctl, 0x80, 0x80, "CFILT on" };
++		wcd->cap_mb_bias_tb[3] = (struct wcd9320_cap_w){ micb, 0x80, 0x80, "mic bias on (External)" };
++
++		wcd->cap_dmic_tb[0] = (struct wcd9320_cap_w){ WCD9320_CDC_CLK_OTHR_CTL, 0x02, 0x02, "ADC clock block on" };
++		wcd->cap_dmic_tb[1] = (struct wcd9320_cap_w){ WCD9320_A_TX_3_4_TEST_CTL,
++								cap_adc == 3 ? 0x80 : 0x40,
++								cap_adc == 3 ? 0x80 : 0x40,
++								"ADC3/4 init on" };
++		wcd->cap_dmic_tb[2] = (struct wcd9320_cap_w){ cap_adc == 3 ? WCD9320_A_TX_3_4_EN : WCD9320_A_CDC_TX_4_GAIN,
++								0xfc, 0x80 | (12 << 2),
++								"ADC3/4 enable + analog gain" };
++		wcd->cap_dec_pre_tb[0] = (struct wcd9320_cap_w){ WCD9320_CDC_CLK_OTHR_CTL, 0x04, 0x04, "CDC_CONN on" };
++		wcd->cap_dec_pre_tb[1] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CONN_TX_B1_CTL, 0x03 << fsh, 0x02 << fsh, "decimator input = ADC" };
++		wcd->cap_dec_pre_tb[2] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_MUX_CTL, n), 0x01, 0x00, "decimator ADC (not DMIC) select" };
++		wcd->cap_dec_pre_tb[3] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_VOL_CTL_CFG, n), 0x01, 0x01, "decimator digital mute" };
++	} else {
++		/* MIC BIAS: LDO_H 3.0 V and on (then 1 ms), CFILT1 1.8 V, the bias on CFILT1, on */
++		wcd->cap_mb_ldo_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_LDO_H_MODE_1, 0x0c, 0x0c, "LDO_H 3.0 V (Windows' init)" };
++		wcd->cap_mb_ldo_tb[1] = (struct wcd9320_cap_w){ WCD9320_A_LDO_H_MODE_1, 0x80, 0x80, "LDO_H on" };
++		wcd->cap_mb_bias_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_MICB_CFILT_1_VAL, 0xfc, 24 << 2, "CFILT1 1.8 V (k 24, Windows' value)" };
++		wcd->cap_mb_bias_tb[1] = (struct wcd9320_cap_w){ micb, 0x60, 0x00, "mic bias on CFILT1" };
++		wcd->cap_mb_bias_tb[2] = (struct wcd9320_cap_w){ WCD9320_A_MICB_CFILT_1_CTL, 0x80, 0x80, "CFILT1 on" };
++		wcd->cap_mb_bias_tb[3] = (struct wcd9320_cap_w){ micb, 0x80, 0x80, "mic bias on (External)" };
++		/* the pair's clock at DIV_4 (2.4 MHz from 9.6 MHz), decimator n's DMIC rate, the clock on */
++		wcd->cap_dmic_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CLK_DMIC_B1_CTL, p34 ? 0xe0 : 0x0e, p34 ? 0x40 : 0x04, "DMIC pair clock DIV_4 (2.4 MHz)" };
++		wcd->cap_dmic_tb[1] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_DMIC_CTL, n), 0x07, 0x02, "decimator DMIC rate DIV_4" };
++		wcd->cap_dmic_tb[2] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CLK_DMIC_B1_CTL, p34 ? 0x10 : 0x01, p34 ? 0x10 : 0x01, "DMIC pair clock on" };
++		/* decimator n from DMIC n: CDC_CONN, the input, the DMIC select, mute; (the reset pulse); HPF, clock, unmute */
++		wcd->cap_dec_pre_tb[0] = (struct wcd9320_cap_w){ WCD9320_CDC_CLK_OTHR_CTL, 0x04, 0x04, "CDC_CONN on" };
++		wcd->cap_dec_pre_tb[1] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CONN_TX_B1_CTL, 0x03 << fsh, 0x01 << fsh, "decimator input = DMIC n" };
++		wcd->cap_dec_pre_tb[2] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_MUX_CTL, n), 0x01, 0x01, "decimator DMIC (not ADC) select" };
++		wcd->cap_dec_pre_tb[3] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_VOL_CTL_CFG, n), 0x01, 0x01, "decimator digital mute" };
++	}
+ 	wcd->cap_dec_post_tb[0] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_MUX_CTL, n), WCD9320_CAP_HPF_MASK,
+ 							  WCD9320_CAP_HPF_150HZ, "decimator HPF cut-off 150 Hz while it settles" };
+ 	wcd->cap_dec_post_tb[1] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_MUX_CTL, n), 0x08, 0x00, "decimator HPF on" };
+@@ -12464,12 +12570,17 @@
+ 	wcd->cap_dec_post_tb[4] = (struct wcd9320_cap_w){ WCD9320_CAP_DEC_REG(WCD9320_A_CDC_TX1_VOL_CTL_GAIN, n), 0xff,
+ 							  (u8)(s8)((int)wcd->cap_gain - WCD9320_CAP_GAIN_0DB),
+ 							  "decimator gain (Capture Digital Volume)" };
+-	/* SLIM TXn = DECn */
+-	wcd->cap_sb_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CONN_TX_SB_B1_CTL + (n - 1), 0x0f, 0x08, "SLIM TXn = DECn" };
++	/* SLIM TXn = DECn (16-bit sample width bit 5 when use_adc) */
++	wcd->cap_sb_tb[0] = (struct wcd9320_cap_w){ WCD9320_A_CDC_CONN_TX_SB_B1_CTL + (n - 1),
++						    use_adc ? 0x3f : 0x0f,
++						    use_adc ? 0x28 : 0x08,
++						    "SLIM TXn = DECn" };
+ 	wcd->cap_built = n;
+ 	dev_dbg(&wcd->sdev->dev,
+-		 "capture: built for DMIC%u -- MICBIAS%u, DEC%u, SLIM TX%u, TX port %u, channel %u\n",
+-		 n, p34 ? 3 : 1, n, n, n - 1, WCD9320_SLIM_TX1_CH + n - 1);
++		 "capture: built for %s%u -- MICBIAS%u, DEC%u, SLIM TX%u, TX port %u, channel %u\n",
++		 use_adc ? "ADC" : "DMIC", use_adc ? cap_adc : n,
++		 use_adc ? cap_micb : (p34 ? 3 : 1), n, n, n - 1,
++		 WCD9320_SLIM_TX1_CH + n - 1);
+ }
+ 
+ /* one read site for every capture baseline (the artefact gate pins the count) */
+@@ -12569,6 +12680,10 @@
+ 	if (on)
+ 		ret = wcd9320_cap_apply(wcd, WCD9320_CAP_DMIC, wcd->cap_dmic_tb,
+ 					ARRAY_SIZE(wcd->cap_dmic_tb));
++	if (on && !ret && (cap_adc == 3 || cap_adc == 4))
++		ret = wcd9320_c2b_write(wcd, WCD9320_A_TX_3_4_TEST_CTL,
++					cap_adc == 3 ? 0x80 : 0x40, 0x00,
++					"ADC3/4 init clear");
+ 	if (!on || ret)
+ 		wcd9320_cap_restore(wcd, WCD9320_CAP_DMIC, tbs, ns, 1);
+ 	return ret;
+@@ -13687,6 +13802,158 @@
+ }
+ static DEVICE_ATTR_RW(jack_detect);
+ 
++static ssize_t rxsb_fmt_show(struct device *dev,
++			     struct device_attribute *attr, char *buf)
++{
++	struct wcd9320 *wcd = dev_get_drvdata(dev);
++	unsigned int val = 0;
++
++	if (wcd->is_ifd || !wcd->regmap)
++		return sysfs_emit(buf, "rxsb_fmt=%u (ifd)\n", rxsb_fmt);
++
++	regmap_read_bypassed(wcd->regmap, WCD9320_CDC_CONN_RX_SB_B1_CTL, &val);
++	return sysfs_emit(buf, "rxsb_fmt=%u reg_0x3ae=%02x\n",
++			rxsb_fmt, val & 0xff);
++}
++
++static ssize_t rxsb_fmt_store(struct device *dev,
++			      struct device_attribute *attr,
++			      const char *buf, size_t len)
++{
++	struct wcd9320 *wcd = dev_get_drvdata(dev);
++	unsigned int mode, val;
++	int ret;
++
++	if (wcd->is_ifd || !wcd->regmap)
++		return -ENODEV;
++	if (kstrtouint(buf, 0, &mode) || mode > 2)
++		return -EINVAL;
++
++	rxsb_fmt = mode;
++	val = (mode == 1) ? 0x00 : 0x0a;
++	ret = regmap_write(wcd->regmap, WCD9320_CDC_CONN_RX_SB_B1_CTL, val);
++	return ret ? ret : len;
++}
++static DEVICE_ATTR_RW(rxsb_fmt);
++
++static bool sidetone_active;
++
++static ssize_t sidetone_test_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct wcd9320 *wcd = dev_get_drvdata(dev);
++	unsigned int eq = 0, rx1b3 = 0, rx7b3 = 0, sd = 0;
++
++	if (wcd->is_ifd || !wcd->regmap)
++		return sysfs_emit(buf, "sidetone=%d\n", sidetone_active ? 1 : 0);
++
++	regmap_read_bypassed(wcd->regmap, WCD9320_CDC_CONN_EQ1_B1_CTL, &eq);
++	regmap_read_bypassed(wcd->regmap, WCD9320_CDC_CONN_RX1_B3_CTL, &rx1b3);
++	regmap_read_bypassed(wcd->regmap, WCD9320_CDC_CONN_RX7_B3_CTL, &rx7b3);
++	regmap_read_bypassed(wcd->regmap, WCD9320_CDC_CLK_SD_CTL, &sd);
++	return sysfs_emit(buf,
++			  "active=%d sd_0x313=%02x eq1_0x397=%02x rx1b3_0x382=%02x rx7b3_0x390=%02x\n",
++			  sidetone_active ? 1 : 0, sd & 0xff, eq & 0xff,
++			  rx1b3 & 0xff, rx7b3 & 0xff);
++}
++
++static ssize_t sidetone_test_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t len)
++{
++	struct wcd9320 *wcd = dev_get_drvdata(dev);
++	unsigned int en;
++
++	if (wcd->is_ifd || !wcd->regmap)
++		return -ENODEV;
++	if (kstrtouint(buf, 0, &en) || en > 1)
++		return -EINVAL;
++
++	if (en) {
++		/* Enable ADC3 -> DEC4 -> IIR1 -> RX1/RX2/RX7 MIX2 loopback (codec only) */
++		regmap_update_bits(wcd->regmap, WCD9320_A_LDO_H_MODE_1, 0x8c, 0x8c);
++		regmap_write(wcd->regmap, WCD9320_A_MICB_CFILT_2_VAL, 27 << 2);
++		regmap_update_bits(wcd->regmap, WCD9320_A_MICB_CFILT_2_CTL, 0x80, 0x80);
++		regmap_update_bits(wcd->regmap, WCD9320_A_MICB_2_CTL, 0xe0, 0xa0);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CLK_OTHR_CTL, 0x06, 0x06);
++		regmap_update_bits(wcd->regmap, WCD9320_A_TX_3_4_TEST_CTL, 0x80, 0x80);
++		regmap_update_bits(wcd->regmap, WCD9320_A_TX_3_4_EN, 0x80, 0x80);
++		regmap_update_bits(wcd->regmap, WCD9320_A_TX_3_4_TEST_CTL, 0x80, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CONN_TX_B1_CTL, 0xc0, 0x00);
++		regmap_write(wcd->regmap, WCD9320_CDC_TX4_MUX_CTL, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CLK_TX_RESET_B1_CTL, 0x08, 0x08);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CLK_TX_RESET_B1_CTL, 0x08, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CLK_TX_CLK_EN_B1_CTL, 0x08, 0x08);
++		regmap_write(wcd->regmap, WCD9320_CDC_TX4_VOL_CTL_GAIN, 0x06);
++		regmap_write(wcd->regmap, WCD9320_CDC_CONN_EQ1_B1_CTL, 0x04);
++		regmap_write(wcd->regmap, WCD9320_CDC_IIR1_GAIN_B1_CTL, 0x06);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CLK_SD_CTL, 0x01, 0x01);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CONN_RX1_B3_CTL, 0x07, 0x03);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CONN_RX2_B3_CTL, 0x07, 0x03);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CONN_RX7_B3_CTL, 0x07, 0x03);
++		sidetone_active = true;
++	} else {
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CONN_RX1_B3_CTL, 0x07, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CONN_RX2_B3_CTL, 0x07, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CONN_RX7_B3_CTL, 0x07, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CLK_SD_CTL, 0x01, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_CDC_CLK_TX_CLK_EN_B1_CTL, 0x08, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_A_TX_3_4_EN, 0x80, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_A_MICB_2_CTL, 0x80, 0x00);
++		regmap_update_bits(wcd->regmap, WCD9320_A_MICB_CFILT_2_CTL, 0x80, 0x00);
++		sidetone_active = false;
++	}
++
++	return len;
++}
++static DEVICE_ATTR_RW(sidetone_test);
++
++static unsigned int cdc_reg_last = 0x1ec;
++
++static ssize_t cdc_reg_show(struct device *dev,
++			    struct device_attribute *attr, char *buf)
++{
++	struct wcd9320 *wcd = dev_get_drvdata(dev);
++	unsigned int val = 0;
++	int ret;
++
++	if (wcd->is_ifd || !wcd->regmap)
++		return -ENODEV;
++	ret = regmap_read_bypassed(wcd->regmap, cdc_reg_last, &val);
++	if (ret)
++		return ret;
++	return sysfs_emit(buf, "reg 0x%03x = 0x%02x\n", cdc_reg_last, val & 0xff);
++}
++
++static ssize_t cdc_reg_store(struct device *dev,
++			     struct device_attribute *attr,
++			     const char *buf, size_t len)
++{
++	struct wcd9320 *wcd = dev_get_drvdata(dev);
++	char tmp[32];
++	unsigned int reg = 0, val = 0;
++	size_t copy = min_t(size_t, len, sizeof(tmp) - 1);
++	int n, ret;
++
++	if (wcd->is_ifd || !wcd->regmap)
++		return -ENODEV;
++	memcpy(tmp, buf, copy);
++	tmp[copy] = '\0';
++	n = sscanf(tmp, "%i %i", &reg, &val);
++	if (n < 1 || reg > WCD9320_MAX_REGISTER)
++		return -EINVAL;
++	cdc_reg_last = reg;
++	if (n >= 2) {
++		if (val > 0xff)
++			return -EINVAL;
++		ret = regmap_write(wcd->regmap, reg, val);
++		if (ret)
++			return ret;
++	}
++	return len;
++}
++static DEVICE_ATTR_RW(cdc_reg);
++
+ static struct attribute *wcd9320_attrs[] = {
+ 	&dev_attr_rx_port_test.attr,
+ 	&dev_attr_rx_port_state.attr,
+@@ -13747,6 +14014,9 @@
+ 	&dev_attr_ear_irq.attr,
+ 	&dev_attr_capture_state.attr,
+ 	&dev_attr_cap_dmic.attr,
++	&dev_attr_rxsb_fmt.attr,
++	&dev_attr_sidetone_test.attr,
++	&dev_attr_cdc_reg.attr,
+ 	NULL,
+ };
+ ATTRIBUTE_GROUPS(wcd9320);
+@@ -14089,6 +14359,41 @@
+ 		return ret;
+ 
+ 	/*
++	 * Program TAIKO_A_CDC_CONN_RX_SB_B1_CTL (0x3ae) for S16_LE vs S24_LE,
++	 * matching downstream taiko_set_rxsb_port_format(): bit_sel=2 (16-bit)
++	 * -> 0x02 (1 ch) or 0x0a (2 ch), bit_sel=0 (24-bit) -> 0x00.
++	 */
++	{
++		u8 bit_sel;
++		u8 rxsb_val = 0;
++		unsigned int mask = (1U << (2 * params_channels(params))) - 1;
++		unsigned int got = 0;
++		unsigned int i;
++
++		if (rxsb_fmt == 1)
++			bit_sel = 0x0;
++		else if (rxsb_fmt == 2 || params_format(params) == SNDRV_PCM_FORMAT_S16_LE)
++			bit_sel = 0x2;
++		else
++			bit_sel = 0x0;
++
++		for (i = 0; i < params_channels(params); i++)
++			rxsb_val |= (bit_sel << (2 * i));
++
++		ret = regmap_update_bits(wcd->regmap, WCD9320_CDC_CONN_RX_SB_B1_CTL,
++					 mask, rxsb_val);
++		if (ret)
++			dev_warn(&wcd->sdev->dev,
++				 "failed to set 0x3ae RX_SB format to %02x: %d\n",
++				 rxsb_val, ret);
++		regmap_read_bypassed(wcd->regmap, WCD9320_CDC_CONN_RX_SB_B1_CTL, &got);
++		dev_info(&wcd->sdev->dev,
++			 "rx-sb-fmt: fmt=%u ch=%u rxsb_fmt=%u wrote=0x%02x read_0x3ae=0x%02x\n",
++			 (unsigned int)params_format(params),
++			 params_channels(params), rxsb_fmt, rxsb_val, got & 0xff);
++	}
++
++	/*
+ 	 * Configure the stream from the params ASoC actually negotiated,
+ 	 * not from the hook's constants. The channel numbers still come
+ 	 * from this driver, which owns them -- see wcd9320_get_channel_map().
+@@ -14312,7 +14617,7 @@
+ 	 * bit p of the first byte for ports 0..7.
+ 	 */
+ 	if (enable)
+-		wcd->cap_tx_port = clamp_t(unsigned int, wcd->cap_dmic, 1, 4) - 1;
++		wcd->cap_tx_port = wcd9320_cap_chan(wcd) - 1;
+ 	port = wcd->cap_tx_port;
+ 	if (enable) {
+ 		ret = regmap_write(ifd->regmap, WCD9320_IFD_TX_CH0(port), BIT(port));
+@@ -14496,8 +14801,8 @@
+ 		*rx_num = 0;
+ 	if (!wcd || !tx_num || !tx_slot)
+ 		return -EINVAL;
+-	/* r198: the chosen DMIC's channel, 128 + (n - 1) */
+-	tx_slot[0] = WCD9320_SLIM_TX1_CH + clamp_t(unsigned int, wcd->cap_dmic, 1, 4) - 1;
++	/* r198: the chosen DMIC/ADC's channel, 128 + (n - 1) */
++	tx_slot[0] = WCD9320_SLIM_TX1_CH + wcd9320_cap_chan(wcd) - 1;
+ 	*tx_num = 1;
+ 	return 0;
+ }
+@@ -14588,12 +14893,11 @@
+ 	mutex_init(&wcd->wake_lock);
+ 	mutex_init(&wcd->slim_stream_lock);
+ 	mutex_init(&wcd->c3_lock);
+-	/* zero would mean MAXIMUM on this inverted field -- never rely on it */
+-	wcd->pa_gain_field = WCD9320_HPHL_GAIN_MIN;
+-	wcd->pa_gain_field_r = WCD9320_HPHL_GAIN_MIN;
+-	/* r187: the speaker and earpiece at their minimum, too */
+-	wcd->spk_gain_field = WCD9320_SPKR_GAIN_STEPS;
+-	wcd->ear_gain_field = wcd9320_ear_gain_steps[0];
++	/* ef65s defaults: loud/usable headphone, speaker and earpiece gains */
++	wcd->pa_gain_field = 0;
++	wcd->pa_gain_field_r = 0;
++	wcd->spk_gain_field = 0;
++	wcd->ear_gain_field = 0;
+ 	/*
+ 	 * r196: Windows SETS 0x1be b0 (doc section 11) -- the chip idles with
+ 	 * it set, so Windows parity is keep, the default from r196.
+diff -uprN a/sound/soc/qcom/qdsp6/q6adm.c b/sound/soc/qcom/qdsp6/q6adm.c
+--- a/sound/soc/qcom/qdsp6/q6adm.c	2026-12-13 20:35:54.038291486 +0700
++++ b/sound/soc/qcom/qdsp6/q6adm.c	2026-12-13 20:36:32.687695912 +0700
+@@ -34,6 +34,11 @@
+ #define ADM_MATRIX_ID_AUDIO_RX		0
+ #define ADM_MATRIX_ID_AUDIO_TX		1
+ 
++static unsigned int endpoint_id_2 = 0xffff;
++module_param(endpoint_id_2, uint, 0644);
++MODULE_PARM_DESC(endpoint_id_2,
++		 "ADM_CMD_DEVICE_OPEN_V5 endpoint_id_2 (default 0xffff)");
++
+ struct q6copp {
+ 	int afe_port;
+ 	int copp_idx;
+@@ -346,6 +351,7 @@ static int q6adm_device_open(struct q6ad
+ 	open->flags = ADM_LEGACY_DEVICE_SESSION;
+ 	open->mode_of_operation = path;
+ 	open->endpoint_id_1 = afe_port;
++	open->endpoint_id_2 = (u16)endpoint_id_2;
+ 	open->topology_id = topology;
+ 	open->dev_num_channel = channel_mode & 0x00FF;
+ 	open->bit_width = bit_width;
+diff -uprN a/sound/soc/qcom/qdsp6/q6adm.h b/sound/soc/qcom/qdsp6/q6adm.h
+--- a/sound/soc/qcom/qdsp6/q6adm.h	2026-12-13 20:35:54.038183249 +0700
++++ b/sound/soc/qcom/qdsp6/q6adm.h	2026-12-13 20:36:32.577707000 +0700
+@@ -6,6 +6,7 @@
+ #define ADM_PATH_LIVE_REC	0x2
+ #define MAX_COPPS_PER_PORT	8
+ #define NULL_COPP_TOPOLOGY	0x00010312
++#define DEFAULT_COPP_TOPOLOGY	0x00010be3
+ 
+ /* multiple copp per stream. */
+ struct route_payload {
+diff -uprN a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+--- a/sound/soc/qcom/qdsp6/q6asm.c	2026-12-13 20:35:54.038483381 +0700
++++ b/sound/soc/qcom/qdsp6/q6asm.c	2026-12-13 20:36:33.048659532 +0700
+@@ -28,6 +28,11 @@
+ #define ASM_DATA_CMD_EOS			0x00010BDB
+ #define ASM_DATA_EVENT_RENDERED_EOS		0x00010C1C
+ #define ASM_NULL_POPP_TOPOLOGY			0x00010C68
++#define ASM_DEFAULT_POPP_TOPOLOGY		0x00010BE4
++#define ASM_STREAM_CMD_SET_PP_PARAMS_V2		0x00010DA1
++#define ASM_MODULE_ID_VOL_CTRL			0x00010BFE
++#define ASM_PARAM_ID_VOL_CTRL_MASTER_GAIN	0x00010BFF
++#define ASM_PARAM_ID_VOL_CTRL_MUTE_CONFIG	0x00010C01
+ #define ASM_STREAM_CMD_FLUSH_READBUFS		0x00010C09
+ #define ASM_STREAM_CMD_SET_ENCDEC_PARAM		0x00010C10
+ #define ASM_STREAM_POSTPROC_TOPO_ID_NONE	0x00010C68
+@@ -174,6 +179,38 @@ struct asm_stream_cmd_set_encdec_param {
+ 	u32                  param_size;
+ } __packed;
+ 
++static unsigned int popp_topology = ASM_DEFAULT_POPP_TOPOLOGY;
++module_param(popp_topology, uint, 0644);
++MODULE_PARM_DESC(popp_topology,
++		 "POPP topology passed to ASM_STREAM_CMD_OPEN_WRITE_V3 (0x10be4=DEFAULT, 0x10c68=NONE)");
++
++struct asm_stream_cmd_set_pp_params_v2 {
++	u32 data_payload_addr_lsw;
++	u32 data_payload_addr_msw;
++	u32 mem_map_handle;
++	u32 data_payload_size;
++} __packed;
++
++struct asm_stream_param_data_v2 {
++	u32 module_id;
++	u32 param_id;
++	u16 param_size;
++	u16 reserved;
++} __packed;
++
++struct asm_vol_ctrl_master_gain_pkt {
++	struct asm_stream_cmd_set_pp_params_v2 param;
++	struct asm_stream_param_data_v2 data;
++	u16 master_gain;
++	u16 reserved;
++} __packed;
++
++struct asm_vol_ctrl_mute_pkt {
++	struct asm_stream_cmd_set_pp_params_v2 param;
++	struct asm_stream_param_data_v2 data;
++	u32 mute_flag;
++} __packed;
++
+ struct asm_enc_cfg_blk_param_v2 {
+ 	u32                  frames_per_buf;
+ 	u32                  enc_cfg_blk_size;
+@@ -641,6 +678,7 @@ static int32_t q6asm_stream_callback(str
+ 		case ASM_STREAM_CMD_OPEN_READ_V3:
+ 		case ASM_STREAM_CMD_OPEN_READWRITE_V2:
+ 		case ASM_STREAM_CMD_SET_ENCDEC_PARAM:
++		case ASM_STREAM_CMD_SET_PP_PARAMS_V2:
+ 		case ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2:
+ 		case ASM_DATA_CMD_REMOVE_INITIAL_SILENCE:
+ 		case ASM_DATA_CMD_REMOVE_TRAILING_SILENCE:
+@@ -952,7 +990,7 @@ int q6asm_open_write(struct audio_client
+ 	/* source endpoint : matrix */
+ 	open->sink_endpointype = ASM_END_POINT_DEVICE_MATRIX;
+ 	open->bits_per_sample = bits_per_sample;
+-	open->postprocopo_id = ASM_NULL_POPP_TOPOLOGY;
++	open->postprocopo_id = popp_topology;
+ 
+ 	switch (format) {
+ 	case SND_AUDIOCODEC_MP3:
+@@ -1006,6 +1044,62 @@ err:
+ }
+ EXPORT_SYMBOL_GPL(q6asm_open_write);
+ 
++int q6asm_set_volume(struct audio_client *ac, uint32_t stream_id, uint16_t gain)
++{
++	struct asm_vol_ctrl_master_gain_pkt *vol;
++	struct apr_pkt *pkt;
++	void *p;
++	int pkt_size, rc;
++
++	pkt_size = APR_HDR_SIZE + sizeof(*vol);
++	p = kzalloc(pkt_size, GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++
++	pkt = p;
++	vol = p + APR_HDR_SIZE;
++	q6asm_add_hdr(ac, &pkt->hdr, pkt_size, true, stream_id);
++	pkt->hdr.opcode = ASM_STREAM_CMD_SET_PP_PARAMS_V2;
++	vol->param.data_payload_size = sizeof(*vol) - sizeof(vol->param);
++	vol->data.module_id = ASM_MODULE_ID_VOL_CTRL;
++	vol->data.param_id = ASM_PARAM_ID_VOL_CTRL_MASTER_GAIN;
++	vol->data.param_size = 4;
++	vol->master_gain = gain;
++
++	rc = q6asm_ac_send_cmd_sync(ac, pkt);
++	kfree(pkt);
++	return rc;
++}
++EXPORT_SYMBOL_GPL(q6asm_set_volume);
++
++int q6asm_set_mute(struct audio_client *ac, uint32_t stream_id, uint32_t mute)
++{
++	struct asm_vol_ctrl_mute_pkt *m;
++	struct apr_pkt *pkt;
++	void *p;
++	int pkt_size, rc;
++
++	pkt_size = APR_HDR_SIZE + sizeof(*m);
++	p = kzalloc(pkt_size, GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++
++	pkt = p;
++	m = p + APR_HDR_SIZE;
++	q6asm_add_hdr(ac, &pkt->hdr, pkt_size, true, stream_id);
++	pkt->hdr.opcode = ASM_STREAM_CMD_SET_PP_PARAMS_V2;
++	m->param.data_payload_size = sizeof(*m) - sizeof(m->param);
++	m->data.module_id = ASM_MODULE_ID_VOL_CTRL;
++	m->data.param_id = ASM_PARAM_ID_VOL_CTRL_MUTE_CONFIG;
++	m->data.param_size = 4;
++	m->mute_flag = mute;
++
++	rc = q6asm_ac_send_cmd_sync(ac, pkt);
++	kfree(pkt);
++	return rc;
++}
++EXPORT_SYMBOL_GPL(q6asm_set_mute);
++
+ static int __q6asm_run(struct audio_client *ac, uint32_t stream_id,
+ 		       uint32_t flags, uint32_t msw_ts, uint32_t lsw_ts,
+ 		       bool wait)
+diff -uprN a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-12-13 20:35:54.038619932 +0700
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c	2026-12-13 20:36:33.280636190 +0700
+@@ -23,6 +23,11 @@
+ 
+ #define DRV_NAME	"q6asm-fe-dai"
+ 
++static int asm_volume = 0x2000;
++module_param(asm_volume, int, 0644);
++MODULE_PARM_DESC(asm_volume,
++		 "Linear Q13 ASM master gain sent on playback prepare (0x2000=unity, -1=skip)");
++
+ #define PLAYBACK_MIN_NUM_PERIODS    2
+ #define PLAYBACK_MAX_NUM_PERIODS   8
+ #define PLAYBACK_MAX_PERIOD_SIZE    65536
+@@ -280,6 +285,20 @@ static int q6asm_dai_prepare(struct snd_
+ 				prtd->audio_client, prtd->stream_id,
+ 				runtime->rate, runtime->channels, NULL,
+ 				prtd->bits_per_sample);
++		if (ret == 0 && asm_volume >= 0) {
++			int vret;
++
++			vret = q6asm_set_mute(prtd->audio_client,
++					      prtd->stream_id, 0);
++			if (vret)
++				dev_warn(dev, "q6asm_set_mute(0) -> %d\n", vret);
++			vret = q6asm_set_volume(prtd->audio_client,
++						prtd->stream_id,
++						(u16)asm_volume);
++			if (vret)
++				dev_warn(dev, "q6asm_set_volume(0x%x) -> %d\n",
++					 asm_volume, vret);
++		}
+ 	} else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+ 		ret = q6asm_enc_cfg_blk_pcm_format_support(prtd->audio_client,
+ 							   prtd->stream_id,
+diff -uprN a/sound/soc/qcom/qdsp6/q6asm.h b/sound/soc/qcom/qdsp6/q6asm.h
+--- a/sound/soc/qcom/qdsp6/q6asm.h	2026-12-13 20:35:54.038394250 +0700
++++ b/sound/soc/qcom/qdsp6/q6asm.h	2026-12-13 20:36:32.920672426 +0700
+@@ -100,6 +100,8 @@ int q6asm_write_async(struct audio_clien
+ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
+ 		     uint32_t format, u32 codec_profile,
+ 		     uint16_t bits_per_sample, bool is_gapless);
++int q6asm_set_volume(struct audio_client *ac, uint32_t stream_id, uint16_t gain);
++int q6asm_set_mute(struct audio_client *ac, uint32_t stream_id, uint32_t mute);
+ 
+ int q6asm_open_read(struct audio_client *ac, uint32_t stream_id,
+ 		    uint32_t format, uint16_t bits_per_sample);
+diff -uprN a/sound/soc/qcom/qdsp6/q6routing.c b/sound/soc/qcom/qdsp6/q6routing.c
+--- a/sound/soc/qcom/qdsp6/q6routing.c	2026-12-13 20:35:54.038740222 +0700
++++ b/sound/soc/qcom/qdsp6/q6routing.c	2026-12-13 20:36:32.807683816 +0700
+@@ -26,6 +26,11 @@
+ 
+ #define DRV_NAME "q6routing-component"
+ 
++static unsigned int copp_topology = DEFAULT_COPP_TOPOLOGY;
++module_param(copp_topology, uint, 0644);
++MODULE_PARM_DESC(copp_topology,
++		 "COPP topology passed to q6adm_open (0x10be3=DEFAULT, 0x10312=NULL)");
++
+ #define Q6ROUTING_RX_MIXERS(id)						\
+ 	SOC_SINGLE_EXT("MultiMedia1", id,				\
+ 	MSM_FRONTEND_DAI_MULTIMEDIA1, 1, 0, msm_routing_get_audio_mixer,\
+@@ -390,7 +395,7 @@ int q6routing_stream_open(int fedai_id,
+ 	session->bits_per_sample = pdata->bits_per_sample;
+ 
+ 	payload.num_copps = 0; /* only RX needs to use payload */
+-	topology = NULL_COPP_TOPOLOGY;
++	topology = copp_topology;
+ 	copp = q6adm_open(routing_data->dev, session->port_id,
+ 			      session->path_type, session->sample_rate,
+ 			      session->channels, topology, perf_mode,

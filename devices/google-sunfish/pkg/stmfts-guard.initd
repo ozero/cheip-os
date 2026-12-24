@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# OpenRC port of stmfts-guard.service (pixel4a-sunfish-pmos-touch).
+# Loads the stmfts touch driver once per boot, skipped if the last load
+# attempt took the phone down (marker in /var/lib/stmfts-guard).
+# Runs in the background: the script waits 60 s before clearing its marker,
+# and must not hold up the boot. Stopping it (clean shutdown) sends SIGTERM,
+# which clears the marker, as the systemd unit did.
+description="Load the stmfts touch driver (skipped if the last attempt crashed)"
+command=/usr/sbin/stmfts-guard
+command_background=yes
+pidfile=/run/stmfts-guard.pid
+output_log=/var/log/stmfts-guard.log
+error_log=/var/log/stmfts-guard.log
+retry=15
+
+depend() {
+	need localmount
+	after bootmisc udev-settle
+}

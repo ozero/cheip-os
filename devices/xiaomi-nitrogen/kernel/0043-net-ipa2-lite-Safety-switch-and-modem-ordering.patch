@@ -1,0 +1,176 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: Off switch, register check, restart a running modem
+
+What: four safety changes to the driver of patch 0042.
+ 1. Module parameter ipa2_lite.enable (default 1, read-only). With
+    ipa2_lite.enable=0 on the kernel command line (or "modprobe ipa2-lite
+    enable=0") the probe returns -ENODEV before any register is touched.
+ 2. First register read (IPA version) with the clock on; all ones means
+    the bus does not reach the block: stop before any write. The version is
+    logged. (Only all ones is refused: 0 may be a real value.)
+ 3. Order against the modem. The driver resets the IPA and lays out its SRAM.
+    If the modem remoteproc (property modem-remoteproc) is already running at
+    that time, the driver stops it, does its setup and starts it again; if the
+    remoteproc does not exist yet, the probe is deferred. The pull request
+    code did neither, so it depended on the order of module loading.
+ 4. The 2048-byte system header table is allocated once (the SSR path ran the
+    allocation again for every modem restart and leaked the old one);
+    suppress_bind_attrs, so nobody can unbind the driver by hand (removal
+    stops the modem).
+
+Why: a driver that resets the IPA under a running modem, or that can not be
+turned off, is not safe on a phone we can not open.
+
+Test: compiled in the quick loop with W=1. Not run on the phone.
+
+---
+--- a/drivers/net/ipa2-lite/ipa.c
++++ b/drivers/net/ipa2-lite/ipa.c
+@@ -12,6 +12,7 @@
+ #include <linux/module.h>
+ #include <linux/netdevice.h>
+ #include <linux/notifier.h>
++#include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/of_irq.h>
+ #include <linux/platform_device.h>
+@@ -34,6 +35,10 @@
+ #define IPA_PIPE_IRQ_MASK		(P_PRCSD_DESC_EN | P_ERR_EN | P_TRNSFR_END_EN)
+ #define EP_DMA_DIR(ep)			((ep)->is_rx ? DMA_FROM_DEVICE : DMA_TO_DEVICE)
+ 
++static bool enable = true;
++module_param(enable, bool, 0444);
++MODULE_PARM_DESC(enable, "Set to 0 to stop the driver from touching the IPA hardware (default 1)");
++
+ static bool test_mode;
+ module_param(test_mode, bool, 0644);
+ 
+@@ -551,9 +556,12 @@
+ 
+ 	switch (mem_id) {
+ 	case MEM_MDM_HDR:
+-		ret = devm_ipa_dma_alloc(ipa, &ipa->system_hdr, 2048);
+-		if (ret)
+-			goto free_pld;
++		/* Allocated once: this runs again after every modem restart */
++		if (!ipa->system_hdr.size) {
++			ret = devm_ipa_dma_alloc(ipa, &ipa->system_hdr, 2048);
++			if (ret)
++				goto free_pld;
++		}
+ 
+ 		cmd->hdr_system_init.hdr_table_addr = ipa->system_hdr.addr;
+ 		ipa_setup_cmd_desc(desc++, IPA_CMD_HDR_SYSTEM_INIT, &cmd_args, cmd++);
+@@ -1112,12 +1120,13 @@
+ 	(present ? netif_device_attach : netif_device_detach) (ipa->modem);
+ }
+ 
+-static int ipa_probe(struct platform_device *pdev)
++static int ipa_probe_hw(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	const char *name = "rmnet_ipa0";
+ 	struct ipa *ipa;
+ 	int ep, ret;
++	u32 val;
+ 
+ 	ipa = devm_kzalloc(dev, sizeof(*ipa), GFP_KERNEL);
+ 	if (IS_ERR_OR_NULL(ipa))
+@@ -1145,6 +1154,15 @@
+ 
+ 	dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+ 
++	/* First access to the block with its clock on. All ones would mean
++	 * the bus does not reach the IPA: stop before writing anything.
++	 */
++	val = ioread32(ipa->mmio + REG_IPA_VERSION_OFST);
++	dev_info(dev, "IPA version register %#x, component version %#x\n", val,
++		 ioread32(ipa->mmio + REG_IPA_COMP_HW_VERSION_OFST));
++	if (val == 0xffffffff)
++		return dev_err_probe(dev, -ENODEV, "IPA registers not readable\n");
++
+ 	ipa_reset_hw(ipa);
+ 
+ 	ret = ipa_partition_mem(ipa);
+@@ -1229,6 +1247,71 @@
+ 	return devm_add_action_or_reset(dev, action_ipa_qmi_teardown, ipa);
+ }
+ 
++/* The modem firmware must not be running while the IPA is reset and its
++ * SRAM is laid out: it would see its tables disappear. If the driver comes
++ * up after the modem (the order of module loading is not fixed), stop the
++ * modem first and start it again when the IPA is ready. Without a working
++ * IPA this modem stops with an IPA assertion anyway.
++ */
++static struct rproc *ipa_get_modem_rproc(struct device *dev)
++{
++	struct device_node *np;
++	struct rproc *rproc;
++
++	np = of_parse_phandle(dev->of_node, "modem-remoteproc", 0);
++	if (!np)
++		return NULL;
++
++	rproc = rproc_get_by_phandle(np->phandle);
++	of_node_put(np);
++
++	return rproc ?: ERR_PTR(-EPROBE_DEFER);
++}
++
++static int ipa_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	bool restart = false;
++	struct rproc *rproc;
++	int ret;
++
++	if (!enable) {
++		dev_info(dev, "disabled (ipa2_lite.enable=0), hardware not touched\n");
++		return -ENODEV;
++	}
++
++	rproc = ipa_get_modem_rproc(dev);
++	if (IS_ERR(rproc))
++		return dev_err_probe(dev, PTR_ERR(rproc), "modem remoteproc not ready\n");
++
++	if (rproc && rproc->state == RPROC_RUNNING) {
++		dev_warn(dev, "modem is already running, restarting it after the IPA setup\n");
++		ret = rproc_shutdown(rproc);
++		if (!ret && rproc->state == RPROC_RUNNING)
++			ret = -EBUSY;
++		if (ret) {
++			dev_err(dev, "could not stop the modem (%d), IPA left alone\n", ret);
++			rproc_put(rproc);
++			return ret;
++		}
++		restart = true;
++	}
++
++	ret = ipa_probe_hw(pdev);
++
++	if (restart) {
++		int err = rproc_boot(rproc);
++
++		if (err)
++			dev_err(dev, "could not start the modem again: %d\n", err);
++	}
++
++	if (rproc)
++		rproc_put(rproc);
++
++	return ret;
++}
++
+ static void ipa_remove(struct platform_device *pdev)
+ {
+ 	struct ipa *ipa = platform_get_drvdata(pdev);
+@@ -1333,7 +1416,8 @@
+ 		.name		= "ipa",
+ 		.dev_groups	= ipa_groups,
+ 		.of_match_table	= ipa_match,
+-		.pm		= &ipa_pm
++		.pm		= &ipa_pm,
++		.suppress_bind_attrs = true,
+ 	},
+ };
+ 

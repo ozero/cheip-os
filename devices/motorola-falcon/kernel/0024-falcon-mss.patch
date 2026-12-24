@@ -1,0 +1,37 @@
+--- a/arch/arm/boot/dts/qcom/msm8226-motorola-falcon.dts
++++ b/arch/arm/boot/dts/qcom/msm8226-motorola-falcon.dts
+@@ -444,3 +444,34 @@
+ 		};
+ 	};
+ };
++
++/ {
++	reserved-memory {
++		mpss@8000000 {
++			status = "okay";
++		};
++
++		mba@d100000 {
++			status = "okay";
++		};
++
++		reserved@fb00000 {
++			reg = <0xfb00000 0x280000>;
++		};
++
++		rmtfs@fd80000 {
++			compatible = "qcom,rmtfs-mem";
++			reg = <0xfd80000 0x180000>;
++			no-map;
++			qcom,client-id = <1>;
++		};
++	};
++
++	soc {
++		remoteproc@fc880000 {
++			mx-supply = <&pm8226_l3>;
++			pll-supply = <&pm8226_l8>;
++			status = "okay";
++		};
++	};
++};

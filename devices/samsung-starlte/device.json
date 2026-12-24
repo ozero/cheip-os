@@ -1,0 +1,29 @@
+{
+  "name": "Samsung Galaxy S9 (SM-G960F)",
+  "codename": "samsung-starlte",
+  "arch": "aarch64",
+  "pmos_device": "samsung-starlte",
+  "status": "port",
+  "maintainer": "pham-noah",
+  "works": [],
+  "missing": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "audio",
+    "bluetooth",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "modem",
+    "gps",
+    "camera",
+    "sensors",
+    "suspend"
+  ],
+  "install": "emmc",
+  "notes": "Exynos 9810 (S5E9810A02), 4 GB RAM, Mali-G72 MP18, 1440x2960 Super AMOLED. Port not started: nothing boots yet. Upstream mainline (Linux 6.14+) has exynos9810-starlte.dts (simple-framebuffer, GPIO keys) and exynos9810.dtsi (CPUs/GIC/timer only); DECON/DSI display, touch, USB and UFS nodes/drivers do not exist yet and are the port. GPU go/no-go: Panfrost (G72/Bifrost v6) needs a KMS display controller via kmsro before /dev/dri/renderD128 exists. The old postmarketOS samsung-starlte port is archived and downstream (vendor kernel 4.9.299): useful as a data source (panel timings, GPIOs), not reusable, since the shell needs DRM/KMS and Mesa. No lk2nd on Exynos: Samsung boot is boot.img + dt.img via Download mode (Odin/Heimdall), no fastboot. Modem is a Samsung Shannon 360 with no mainline driver. Maintainer: pham-noah."
+}

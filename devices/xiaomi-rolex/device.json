@@ -1,0 +1,37 @@
+{
+  "name": "Xiaomi Redmi 4A",
+  "soc": "Snapdragon 425 (MSM8917)",
+  "ram": "2 GB",
+  "codename": "xiaomi-rolex",
+  "arch": "aarch64",
+  "pmos_device": "qcom-msm89x7",
+  "status": "port",
+  "maintainer": "Ydnerr",
+  "tested": "0.6.42",
+  "works": [
+    "display",
+    "touch",
+    "touch-keys",
+    "usb",
+    "bluetooth",
+    "audio",
+    "audio-speaker",
+    "headphone-jack",
+    "rotation",
+    "charging",
+    "battery",
+    "flashlight",
+    "notification-led",
+    "vibration",
+    "camera-front",
+    "gpu",
+    "gpu-ui",
+    "suspend"
+  ],
+  "missing": [
+    "wifi",
+    "camera-rear"
+  ],
+  "install": "fastboot",
+  "notes": "Snapdragon 425 (MSM8917), 2 GB RAM, Adreno 308, 720x1280 panel on the msm DRM driver. Generic postmarketOS port qcom-msm89x7 (linux-postmarketos-qcom-msm89x7, tested on 7.1.3 and 6.17.8), booted by lk2nd, Cheip OS on userdata. Touch: the rolex DTB enables both FocalTech (0x38) and Goodix (0x5d) on i2c@78b7000 and both want GPIO 64; the device package fixes the DTB (FocalTech on as edt,edt-ft5306, Goodix off, and the Goodix compatible renamed so lk2nd does not turn it back on: lk2nd enables the node matching the panel's touchscreen-compatible, goodix,gt911 for every rolex panel). Tested with the plain lk2nd release. Wi-Fi (wcn36xx, WCN3620): with the stock kernel most incoming packets are lost (60 to 100 percent ping loss). Two wcn36xx settings fix it completely (BTC_EXECUTION_MODE 2 and ENABLE_DYNAMIC_RA_START_RATE 0, as for the WCN3610): 0 percent loss on a kernel rebuilt with them. The kernel package does not have them yet; reported to pmaports (nura/pmaports#5127). Bluetooth: pairing and audio work. File transfer over OBEX Object Push works both ways with obexd on the porter's builds, but Cheip OS has no send or receive in its apps yet (a shell change, its own pull request). Audio: speaker (AW8738 amplifier fed from HPHR) and headphones in stereo once the UCM profile is enabled at boot (the device package does it and switches speaker/headphones with the jack). The volume slider moves RX1/RX2 only up to -4 dB on this phone (Cheip's volume code is built for the Lumia speaker on RX3), so the speaker is quieter than it can be; a shell change (0 dB at the top for speaker and headphones, and system sounds that do not change the hardware level while music plays, which made music stutter when the screen went off or on) is tested on the phone and comes in its own pull request. Charging: the device package adds the SMB358 charger and CW2015 fuel gauge to the device tree (4.35 V, 1.3 A, input 1.5 A through summit,mains-current-limit-microamp, or the input stays at 500 mA), links the gauge to the charger (power-supplies; it crashed only while the charger also registered a mains supply) and loads their drivers 30 seconds after boot: status follows plug and unplug and the battery charges at about 1% every 1.6 minutes, no kernel change needed (tested). Flashlight (SGM3780, sgm3140 driver) and RGB notification LED (AW2013) are added to the device tree too; while charging the LED is red below 90 % and green from 90 %, as on MIUI (rolex-charge-led, run by udev). Auto-rotate: the accelerometer is qcom-smgr-accel behind the DSP (IIO buffer only, no raw files), so the shell reads it through iio-sensor-proxy, which the device package pulls in and enables; no mount matrix needed. GPU (Adreno 308): works with qcom/a300_pm4.fw and a300_pfp.fw from linux-firmware, which the device package pulls in through postmarketOS's firmware-qcom-adreno-a300 (not the 210 MB linux-firmware-qcom): the shell runs on linuxkms-femtovg, the GPU clock goes up to 598 MHz. With FemtoVG (Cheip's aarch64 shells today) scrolling stays at about 30 fps (29.4 ms a frame); a shell built with Skia scrolls at 60 fps (15.9 ms), tested in the porter's builds, and shell.env picks Skia when the shell has it. Camera: front only. The OV5675 works through libcamera's soft ISP on the GPU (preview, photo, video; the device package pulls in libcamera and sets the sensor rotation to 270, the generic tree says 90 and the picture was upside down). The rear sensor is not in the device tree and has no mainline driver. Suspend: the device package ships cheip-sleep for Cheip's automatic sleep; it waits for 3 minutes of uptime, refuses while plugged in or with sound, the flashlight, apk or SSH active, and binds the touch driver again after waking. Keys: the three capacitive keys below the screen come from the FocalTech firmware as touches at y 2000; the device package turns them into Recents, Home and Back (rolex-touchkeys, a uinput device), counted when the finger lifts and not while the screen is off. The shell also takes each key as a touch on the bottom row of the screen, which with 3-button navigation presses an on-screen button too: gesture navigation goes with them."
+}

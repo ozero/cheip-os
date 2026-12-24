@@ -1,0 +1,109 @@
+diff -ruN a/arch/arm64/boot/dts/qcom/sdm630.dtsi b/arch/arm64/boot/dts/qcom/sdm630.dtsi
+--- a/arch/arm64/boot/dts/qcom/sdm630.dtsi	2026-12-11 09:15:45.758214709 +0000
++++ b/arch/arm64/boot/dts/qcom/sdm630.dtsi	2026-12-11 09:15:45.767214748 +0000
+@@ -563,11 +563,11 @@
+ 				<GIC_SPI 231 IRQ_TYPE_LEVEL_HIGH>,
+ 
+ 				<GIC_SPI 373 IRQ_TYPE_LEVEL_HIGH>,
+-				<GIC_SPI 374 IRQ_TYPE_LEVEL_LOW>,
+-				<GIC_SPI 375 IRQ_TYPE_LEVEL_LOW>,
+-				<GIC_SPI 376 IRQ_TYPE_LEVEL_LOW>,
+-				<GIC_SPI 377 IRQ_TYPE_LEVEL_LOW>,
+-				<GIC_SPI 378 IRQ_TYPE_LEVEL_LOW>,
++				<GIC_SPI 374 IRQ_TYPE_LEVEL_HIGH>,
++				<GIC_SPI 375 IRQ_TYPE_LEVEL_HIGH>,
++				<GIC_SPI 376 IRQ_TYPE_LEVEL_HIGH>,
++				<GIC_SPI 377 IRQ_TYPE_LEVEL_HIGH>,
++				<GIC_SPI 378 IRQ_TYPE_LEVEL_HIGH>,
+ 				<GIC_SPI 462 IRQ_TYPE_LEVEL_HIGH>,
+ 				<GIC_SPI 463 IRQ_TYPE_LEVEL_HIGH>,
+ 				<GIC_SPI 464 IRQ_TYPE_LEVEL_HIGH>,
+diff -ruN a/arch/arm64/boot/dts/qcom/sdm660.dtsi b/arch/arm64/boot/dts/qcom/sdm660.dtsi
+--- a/arch/arm64/boot/dts/qcom/sdm660.dtsi	2026-12-11 09:15:45.754214692 +0000
++++ b/arch/arm64/boot/dts/qcom/sdm660.dtsi	2026-12-11 09:15:45.767214748 +0000
+@@ -42,6 +42,7 @@
+ 
+ &adreno_gpu {
+ 	compatible = "qcom,adreno-512.0", "qcom,adreno";
++	power-domains = <&rpmpd RPMPD_VDDCX>;
+ 	operating-points-v2 = <&gpu_sdm660_opp_table>;
+ 
+ 	/*
+@@ -73,27 +74,27 @@
+ 			opp-supported-hw = <0x40>;
+ 		}; */
+ 
+-		/* bins 157,146 -> bits 6,5 */
+-		/*opp-700000000 {
++		/* bins 157,146 -> bits 6,5 (647 MHz is max supported on bin 135) */
++		opp-700000000 {
+ 			opp-hz = /bits/ 64 <700000000>;
+ 			opp-level = <RPM_SMD_LEVEL_TURBO>;
+-			opp-peak-kBps = <5184000>;
+-			opp-supported-hw = <0x60>;
+-		};*/
++			opp-peak-kBps = <7216000>;
++			opp-supported-hw = <0x60>;
++		};
+ 
+ 		/* bins 157,146,135 -> bits 6,5,4 */
+-		/*opp-647000000 {
++		opp-647000000 {
+ 			opp-hz = /bits/ 64 <647000000>;
+ 			opp-level = <RPM_SMD_LEVEL_NOM_PLUS>;
+-			opp-peak-kBps = <4068000>;
++			opp-peak-kBps = <7216000>;
+ 			opp-supported-hw = <0x70>;
+-		};*/
++		};
+ 
+ 		/* bins 157,146,135 -> bits 6,5,4 */
+ 		opp-588000000 {
+ 			opp-hz = /bits/ 64 <588000000>;
+ 			opp-level = <RPM_SMD_LEVEL_NOM>;
+-			opp-peak-kBps = <3072000>;
++			opp-peak-kBps = <5184000>;
+ 			opp-supported-hw = <0x70>;
+ 		};
+ 
+diff -ruN a/drivers/pmdomain/qcom/rpmpd.c b/drivers/pmdomain/qcom/rpmpd.c
+--- a/drivers/pmdomain/qcom/rpmpd.c	2026-12-11 09:15:45.749214671 +0000
++++ b/drivers/pmdomain/qcom/rpmpd.c	2026-12-11 09:15:45.767214748 +0000
+@@ -318,6 +318,26 @@
+ 	.key = KEY_LEVEL,
+ };
+ 
++static struct rpmpd sdm660_cx_rwcx0_lvl_ao;
++static struct rpmpd sdm660_cx_rwcx0_lvl = {
++	.pd = { .name = "cx", },
++	.peer = &sdm660_cx_rwcx0_lvl_ao,
++	.parent = &mx_rwmx0_lvl.pd,
++	.res_type = RPMPD_RWCX,
++	.res_id = 0,
++	.key = KEY_LEVEL,
++};
++
++static struct rpmpd sdm660_cx_rwcx0_lvl_ao = {
++	.pd = { .name = "cx_ao", },
++	.peer = &sdm660_cx_rwcx0_lvl,
++	.parent = &mx_rwmx0_lvl_ao.pd,
++	.active_only = true,
++	.res_type = RPMPD_RWCX,
++	.res_id = 0,
++	.key = KEY_LEVEL,
++};
++
+ /* MX */
+ static struct rpmpd mx_l2a_lvl_ao;
+ static struct rpmpd mx_l2a_lvl = {
+@@ -845,8 +865,8 @@
+ };
+ 
+ static struct rpmpd *sdm660_rpmpds[] = {
+-	[RPMPD_VDDCX] =		&cx_rwcx0_lvl,
+-	[RPMPD_VDDCX_AO] =	&cx_rwcx0_lvl_ao,
++	[RPMPD_VDDCX] =		&sdm660_cx_rwcx0_lvl,
++	[RPMPD_VDDCX_AO] =	&sdm660_cx_rwcx0_lvl_ao,
+ 	[RPMPD_VDDCX_VFL] =	&cx_rwcx0_vfl,
+ 	[RPMPD_VDDMX] =		&mx_rwmx0_lvl,
+ 	[RPMPD_VDDMX_AO] =	&mx_rwmx0_lvl_ao,

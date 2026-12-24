@@ -1,0 +1,4 @@
+# Redmi 4A (rolex): loaded 30 seconds after boot by rolex-charger-load,
+# not by udev at boot (see that script)
+blacklist smb347_charger
+blacklist cw2015_battery

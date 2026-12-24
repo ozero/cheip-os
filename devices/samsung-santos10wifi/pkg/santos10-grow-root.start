@@ -1,0 +1,8 @@
+#!/bin/sh
+# Galaxy Tab 3 10.1: the initramfs skips resize_root_partition on kernel 3.x
+# (parted hangs on the loop device). ext4 grows online: fill the root
+# partition. Does nothing once the filesystem fills it.
+dev=$(awk '$2 == "/" && $1 ~ /^\/dev\// { d = $1 } END { print d }' /proc/mounts)
+[ -n "$dev" ] || exit 0
+resize2fs "$dev" >/dev/null 2>&1 &
+exit 0

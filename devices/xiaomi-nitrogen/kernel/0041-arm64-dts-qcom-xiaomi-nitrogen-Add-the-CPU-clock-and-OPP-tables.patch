@@ -1,0 +1,241 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] arm64: dts: qcom: xiaomi-nitrogen: Add the CPU clock (OSM) and OPP tables
+
+What: describes the CPU clock controller (OSM, driver from patch 0040), two
+OPP tables and the clock of each CPU.
+
+Why: without it the CPUs stay at the boot loader's clocks (gold 598 MHz,
+silver 1378 MHz) and the UI is slow.
+
+Where the numbers come from (all from the stock Mi MAX 3 device tree):
+ - LUT rows: stock qcom,pwrcl-speedbin3-v0 (7 rows, 300 .. 1612.8 MHz) and
+   qcom,perfcl-speedbin3-v0 (5 rows, 300 .. 1804.8 MHz). Only speed bin 3,
+   the lowest. The bin of this phone is NOT known (the fuse read hangs the
+   phone); a better chip can run bin 3 rows too.
+ - Voltages: the corner ceilings (qcom,cpr-voltage-ceiling) of the stock
+   cprh-ctrl@179c8000 (silver) and @179c4000 (gold). Silver 724/724/724/788/
+   868/1068/1068/1068 mV, gold 724/724/788/868/988/988/1068 mV. Never from
+   MSM8998. The real stock voltage is at or below the ceiling; there is no
+   closed loop here, so these fixed values are used.
+ - APM threshold 872000 uV, register addresses: stock qcom,clk-cpu-660.
+ - Not from stock: qcom,osm-no-tz, and the MEM-ACC trim values (taken from the
+   Redmi Note 5 Pro, same SoC; stock leaves them to TrustZone).
+
+Safe by default: nothing happens unless the kernel command line has
+sdm660_cpu_osm.enable=1, and then only up to the max_khz_silver and
+max_khz_gold caps (default 1000000 kHz each). Without enable=1 the driver
+refuses to probe and cpufreq-dt just waits for the missing clock.
+
+Not compiled on the phone, not tested.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+index 7e93712..9a27d4d 100644
+--- a/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
++++ b/arch/arm64/boot/dts/qcom/sdm636-xiaomi-nitrogen.dts
+@@ -1080,3 +1080,205 @@
+ 	phy-names = "usb2-phy";
+ 	dr_mode = "peripheral";
+ };
++
++/*
++ * CPU frequency scaling through the OSM block (driver: sdm660_cpu_osm).
++ *
++ * The driver does nothing unless the kernel command line has
++ * sdm660_cpu_osm.enable=1. Without that, probe is refused and cpufreq-dt
++ * waits for a clock that never comes: a normal boot is unchanged.
++ *
++ * Every row below is speed bin 3 of the stock Mi MAX 3 tree (the lowest
++ * bin, so the lowest tops: silver 1612.8 MHz, gold 1804.8 MHz). The speed
++ * bin of this phone has NOT been read (reading the fuse hangs the phone),
++ * so bin 3 is assumed and the driver never reads the fuse. A chip of a
++ * better bin can always run the bin 3 rows.
++ */
++/ {
++	/* silver cluster, CPU4-7 in the device tree (logical CPU 0,5,6,7) */
++	cpu_pwr_opp_table: opp-table-pwrcl {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-300000000 {
++			opp-hz = /bits/ 64 <300000000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-633600000 {
++			opp-hz = /bits/ 64 <633600000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-902400000 {
++			opp-hz = /bits/ 64 <902400000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1113600000 {
++			opp-hz = /bits/ 64 <1113600000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1401600000 {
++			opp-hz = /bits/ 64 <1401600000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1536000000 {
++			opp-hz = /bits/ 64 <1536000000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1612800000 {
++			opp-hz = /bits/ 64 <1612800000>;
++			clock-latency-ns = <200000>;
++		};
++	};
++
++	/* gold cluster, CPU0-3 in the device tree (logical CPU 1-4) */
++	cpu_perf_opp_table: opp-table-perfcl {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-300000000 {
++			opp-hz = /bits/ 64 <300000000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1113600000 {
++			opp-hz = /bits/ 64 <1113600000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1401600000 {
++			opp-hz = /bits/ 64 <1401600000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1747200000 {
++			opp-hz = /bits/ 64 <1747200000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1804800000 {
++			opp-hz = /bits/ 64 <1804800000>;
++			clock-latency-ns = <200000>;
++		};
++	};
++};
++
++&soc {
++	cpu_clock_osm: clock-controller@179c0000 {
++		compatible = "qcom,sdm660-cpu-clock-osm";
++		reg = <0x179c0000 0x4000>,	/* osm, both clusters */
++		      <0x17916000 0x1000>,	/* pwrcl_pll */
++		      <0x17816000 0x1000>,	/* perfcl_pll */
++		      <0x179d1000 0x1000>;	/* apcs_common */
++		reg-names = "osm", "pwrcl_pll", "perfcl_pll", "apcs_common";
++		#clock-cells = <1>;		/* 0 = pwrcl (silver), 1 = perfcl (gold) */
++
++		/*
++		 * Not from the stock tree: stock lets TrustZone set up the OSM
++		 * for the vendor driver. The mainline driver has to do it
++		 * itself (same as on the Redmi Note 5 Pro). The driver checks
++		 * that the OSM is still in its reset state and refuses if not.
++		 */
++		qcom,osm-no-tz;
++
++		/* Never read the speed-bin fuse (it hangs the phone); assume bin 3. */
++		qcom,fixed-speedbin = <3>;
++
++		/* all of this block: stock qcom,clk-cpu-660@179c0000 */
++		qcom,l-val-base        = <0x17916004 0x17816004>;
++		qcom,apcs-pll-user-ctl = <0x1791600c 0x1781600c>;
++		qcom,apcs-cfg-rcgr     = <0x17911054 0x17811054>;
++		qcom,apcs-cmd-rcgr     = <0x17911050 0x17811050>;
++		qcom,apcs-itm-present  = <0x179d143c 0x179d143c>;
++		qcom,apm-mode-ctl      = <0x179d0004 0x179d0010>;
++		qcom,apm-ctrl-status   = <0x179d000c 0x179d0018>;
++		qcom,apm-threshold-voltage = <872000>;	/* stock 0xd4e40 */
++
++		/*
++		 * LUT rows: <Hz freq_data override_data spare_data corner>.
++		 * Copied from the stock qcom,{pwrcl,perfcl}-speedbin3-v0
++		 * (converted from the hex words), nothing added.
++		 * "spare_data" is the MEM-ACC level, "corner" the CPR corner
++		 * (1-based) whose voltage ceiling is in *-corner-uv below.
++		 */
++		qcom,pwrcl-speedbin3-v0 =
++			<  300000000 0x0004000f 0x01200020 0x1 1>,
++			<  633600000 0x05040021 0x03200020 0x1 2>,
++			<  902400000 0x0404002f 0x04260026 0x1 3>,
++			< 1113600000 0x0404003a 0x052e002e 0x2 4>,
++			< 1401600000 0x04040049 0x073a003a 0x2 5>,
++			< 1536000000 0x04040050 0x08400040 0x2 6>,
++			< 1612800000 0x04040054 0x09430043 0x2 7>;
++
++		qcom,perfcl-speedbin3-v0 =
++			<  300000000 0x0004000f 0x01200020 0x1 1>,
++			< 1113600000 0x0404003a 0x052e002e 0x1 2>,
++			< 1401600000 0x04040049 0x073a003a 0x2 3>,
++			< 1747200000 0x0404005b 0x09480048 0x2 4>,
++			< 1804800000 0x0404005e 0x094b004b 0x2 5>;
++
++		/*
++		 * Voltage per CPR corner in uV = the corner CEILING of the stock
++		 * cprh-ctrl nodes (qcom,cpr-voltage-ceiling), the most the stock
++		 * closed-loop regulator would ever give. Not tuned to this chip:
++		 * the real stock voltage is at or below these.
++		 *   silver: cprh-ctrl@179c8000  0xb0c20 x3, 0xc0620, 0xd3ea0, 0x104be0 x3
++		 *   gold:   cprh-ctrl@179c4000  0xb0c20 x2, 0xc0620, 0xd3ea0, 0xf1360 x2, 0x104be0
++		 */
++		qcom,pwrcl-corner-uv = <724000 724000 724000 788000 868000
++					1068000 1068000 1068000>;
++		qcom,perfcl-corner-uv = <724000 724000 788000 868000 988000
++					 988000 1068000>;
++
++		/*
++		 * MEM-ACC trim. NOT from the stock tree (stock leaves it to
++		 * TrustZone). These are the values of the Redmi Note 5 Pro
++		 * (same SoC, same OSM), which the driver was tested with.
++		 */
++		qcom,pwrcl-apcs-mem-acc-cfg = <0x179d1360 0x179d1364 0x179d1364>;
++		qcom,perfcl-apcs-mem-acc-cfg = <0x179d1368 0x179d136c 0x179d1370>;
++		qcom,pwrcl-apcs-mem-acc-val =
++			<0x00000000 0x80000000 0x80000000>,
++			<0x00000000 0x00000000 0x00000000>,
++			<0x00000000 0x00000001 0x00000001>;
++		qcom,perfcl-apcs-mem-acc-val =
++			<0x00000000 0x00000000 0x80000000>,
++			<0x00000000 0x00000000 0x00000000>,
++			<0x00000000 0x00000000 0x00000001>;
++	};
++};
++
++&cpu0 {
++	clocks = <&cpu_clock_osm 1>;
++	operating-points-v2 = <&cpu_perf_opp_table>;
++};
++
++&cpu1 {
++	clocks = <&cpu_clock_osm 1>;
++	operating-points-v2 = <&cpu_perf_opp_table>;
++};
++
++&cpu2 {
++	clocks = <&cpu_clock_osm 1>;
++	operating-points-v2 = <&cpu_perf_opp_table>;
++};
++
++&cpu3 {
++	clocks = <&cpu_clock_osm 1>;
++	operating-points-v2 = <&cpu_perf_opp_table>;
++};
++
++&cpu4 {
++	clocks = <&cpu_clock_osm 0>;
++	operating-points-v2 = <&cpu_pwr_opp_table>;
++};
++
++&cpu5 {
++	clocks = <&cpu_clock_osm 0>;
++	operating-points-v2 = <&cpu_pwr_opp_table>;
++};
++
++&cpu6 {
++	clocks = <&cpu_clock_osm 0>;
++	operating-points-v2 = <&cpu_pwr_opp_table>;
++};
++
++&cpu7 {
++	clocks = <&cpu_clock_osm 0>;
++	operating-points-v2 = <&cpu_pwr_opp_table>;
++};

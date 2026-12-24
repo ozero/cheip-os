@@ -149,7 +149,7 @@ export component FilesApp inherits Rectangle {
                 Icon { d: Icons.disk; size: 18px; }
             }
             Text { x: 68px; y: 18px; text: @tr("Internal storage"); color: Theme.text; font-family: Theme.body; font-size: 15px; font-weight: 600; }
-            Text { x: 68px; y: 38px; width: parent.width - 84px; overflow: elide; text: Files.storage; color: Theme.muted; font-family: Theme.body; font-size: 12px; }
+            Text { x: 68px; y: 36px; width: parent.width - 76px; height: 34px; wrap: word-wrap; overflow: elide; text: Files.storage; color: Theme.muted; font-family: Theme.body; font-size: 12px; }
             Rectangle {
                 x: 16px; y: 70px; width: parent.width - 32px; height: 6px; border-radius: 3px; background: Theme.raised; clip: true;
                 Rectangle { x: 0; width: parent.width * Files.storage-ratio; background: Theme.accent; }
@@ -274,18 +274,36 @@ export component FilesApp inherits Rectangle {
     if Files.view == "videos": Flickable {
         x: 16px; y: 92px; width: parent.width - 32px; height: parent.height - 92px - root.bottom-pad;
         content-height: ceil(Files.entries.length / 2) * (root.cell2 * 9 / 16 + 40px);
-        for e[i] in Files.entries: Rectangle {
+        for e[i] in Files.entries: vcell := Rectangle {
             x: mod(i, 2) * (root.cell2 + 10px);
             y: floor(i / 2) * (root.cell2 * 9 / 16 + 40px);
             width: root.cell2; height: root.cell2 * 9 / 16 + 34px;
-            Thumb { y: 0; height: root.cell2 * 9 / 16; item: e; radius: 12px; }
+            property <bool> long: false;
+            Thumb {
+                x: e.selected ? 8px : 0px; y: self.x;
+                width: parent.width - 2 * self.x; height: root.cell2 * 9 / 16 - 2 * self.x;
+                item: e; radius: e.selected ? 16px : 12px;
+                animate x, radius { duration: 200ms; easing: Theme.ease; }
+            }
             Rectangle {
                 x: (parent.width - 36px) / 2; y: (root.cell2 * 9 / 16 - 36px) / 2; width: 36px; height: 36px; border-radius: 18px; background: #000000a0;
                 Icon { d: Icons.play; size: 16px; x: 11px; }
             }
+            if e.selected: Rectangle {
+                x: 6px; y: 6px; width: 26px; height: 26px; border-radius: 13px; background: Theme.primary;
+                border-width: 2px; border-color: Theme.surface;
+                Icon { d: Icons.check; size: 18px; tint: Theme.on-primary; }
+            }
             Text { x: 0; y: root.cell2 * 9 / 16 + 6px; width: parent.width; text: e.name; color: Theme.text; font-family: Theme.body; font-size: 12px; overflow: elide; }
             Text { x: 0; y: root.cell2 * 9 / 16 + 22px; text: e.info; color: Theme.muted; font-family: Theme.body; font-size: 11px; }
-            TouchArea { clicked => { Files.open(i); } }
+            vta := TouchArea {
+                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { vcell.long = false; } }
+                clicked => { if (!vcell.long) { if (root.selecting) { Files.select(i); } else { Files.open(i); } } }
+            }
+            Timer {
+                interval: 480ms; running: vta.pressed && !vcell.long;
+                triggered => { vcell.long = true; if (!root.clipping) { Files.select(i); } }
+            }
         }
     }
 

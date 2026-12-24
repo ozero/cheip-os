@@ -52,7 +52,7 @@ use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::dmabuf::{get_dmabuf, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::compositor::{
     get_parent, with_states, with_surface_tree_downward, BufferAssignment, CompositorClientState, Damage,
-    CompositorHandler, CompositorState, SubsurfaceCachedState, SurfaceAttributes, TraversalAction,
+    CompositorHandler, CompositorState, SubsurfaceCachedState, SurfaceAttributes, TraversalAction, with_surface_tree_upward,
 };
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::data_device::{
@@ -119,8 +119,13 @@ pub enum ToUi {
 
 /// From the shell to the compositor
 pub enum ToWl {
-    /// Touch in window points (logical): 0 down, 1 move, 2 up
-    Touch { id: u32, kind: u8, slot: i32, x: f64, y: f64 },
+    /// Touch in window points (logical): 0 down, 1 move, 2 up. `time` is when
+    /// the finger did it (monotonic ms, now_ms()), not when it got here: apps
+    /// work out the speed of a swipe from it
+    Touch { id: u32, kind: u8, slot: i32, x: f64, y: f64, time: u32 },
+    /// The fingers' positions sent so far belong to one moment: the app gets
+    /// them together (a pinch is two fingers moving at once)
+    TouchFrame,
     /// Text typed on the shell keyboard
     Text(String),
     /// A key by evdev code (backspace, enter, arrows, KEY_BACK for Android)
@@ -140,6 +145,13 @@ pub enum ToWl {
     /// The shell has drawn the last frame it was given: the compositor may
     /// send the next one and tell the app to draw again (frame callbacks)
     Presented,
+}
+
+/// Now on the clock of the input events (CLOCK_MONOTONIC, ms)
+pub fn now_ms() -> u32 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    (ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000) as u32
 }
 
 pub struct Handle {
@@ -283,8 +295,19 @@ struct State {
     size: (i32, i32),
     ui: Box<dyn Fn(ToUi) + Send>,
     taken: Arc<AtomicBool>,
-    start: Instant,
     touch_focus: HashMap<i32, (WlSurface, Point<f64, Logical>)>,
+    /// touches sent without the frame that closes them
+    touch_pending: bool,
+    /// Two fingers or more: the last move of each one, waiting for the app
+    /// to draw the step before (see flush_moves)
+    moves: Vec<(i32, f64, f64, u32)>,
+    moves_at: Instant,
+    /// pictures the apps handed over, and how many there were at the last flush
+    commits: u64,
+    moves_commits: u64,
+    /// how long to wait for the app's drawing before the next step: twice
+    /// what its last one took
+    moves_wait: Duration,
     /// textures from app buffers in the shell (zero copy)
     gpu: bool,
     held: HashMap<u64, wl_buffer::WlBuffer>,
@@ -338,6 +361,7 @@ impl CompositorHandler for State {
         }
     }
     fn commit(&mut self, surface: &WlSurface) {
+        self.commits += 1;
         // Copy the new buffer out of the client's memory at once and give it
         // back: the app can draw the next frame into it meanwhile
         with_states(surface, |states| {
@@ -807,9 +831,10 @@ fn debug_tree(surface: &WlSurface, off: Point<i32, Logical>) {
     eprintln!("wl tree (offset {},{}): {}", off.x, off.y, lines.join(" | "));
 }
 
-/// Draw a surface tree into `out` (RGBA, ow x oh pixels) at `at` (points)
+/// Draw a surface tree into `out` (RGBA, ow x oh pixels) at `at` (points),
+/// bottom surface first: upward is the drawing order (downward, top first, is for hit tests)
 fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, out: &mut [u8], ow: i32, oh: i32) {
-    with_surface_tree_downward(
+    with_surface_tree_upward(
         surface,
         at,
         |_, states, loc| {
@@ -920,7 +945,7 @@ impl State {
         }
         self.taken.store(true, Ordering::Release);
         self.awaiting = None;
-        let t = self.start.elapsed().as_millis() as u32;
+        let t = now_ms();
         send_frames(w_surface(&self.wins, id).as_ref(), t);
         for (p, pid) in &self.popups {
             if *pid == id {
@@ -976,10 +1001,10 @@ impl State {
                 roots.push((p.wl_surface().clone(), Point::from((g.loc.x - off.x, g.loc.y - off.y))));
             }
         }
-        // surfaces in drawing order with their place
+        // surfaces in drawing order (bottom first, as in paint_tree) with their place
         let mut list: Vec<(WlSurface, Point<i32, Logical>)> = Vec::new();
         for (root, at) in &roots {
-            with_surface_tree_downward(
+            with_surface_tree_upward(
                 root,
                 *at,
                 |_, states, loc| {
@@ -1120,12 +1145,56 @@ impl State {
         Some((w.top.wl_surface().clone(), Point::from((-off.x as f64, -off.y as f64))))
     }
 
+    /// The moves of a pinch go out one step at a time: the next one when the
+    /// app has drawn the one before (or has had twice its usual time, for
+    /// a step that changed nothing on screen). Zooming a page without a GPU draws all of it again: at 100
+    /// steps a second they queued up, the page froze for a second and then
+    /// jumped to the end. Only the newest place of each finger matters, so
+    /// nothing is lost
+    fn flush_moves(&mut self, now: bool) {
+        let drawn = self.commits != self.moves_commits;
+        let since = self.moves_at.elapsed();
+        if self.moves.is_empty() || !(now || drawn || since >= self.moves_wait) {
+            return;
+        }
+        if drawn && !now {
+            self.moves_wait = (since * 2).clamp(Duration::from_millis(16), Duration::from_millis(400));
+        }
+        let Some(touch) = self.seat.get_touch() else { return };
+        for (slot, x, y, t) in std::mem::take(&mut self.moves) {
+            let focus = self.touch_focus.get(&slot).cloned();
+            touch.motion(self, focus, &MotionEvent { slot: Some(slot as u32).into(), location: (x, y).into(), time: t });
+        }
+        touch.frame(self);
+        self.touch_pending = false;
+        self.moves_at = Instant::now();
+        self.moves_commits = self.commits;
+    }
+
     fn handle(&mut self, msg: ToWl) {
-        let t = self.start.elapsed().as_millis() as u32;
+        let t = now_ms();
         match msg {
-            ToWl::Touch { id, kind, slot, x, y } => {
+            ToWl::TouchFrame => {
+                self.flush_moves(false);
+                if std::mem::take(&mut self.touch_pending) {
+                    if let Some(touch) = self.seat.get_touch() {
+                        touch.frame(self);
+                    }
+                }
+            }
+            ToWl::Touch { id, kind, slot, x, y, time: t } => {
                 let Some(touch) = self.seat.get_touch() else { return };
                 let loc: Point<f64, Logical> = (x, y).into();
+                if kind == 1 && self.touch_focus.len() > 1 {
+                    self.moves.retain(|m| m.0 != slot);
+                    self.moves.push((slot, x, y, t));
+                    return;
+                }
+                // a finger lands or lifts: the others are where they are now
+                self.flush_moves(true);
+                self.moves_wait = Duration::from_millis(16);
+                self.moves_at = Instant::now();
+                self.moves_commits = self.commits;
                 match kind {
                     0 => {
                         let focus = self.surface_at(id, x, y);
@@ -1152,7 +1221,7 @@ impl State {
                         self.touch_focus.remove(&slot);
                     }
                 }
-                touch.frame(self);
+                self.touch_pending = true;
             }
             ToWl::Text(s) if self.text_active() => {
                 if let Some(ti) = self.seat.user_data().get::<TextInputHandle>() {
@@ -1483,8 +1552,13 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 size: (360, 612),
                 ui: Box::new(ui),
                 taken: taken2,
-                start: Instant::now(),
                 touch_focus: HashMap::new(),
+                touch_pending: false,
+                moves: Vec::new(),
+                moves_at: Instant::now(),
+                commits: 0,
+                moves_commits: 0,
+                moves_wait: Duration::from_millis(16),
                 gpu: false,
                 held: HashMap::new(),
                 next_token: 0,
@@ -1532,6 +1606,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                     break;
                 }
                 state.text_input_tick();
+                state.flush_moves(false);
                 // (ToWl::Presented wakes the loop at once: the next frame goes
                 // out right after the shell drew the last one, not at the next
                 // 16 ms tick)

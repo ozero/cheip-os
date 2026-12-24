@@ -1,0 +1,82 @@
+#!/sbin/openrc-run
+# Galaxy Tab A 10.1: speed first, battery second.
+# - every CPU core and the GPU stay at their top speed (1690 MHz, 1146 MHz
+#   or 1001 MHz, as gtaxl-cpufreq allows)
+# - a heat guard: above 42 C (battery) the CPU goes back to schedutil and
+#   the GPU to 1001 MHz until it is under 38 C again (on top of the cpufreq driver's own cap)
+# - the shell, its apps and the browser come first (utilisation clamp and
+#   nice on the shell's supervisor: what it starts, even after a restart,
+#   inherits them)
+# - eMMC without an I/O scheduler, no ModemManager (no modem on mainline)
+# - the browser's "Faster pages" is on unless the user turned it off
+
+description="Faster interface and browser"
+pidfile="/run/gtaxl-speed-guard.pid"
+
+depend() {
+	after cheip-shell gtaxl-cpufreq
+}
+
+gov() {
+	for p in /sys/devices/system/cpu/cpufreq/policy*; do
+		echo "$1" > "$p/scaling_governor" 2>/dev/null
+	done
+}
+
+start() {
+	ebegin "Speeding up the interface"
+	# the cpufreq driver may still be loading (gtaxl-cpufreq): wait for it
+	n=0
+	while [ $n -lt 30 ] && ! grep -q 1690000 /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq 2>/dev/null \
+		&& [ ! -e /var/lib/gtaxl-oc.disabled ]; do
+		sleep 1; n=$((n + 1))
+	done
+	gov performance
+	g=/sys/class/devfreq/11400000.gpu
+	[ -w "$g/min_freq" ] && cat "$g/max_freq" > "$g/min_freq"
+	for d in /sys/block/mmcblk*/queue/scheduler; do echo none > "$d" 2>/dev/null; done
+	# the touch keys as Cheip OS had them on Linux 7.1 (back, recent apps):
+	# Linux 7.3's stmfts reports key 0 as MENU and key 1 as BACK, and its
+	# key_swap gives key 0 BACK and key 1 MENU (the shell's recent apps)
+	for k in /sys/bus/i2c/drivers/stmfts/*/key_swap; do
+		[ -w "$k" ] && echo 1 > "$k"
+	done
+	rc-service -q modemmanager stop 2>/dev/null; rc-update -q del modemmanager default 2>/dev/null
+	n=0
+	while [ $n -lt 20 ] && ! pgrep -f "supervise-daemon cheip-shell" >/dev/null; do
+		sleep 1; n=$((n + 1))
+	done
+	for p in $(pgrep -f "supervise-daemon cheip-shell") $(pgrep -f cheip-session) \
+		$(pgrep -f /usr/bin/cheip-shell) $(pgrep -f cheip-web) $(pgrep -f WebKit); do
+		command -v uclampset >/dev/null && uclampset -a -m 1024 -p "$p" >/dev/null 2>&1
+		renice -n -5 -p "$p" >/dev/null 2>&1
+	done
+	# /root too: the shell (and so the browser) runs as root here
+	for h in /home/* /root; do
+		f="$h/.local/share/cheip-web/lowres"
+		[ -d "$h" ] && [ ! -e "$f" ] || continue
+		u=$(stat -c %U "$h")
+		mkdir -p "${f%/*}" && echo 1 > "$f" && chown -R "$u": "$h/.local/share/cheip-web"
+	done
+	t=$(ls /sys/class/power_supply/*battery*/temp 2>/dev/null | head -1)
+	gtop=$(cat "$g/max_freq" 2>/dev/null)
+	( hot=0
+	  while :; do
+		v=$(cat "$t" 2>/dev/null || echo 0)
+		# a driver reload puts schedutil back: keep performance while cool
+		if [ $hot = 0 ] && ! grep -q performance /sys/devices/system/cpu/cpufreq/policy0/scaling_governor; then gov performance; fi
+		if [ $hot = 0 ] && [ "$v" -gt 420 ]; then hot=1; gov schedutil
+			if [ "${gtop:-0}" -gt 1001000000 ]; then echo 1001000000 > "$g/min_freq"; echo 1001000000 > "$g/max_freq"; fi
+		elif [ $hot = 1 ] && [ "$v" -lt 380 ]; then hot=0; gov performance
+			if [ "${gtop:-0}" -gt 1001000000 ]; then echo "$gtop" > "$g/max_freq"; echo "$gtop" > "$g/min_freq"; fi
+		fi
+		sleep 30
+	  done ) >/dev/null 2>&1 &
+	echo $! > "$pidfile"
+	eend 0
+}
+
+stop() {
+	[ -f "$pidfile" ] && kill "$(cat "$pidfile")" 2>/dev/null; rm -f "$pidfile"
+	gov schedutil
+}

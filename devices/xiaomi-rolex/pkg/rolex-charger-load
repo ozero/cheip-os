@@ -1,0 +1,23 @@
+#!/bin/sh
+# Redmi 4A (rolex): load the SMB358 charger and CW2015 fuel gauge drivers
+# 30 seconds after boot, not with udev at boot (they are blacklisted for
+# that): loading them at boot once ended in a boot loop on the porter's
+# phone. If the phone restarts while loading, the marker stays behind and
+# the next boots skip the drivers instead of looping.
+#   try again after such a restart: rm /var/lib/cheip/rolex-charger-try
+#   never load them:                touch /var/lib/cheip/no-rolex-charger
+D=/var/lib/cheip
+F=$D/rolex-charger-try
+mkdir -p "$D"
+[ -e "$D/no-rolex-charger" ] && exit 0
+if [ -e "$F" ]; then
+	logger -t rolex-charger "the last load did not finish, drivers skipped (rm $F to try again)"
+	exit 0
+fi
+sleep 30
+touch "$F"; sync
+modprobe smb347-charger
+modprobe cw2015_battery
+sleep 5
+rm -f "$F"
+logger -t rolex-charger "charger drivers loaded"

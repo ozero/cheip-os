@@ -1,0 +1,257 @@
+#!/bin/sh
+# ModemManager leaves a modem "disabled" (radio off) until somebody enables
+# it, and without mobile data nothing here would: no network, no SMS. Enable
+# it whenever it is ready, except in airplane mode (flag of cheip-airplane).
+# Ensure the real USIM slot (skipping Xiaomi's dummy 8999999999999999 ICCID) is
+# provisioned. When rmnet_ipa0 (IPA v2.6L) is present, allow full 2g|3g|4g;
+# otherwise lock gsm|umts so LTE Default EPS Bearer does not crash MPSS at
+# ipa_util.c:1089.
+FLAG=/var/lib/cheip/airplane
+last=
+last_reprobe=0
+last_apn_mccmnc=
+
+ensure_apn() {
+	mccmnc=$(mmcli -m any -K 2>/dev/null | sed -n 's/^modem\.3gpp\.operator-code *: *//p')
+	if [ -z "$mccmnc" ] || [ "$mccmnc" = "--" ]; then
+		sim_path=$(mmcli -m any -K 2>/dev/null | sed -n 's/^modem\.generic\.sim *: *//p')
+		[ -n "$sim_path" ] && [ "$sim_path" != "--" ] || return 0
+		mccmnc=$(mmcli -i "$sim_path" -K 2>/dev/null | sed -n 's/^sim\.properties\.operator-code *: *//p')
+	fi
+	[ -n "$mccmnc" ] && [ "$mccmnc" != "--" ] || return 0
+	if [ "$mccmnc" = "$last_apn_mccmnc" ] && nmcli -t -f NAME con show 2>/dev/null | grep -qx 'Mobile data'; then
+		return 0
+	fi
+	apn=$(python3 - "$mccmnc" <<'PY' 2>/dev/null
+import sys, xml.etree.ElementTree as ET
+code = sys.argv[1].strip()
+# Well-known Indonesian defaults + fallback lookup in mobile-broadband-provider-info
+known = {
+    "51010": "internet",
+    "51001": "indosatgprs",
+    "51021": "indosatgprs",
+    "51011": "internet",
+    "51008": "axis",
+    "51089": "3data",
+    "51009": "smartfren4g",
+    "51028": "smartfren4g",
+}
+if code in known:
+    print(known[code])
+    sys.exit(0)
+mcc, mnc = code[:3], code[3:]
+mnc_alt = mnc.lstrip("0") or mnc
+try:
+    tree = ET.parse("/usr/share/mobile-broadband-provider-info/serviceproviders.xml")
+    for prov in tree.findall(".//provider"):
+        for gsm in prov.findall("gsm"):
+            if any(nid.get("mcc") == mcc and (nid.get("mnc") == mnc or (nid.get("mnc", "").lstrip("0") or "") == mnc_alt) for nid in gsm.findall("network-id")):
+                apns = [a for a in gsm.findall("apn") if a.get("value", "").strip()]
+                inet = [a for a in apns if any(u.get("type") == "internet" for u in a.findall("usage"))]
+                pick = (inet or apns)
+                if pick:
+                    print(pick[0].get("value", "").strip())
+                    sys.exit(0)
+except Exception:
+    pass
+print("internet")
+PY
+	)
+	[ -n "$apn" ] || return 0
+	if nmcli -t -f NAME con show 2>/dev/null | grep -qx 'Mobile data'; then
+		cur_apn=$(nmcli -g gsm.apn con show 'Mobile data' 2>/dev/null || true)
+		cur_auto=$(nmcli -g gsm.auto-config con show 'Mobile data' 2>/dev/null || true)
+		[ "$cur_apn" = "$apn" ] && [ "$cur_auto" = no ] || nmcli con modify 'Mobile data' gsm.auto-config no gsm.apn "$apn" ipv4.method auto ipv6.method disabled connection.autoconnect yes >/dev/null 2>&1 || true
+	else
+		echo "$(date '+%F %T') provisioning auto APN '$apn' for $mccmnc -> 'Mobile data'"
+		nmcli con add type gsm ifname '*' con-name 'Mobile data' gsm.auto-config no apn "$apn" ipv4.method auto ipv6.method disabled connection.autoconnect yes >/dev/null 2>&1 || true
+	fi
+	last_apn_mccmnc=$mccmnc
+}
+
+has_ipa_net() {
+	[ -e /sys/class/net/rmnet_ipa0 ] || ls -d /sys/class/net/rmnet_data* >/dev/null 2>&1
+}
+
+uptime_sec() {
+	awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0
+}
+
+find_real_slot() {
+	printf '%s\n' "$1" | awk '
+		/Physical slot [0-9]+:/ {
+			slot = $3
+			sub(/:/, "", slot)
+			present = 0
+		}
+		/Card status: present/ {
+			present = 1
+		}
+		/ICCID:/ && present {
+			iccid = $2
+			if (first == "") first = slot
+			if (iccid !~ /^8999999999999999/ && real == "") real = slot
+		}
+		END {
+			if (real != "") print real
+			else if (first != "") print first
+		}
+	'
+}
+
+find_slot_aid() {
+	printf '%s\n' "$1" | awk -v target="$2" '
+		/^Slot \[/ {
+			s = $2
+			sub(/^\[/, "", s)
+			sub(/\]:$/, "", s)
+			in_slot = (s == target)
+			in_usim = 0
+		}
+		in_slot && /Application type:.*usim \(2\)/ {
+			in_usim = 1
+			next
+		}
+		in_slot && in_usim && /Application ID:/ {
+			want_aid = 1
+			next
+		}
+		want_aid {
+			gsub(/^[ \t]+|[ \t]+$/, "", $0)
+			print $0
+			exit
+		}
+	'
+}
+
+ensure_sim_and_mode() {
+	qmicli --silent -pd qrtr://0 --dms-noop >/dev/null 2>&1 || return 1
+
+	prefs=$(qmicli -pd qrtr://0 --nas-get-system-selection-preference 2>/dev/null || true)
+	if has_ipa_net; then
+		if [ -z "$prefs" ] || ! printf '%s\n' "$prefs" | grep -q "Mode preference:.*lte"; then
+			echo "$(date '+%F %T') IPA net detected; restoring gsm|umts|lte mode"
+			qmicli -pd qrtr://0 --dms-set-operating-mode=low-power >/dev/null 2>&1 || true
+			sleep 1
+			qmicli -pd qrtr://0 --nas-set-system-selection-preference='gsm|umts|lte' >/dev/null 2>&1 || true
+			sleep 1
+		fi
+	else
+		if [ -z "$prefs" ] || printf '%s\n' "$prefs" | grep -q "Mode preference:.*lte"; then
+			echo "$(date '+%F %T') forcing gsm|umts mode to avoid LTE IPA crash"
+			qmicli -pd qrtr://0 --dms-set-operating-mode=low-power >/dev/null 2>&1 || true
+			sleep 1
+			qmicli -pd qrtr://0 --nas-set-system-selection-preference='gsm|umts' >/dev/null 2>&1 || true
+			sleep 1
+		fi
+	fi
+
+	slots=$(qmicli -pd qrtr://0 --uim-get-slot-status 2>/dev/null) || return 1
+	slot=$(find_real_slot "$slots")
+	[ -n "$slot" ] || return 1
+
+	cards=$(qmicli -pd qrtr://0 --uim-get-card-status 2>/dev/null) || return 1
+	aid=$(find_slot_aid "$cards" "$slot")
+	[ -n "$aid" ] || return 1
+
+	primary_gw=$(printf '%s\n' "$cards" | sed -n 's/^[ \t]*Primary GW:[ \t]*//p' | head -n1)
+	if ! printf '%s\n' "$primary_gw" | grep -q "slot '$slot'"; then
+		echo "$(date '+%F %T') provisioning real USIM on slot $slot ($aid)"
+		if [ "$primary_gw" != "session doesn't exist" ]; then
+			qmicli -pd qrtr://0 --uim-change-provisioning-session='activate=no,session-type=primary-gw-provisioning' >/dev/null 2>&1 || true
+		fi
+		qmicli -pd qrtr://0 --uim-change-provisioning-session="slot=$slot,activate=yes,session-type=primary-gw-provisioning,aid=$aid" >/dev/null 2>&1 || true
+	fi
+
+	opmode=$(qmicli -pd qrtr://0 --dms-get-operating-mode 2>/dev/null || true)
+	case "$opmode" in
+		*"'shutting-down'"*|*"'low-power'"*|*"'offline'"*)
+			qmicli -pd qrtr://0 --dms-set-operating-mode=online >/dev/null 2>&1 || true
+			;;
+	esac
+
+	return 0
+}
+
+if [ "${1:-}" = "--once" ]; then
+	[ -e "$FLAG" ] && exit 0
+	i=0
+	while [ "$i" -lt 25 ]; do
+		if ensure_sim_and_mode; then
+			echo "$(date '+%F %T') pre-start modem setup complete (slot=$slot)"
+			exit 0
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	echo "$(date '+%F %T') pre-start modem setup timed out; continuing in background"
+	exit 0
+fi
+
+while true; do
+	info=$(mmcli -m any -K 2>/dev/null)
+	state=$(printf '%s\n' "$info" | sed -n 's/^modem\.generic\.state  *: *//p')
+	power=$(printf '%s\n' "$info" | sed -n 's/^modem\.generic\.power-state  *: *//p')
+	modes=$(printf '%s\n' "$info" | sed -n 's/^modem\.generic\.current-modes  *: *//p')
+	if [ "$state" != "$last" ]; then
+		echo "$(date '+%F %T') modem: ${state:-not found}"
+		last=$state
+	fi
+	if [ -e "$FLAG" ]; then
+		case "$state" in
+			enabled|searching|registered|connecting|connected) mmcli -m any --disable ;;
+			disabled) [ "$power" = low ] || mmcli -m any --set-power-state-low ;;
+		esac
+	else
+		if [ -z "$state" ] || [ "$state" = failed ]; then
+			ensure_sim_and_mode || true
+			if [ "$state" = failed ]; then
+				now=$(uptime_sec)
+				if [ $((now - last_reprobe)) -ge 45 ]; then
+					echo "$(date '+%F %T') modem stalled in failed state; restarting ModemManager to reprobe"
+					last_reprobe=$now
+					killall -TERM ModemManager 2>/dev/null || true
+				fi
+			elif [ -z "$state" ] && [ -e /sys/class/net/rmnet_ipa0 ]; then
+				now=$(uptime_sec)
+				if [ $((now - last_reprobe)) -ge 30 ]; then
+					last_reprobe=$now
+					pidof ModemManager >/dev/null 2>&1 || rc-service -s modemmanager start >/dev/null 2>&1 || true
+				fi
+			fi
+		else
+			if has_ipa_net; then
+				case "$modes" in
+					*4g*) ;;
+					*)
+						if [ -n "$modes" ]; then
+							echo "$(date '+%F %T') IPA net active; allowing 2g|3g|4g (was: $modes)"
+							mmcli -m any --set-allowed-modes='2g|3g|4g' --set-preferred-mode='4g' >/dev/null 2>&1 || true
+						fi
+						;;
+				esac
+				if [ "$state" = disabled ]; then
+					mmcli -m any --enable >/dev/null 2>&1 || true
+					mmcli -m any --set-allowed-modes='2g|3g|4g' --set-preferred-mode='4g' >/dev/null 2>&1 || true
+				fi
+			else
+				case "$modes" in
+					*4g*)
+						echo "$(date '+%F %T') locking ModemManager allowed modes to 2g|3g (was: $modes)"
+						mmcli -m any --set-allowed-modes='2g|3g' --set-preferred-mode='3g' >/dev/null 2>&1 || true
+						;;
+				esac
+				if [ "$state" = disabled ]; then
+					mmcli -m any --enable >/dev/null 2>&1 || true
+					mmcli -m any --set-allowed-modes='2g|3g' --set-preferred-mode='3g' >/dev/null 2>&1 || true
+				fi
+			fi
+			ensure_apn
+		fi
+	fi
+	if [ ! -e "$FLAG" ] && { [ "$state" != registered ] || { ! has_ipa_net && printf '%s\n' "$modes" | grep -q '4g'; }; }; then
+		sleep 3
+	else
+		sleep 15
+	fi
+done

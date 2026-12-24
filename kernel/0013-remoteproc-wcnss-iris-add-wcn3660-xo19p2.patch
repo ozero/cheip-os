@@ -1,0 +1,38 @@
+diff --git a/drivers/remoteproc/qcom_wcnss_iris.c b/drivers/remoteproc/qcom_wcnss_iris.c
+index 2b52b40..98afa2a 100644
+--- a/drivers/remoteproc/qcom_wcnss_iris.c
++++ b/drivers/remoteproc/qcom_wcnss_iris.c
+@@ -55,6 +55,25 @@ static const struct iris_data wcn3660_data = {
+ 	.use_48mhz_xo = true,
+ };
+ 
++/*
++ * Cheip OS, Lumia 830 candidate (HYPOTHESIS, not proven on the phone).
++ * Chip family "3660" (RF_IRIS_WCN3660: 2.4 + 5 GHz) but the 19.2 MHz crystal
++ * clock, like the Lumia 735 that works. Rails follow the Windows ACPI power
++ * votes of the 830 (\_SB.RIVA): LDO10 1.8 V, LDO24 1.3 V, LDO16 3.0 V,
++ * LDO8/LDO13 1.8 V. The digital rail 1.8 V is the one from the wcn3620/3680
++ * tables; the Windows file has no 1.2 V vote, which is what wcn3660_data uses.
++ */
++static const struct iris_data wcn3660_xo19p2_data = {
++	.vregs = (struct wcnss_vreg_info[]) {
++		{ "vddxo",  1800000, 1800000, 10000 },
++		{ "vddrfa", 1300000, 1300000, 100000 },
++		{ "vddpa",  2900000, 3000000, 515000 },
++		{ "vdddig", 1800000, 1800000, 10000 },
++	},
++	.num_vregs = 4,
++	.use_48mhz_xo = false,
++};
++
+ static const struct iris_data wcn3680_data = {
+ 	.vregs = (struct wcnss_vreg_info[]) {
+ 		{ "vddxo",  1800000, 1800000, 10000 },
+@@ -95,6 +114,7 @@ void qcom_iris_disable(struct qcom_iris *iris)
+ }
+ 
+ static const struct of_device_id iris_of_match[] = {
++	{ .compatible = "qcom,wcn3660-xo19p2", .data = &wcn3660_xo19p2_data },
+ 	{ .compatible = "qcom,wcn3620", .data = &wcn3620_data },
+ 	{ .compatible = "qcom,wcn3660", .data = &wcn3660_data },
+ 	{ .compatible = "qcom,wcn3660b", .data = &wcn3680_data },

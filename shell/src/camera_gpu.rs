@@ -628,6 +628,7 @@ struct PreviewGpuState {
     u_tex: i32,
     u_rot: i32,
     u_mirror: i32,
+    u_zoom: i32,
     vbo: u32,
     fbo: u32,
     out_tex: [u32; 2],
@@ -646,9 +647,12 @@ attribute vec2 a_pos;
 varying vec2 v_uv;
 uniform int u_rot;
 uniform int u_mirror;
+uniform float u_zoom;
 void main() {
     // Output FBO uses TopLeft origin (y=-1 -> top row 0, y=+1 -> bottom row H-1)
     vec2 o = vec2(a_pos.x * 0.5 + 0.5, a_pos.y * 0.5 + 0.5);
+    // digital zoom: only the middle of the frame, stretched over the output
+    o = (o - 0.5) / u_zoom + 0.5;
     if (u_mirror != 0) { o.x = 1.0 - o.x; }
     vec2 uv;
     if (u_rot == 90) {
@@ -769,12 +773,14 @@ pub fn render_preview_frame(frame: GpuPreviewFrame) -> Option<(NonZeroU32, u32, 
                 let u_tex = (f.gl_get_uniform_location)(prog, c"u_tex".as_ptr());
                 let u_rot = (f.gl_get_uniform_location)(prog, c"u_rot".as_ptr());
                 let u_mirror = (f.gl_get_uniform_location)(prog, c"u_mirror".as_ptr());
+                let u_zoom = (f.gl_get_uniform_location)(prog, c"u_zoom".as_ptr());
                 *opt = Some(PreviewGpuState {
                     dpy,
                     prog,
                     u_tex,
                     u_rot,
                     u_mirror,
+                    u_zoom,
                     vbo,
                     fbo,
                     out_tex: [0, 0],
@@ -854,6 +860,7 @@ pub fn render_preview_frame(frame: GpuPreviewFrame) -> Option<(NonZeroU32, u32, 
             (f.gl_uniform1i)(st.u_tex, 0);
             (f.gl_uniform1i)(st.u_rot, rot_m as i32);
             (f.gl_uniform1i)(st.u_mirror, i32::from(frame.mirror));
+            (f.gl_uniform1f)(st.u_zoom, crate::camera::zoom() as f32 / 100.0);
             (f.gl_bind_buffer)(GL_ARRAY_BUFFER, st.vbo);
             (f.gl_enable_vertex_attrib_array)(0);
             (f.gl_vertex_attrib_pointer)(0, 2, GL_FLOAT, GL_FALSE, 0, std::ptr::null());

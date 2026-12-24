@@ -1,0 +1,41 @@
+{
+  "name": "Pantech Vega Pop-Up Note (IM-A920S)",
+  "codename": "pantech-ef65s",
+  "arch": "armv7",
+  "pmos_device": "pantech-ef65s",
+  "status": "port",
+  "maintainer": "akhoa1410",
+  "tested": "0.6.40",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "headphone-jack",
+    "sensors",
+    "rotation",
+    "vibration",
+    "charging",
+    "battery",
+    "usb",
+    "emmc",
+    "modem",
+    "power-key",
+    "volume-keys",
+    "home-key",
+    "touch-keys",
+    "flashlight"
+  ],
+  "known_issues": [
+    "the Cheip OS Mobile data switch runs 'nmcli radio wwan off', which also turns the modem off (no calls, no SMS) until WWAN is on again"
+  ],
+  "missing": [
+    "camera",
+    "gps",
+    "suspend"
+  ],
+  "install": "emmc",
+  "notes": "MSM8974AA (Snapdragon 800, 4x Krait 400, 32-bit armv7), 2 GB RAM, 16 GB eMMC, Adreno 330, 1080x1920 R63311 IPS/LCD panel. lk2nd-msm8974 sits in the boot partition; the Cheip OS rootfs image goes to userdata (from TWRP). Audio runs over WCD9320 (Taiko) + QDSP6 (MultiMedia1 for speaker/earpiece/headphones playback, MultiMedia2 for main handset ADC3 mic on MICBIAS3). Bluetooth scans devices, pm8xxx vibrator works, and iio-sensor-proxy reads ADSP qcom-smgr sensors (accel/gyro/mag/prox) with auto-rotation. ModemManager (/Modem/0) detects every modem port (wwan0qmi0 QMI, wwan0at0/wwan0at1 AT, wwan0-wwan7 net), reads the VN MobiFone SIM, registers on home LTE (operator 45201) and brings mobile data up. Keep the WWAN radio on ('nmcli radio wwan on'): NetworkManager disables the whole modem when the radio is off, so calls and SMS stop too. Do not install an LD_PRELOAD ModemManager quirk here (a broken hand-made one left the modem disabled); the stock modemmanager/modemmanager-openrc packages are enough. The modem reports GPS (gps-raw, gps-nmea and agps over QMI), but a fix has not been seen outdoors yet. The kernel only offers s2idle (`mem_sleep` is `[s2idle]`, CPU idle states WFI and cpu-spc) and the device package ships `/usr/libexec/cheip/cheip-sleep` for the automatic sleep, which still needs a test on the phone."
+}

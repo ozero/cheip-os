@@ -9,8 +9,68 @@
 //! JPEG in ~/Pictures.
 //! Video: the same preview with a second branch to H.264 + AAC in MP4, in
 //! ~/Videos.
+//!
+//! A camera with its own ISP that libcamera has no pipeline for (the
+//! Galaxy S4's m10mo gives finished NV21 frames on a plain capture node) is
+//! read with v4l2src instead: the device names that node in its shell.env
+//! with CHEIP_CAMERA_DEV, for its rear camera (and CHEIP_CAMERA_ROTATE,
+//! degrees clockwise, when its frames do not come the way the device tree
+//! rotation says). CHEIP_CAMERA_TURN=90, 180 or 270 turns the pictures of
+//! every camera that much more, clockwise.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Current digital zoom percentage (100 = 1x, 200 = 2x, 400 = 4x)
+static ZOOM_PCT: AtomicU32 = AtomicU32::new(100);
+
+pub fn set_zoom(pct: u32) {
+    ZOOM_PCT.store(pct.clamp(100, 400), Ordering::Relaxed);
+}
+
+pub fn zoom() -> u32 {
+    ZOOM_PCT.load(Ordering::Relaxed)
+}
+
+/// Center-crop RGBA buffer by `zoom_pct` percent (>= 100) for crisp digital zoom
+pub fn apply_zoom_rgba(w: u32, h: u32, rgba: Vec<u8>, zoom_pct: u32) -> (u32, u32, Vec<u8>) {
+    apply_zoom_bpp(w, h, rgba, zoom_pct, 4)
+}
+
+/// The same for packed RGB8, the photos of the raw path
+pub fn apply_zoom_rgb(w: u32, h: u32, rgb: Vec<u8>, zoom_pct: u32) -> (u32, u32, Vec<u8>) {
+    apply_zoom_bpp(w, h, rgb, zoom_pct, 3)
+}
+
+/// A point on the zoomed picture (0..1), on the whole frame
+pub fn unzoom(x: f32, y: f32, zoom_pct: u32) -> (f32, f32) {
+    let z = 100.0 / zoom_pct.max(100) as f32;
+    (0.5 + (x - 0.5) * z, 0.5 + (y - 0.5) * z)
+}
+
+fn apply_zoom_bpp(w: u32, h: u32, rgba: Vec<u8>, zoom_pct: u32, bpp: usize) -> (u32, u32, Vec<u8>) {
+    if zoom_pct <= 100 || w < 8 || h < 8 {
+        return (w, h, rgba);
+    }
+    let nw = ((w * 100 / zoom_pct) & !1).max(2);
+    let nh = ((h * 100 / zoom_pct) & !1).max(2);
+    if nw >= w || nh >= h {
+        return (w, h, rgba);
+    }
+    let x0 = ((w - nw) / 2) as usize;
+    let y0 = ((h - nh) / 2) as usize;
+    let src_stride = w as usize * bpp;
+    let dst_stride = nw as usize * bpp;
+    let mut out = vec![0u8; dst_stride * nh as usize];
+    for y in 0..nh as usize {
+        let s = (y0 + y) * src_stride + x0 * bpp;
+        let d = y * dst_stride;
+        if let Some(slice) = rgba.get(s..s + dst_stride) {
+            out[d..d + dst_stride].copy_from_slice(slice);
+        }
+    }
+    (nw, nh, out)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CamInfo {
@@ -23,6 +83,8 @@ pub struct CamInfo {
     pub model: String,
     /// Largest frame the sensor gives (0 when unknown)
     pub max: (u32, u32),
+    /// A V4L2 capture node read directly, without libcamera (CHEIP_CAMERA_DEV)
+    pub dev: Option<String>,
 }
 
 impl CamInfo {
@@ -70,11 +132,35 @@ pub fn list() -> Vec<CamInfo> {
         } else {
             max_size(&Path::new("/dev").join(&name)).unwrap_or((0, 0))
         };
-        out.push(CamInfo { id, front: orient == 0, rotation: read_u32(&node.join("rotation")).unwrap_or(0) % 360, model, max });
+        out.push(CamInfo { id, front: orient == 0, rotation: read_u32(&node.join("rotation")).unwrap_or(0) % 360, model, max, dev: None });
+    }
+    // Where the pictures of every camera come out turned (#265: the device
+    // tree's degrees are counter-clockwise, and some ports already make up for
+    // it in their own), the device's shell.env adds the degrees missing
+    if let Some(t) = std::env::var("CHEIP_CAMERA_TURN").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        for c in &mut out {
+            c.rotation = turned(c.rotation, t);
+        }
     }
     let rank = |c: &CamInfo| (c.front, c.lens_label() != "1×", c.id.clone());
     out.sort_by_key(rank);
+    if let Some(dev) = std::env::var("CHEIP_CAMERA_DEV").ok().filter(|d| !d.is_empty() && Path::new(d).exists()) {
+        if let Some(c) = out.iter_mut().find(|c| !c.front) {
+            c.dev = Some(dev);
+            // the module's ISP may already turn the frames: then the device
+            // tree rotation (calibrated for libcamera) is off, and the device
+            // gives the right one, degrees clockwise
+            if let Some(r) = std::env::var("CHEIP_CAMERA_ROTATE").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+                c.rotation = r % 360 / 90 * 90;
+            }
+        }
+    }
     out
+}
+
+/// Degrees clockwise, plus a quarter, half or three quarter turn
+fn turned(rotation: u32, by: u32) -> u32 {
+    (rotation + by % 360 / 90 * 90) % 360
 }
 
 /// A big-endian u32 device tree property
@@ -155,6 +241,47 @@ pub fn flip_method(deg: u32, mirror: bool) -> &'static str {
         (180, true) => "vertical-flip",
         _ => "upper-right-diagonal",
     }
+}
+
+/// Turn an RGBA frame `deg` clockwise, then mirror it left-right if asked.
+/// In small squares: a quarter turn that walks whole lines misses the cache
+/// at every pixel, and on a slow CPU that alone held the preview at 4 fps.
+pub fn turn(w: u32, h: u32, rgba: Vec<u8>, deg: u32, mirror: bool) -> (u32, u32, Vec<u8>) {
+    let deg = deg % 360;
+    let (sw, sh) = (w as usize, h as usize);
+    if (deg == 0 && !mirror) || sw == 0 || sh == 0 || rgba.len() != sw * sh * 4 {
+        return (w, h, rgba);
+    }
+    let (dw, dh) = if deg == 90 || deg == 270 { (sh, sw) } else { (sw, sh) };
+    // the source pixel of the top left corner, and the steps from there to
+    // the next one on the right and to the one below
+    let (iw, ih) = (sw as isize, sh as isize);
+    let (mut first, mut right, down) = match deg {
+        90 => ((ih - 1) * iw, -iw, 1),
+        180 => (ih * iw - 1, -1, -iw),
+        270 => (iw - 1, iw, -1),
+        _ => (0, 1, iw),
+    };
+    if mirror {
+        first += right * (dw as isize - 1);
+        right = -right;
+    }
+    let mut out = vec![0u8; rgba.len()];
+    const B: usize = 16;
+    for by in (0..dh).step_by(B) {
+        for bx in (0..dw).step_by(B) {
+            let ex = (bx + B).min(dw);
+            for y in by..(by + B).min(dh) {
+                let mut from = first + right * bx as isize + down * y as isize;
+                for px in out[(y * dw + bx) * 4..(y * dw + ex) * 4].chunks_exact_mut(4) {
+                    let i = from as usize * 4;
+                    px.copy_from_slice(&rgba[i..i + 4]);
+                    from += right;
+                }
+            }
+        }
+    }
+    (dw as u32, dh as u32, out)
 }
 
 /// ~/Pictures/IMG_20261207_153012.jpg (a _2, _3... when taken in the same second)
@@ -686,7 +813,7 @@ pub use real::{Preview, Rec, Still};
 
 #[cfg(feature = "native")]
 mod real {
-    use super::{flip_method, CamInfo};
+    use super::{flip_method, turn, CamInfo};
     use crate::media;
     use gstreamer as gst;
     use gstreamer::prelude::*;
@@ -699,6 +826,12 @@ mod real {
     }
 
     fn source(cam: &CamInfo) -> Result<gst::Element, String> {
+        if let Some(dev) = &cam.dev {
+            // the ISP's own format, scaled and converted on all the cores
+            // (one core does ~8 fps at 1440x1080 on a Krait)
+            let desc = format!("v4l2src device={dev} ! videoscale n-threads=4 ! videoconvert n-threads=4");
+            return gst::parse::bin_from_description(&desc, true).map(|b| b.upcast()).map_err(|e| format!("camera {dev}: {e}"));
+        }
         let src = make("libcamerasrc")?;
         src.set_property("camera-name", &cam.id);
         Ok(src)
@@ -762,6 +895,11 @@ mod real {
         {
             if let Some(nodes) = raw_nodes(cam) {
                 let recording = rec.is_some();
+                // the GPU preview zooms while it draws (camera_gpu)
+                let on_frame = move |w: u32, h: u32, data: Vec<u8>| {
+                    let (w, h, data) = super::apply_zoom_rgba(w, h, data, super::zoom());
+                    on_frame(w, h, data)
+                };
                 let raw = crate::camera_raw::Preview::start(&nodes?, rot, mirror, rec, on_frame)?;
                 return Ok(Preview { pipe: None, raw: Some(raw), recording, started: Instant::now() });
             }
@@ -772,10 +910,12 @@ mod real {
             let src = source(cam)?;
             let caps = make("capsfilter")?;
             caps.set_property("caps", rgba_caps(1280, 960));
-            let flip = make("videoflip")?;
-            flip.set_property_from_str("method", flip_method(rot, mirror));
-            let sink = appsink(on_frame);
-            pipe.add_many([&src, &caps, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+            let sink = appsink(move |w, h, data| {
+                let (w, h, data) = turn(w, h, data, rot, mirror);
+                let (zw, zh, zdata) = super::apply_zoom_rgba(w, h, data, super::zoom());
+                on_frame(zw, zh, zdata)
+            });
+            pipe.add_many([&src, &caps, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             let recording = rec.is_some();
             if let Some(r) = rec {
                 let tee = make("tee")?;
@@ -789,19 +929,47 @@ mod real {
                 let vflip = make("videoflip")?;
                 vflip.set_property_from_str("method", flip_method(r.rot, false));
                 let conv = make("videoconvert")?;
+                if conv.find_property("n-threads").is_some() {
+                    conv.set_property("n-threads", 4u32);
+                }
                 let i420 = make("capsfilter")?;
                 i420.set_property("caps", gst::Caps::builder("video/x-raw").field("format", "I420").build());
+                let q_enc = make("queue")?;
+                q_enc.set_property("max-size-time", 2_000_000_000u64);
+                q_enc.set_property("max-size-buffers", 0u32);
+                q_enc.set_property("max-size-bytes", 0u32);
                 let enc = make("openh264enc")?;
-                enc.set_property("bitrate", 8_000_000u32);
+                enc.set_property("bitrate", 6_000_000u32);
                 enc.set_property_from_str("complexity", "low");
+                let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(4);
+                if enc.find_property("multi-thread").is_some() {
+                    enc.set_property("multi-thread", cores as u32);
+                }
+                if enc.find_property("slice-mode").is_some() {
+                    enc.set_property_from_str("slice-mode", "auto");
+                }
+                if enc.find_property("usage-type").is_some() {
+                    enc.set_property_from_str("usage-type", "camera");
+                }
+                if enc.find_property("background-detection").is_some() {
+                    enc.set_property("background-detection", false);
+                }
+                if enc.find_property("adaptive-quantization").is_some() {
+                    enc.set_property("adaptive-quantization", false);
+                }
+                if enc.find_property("gop-size").is_some() {
+                    enc.set_property("gop-size", 30u32);
+                }
                 let parse = make("h264parse")?;
                 let mux = make("mp4mux")?;
                 let file = make("filesink")?;
                 file.set_property("location", r.path.to_string_lossy().to_string());
-                pipe.add_many([&tee, &q1, &q2, &vflip, &conv, &i420, &enc, &parse, &mux, &file]).map_err(|e| e.to_string())?;
+                pipe.add_many([&tee, &q1, &q2, &vflip, &conv, &i420, &q_enc, &enc, &parse, &mux, &file]).map_err(|e| e.to_string())?;
                 gst::Element::link_many([&src, &caps, &tee]).map_err(|e| e.to_string())?;
-                gst::Element::link_many([&tee, &q1, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
-                gst::Element::link_many([&tee, &q2, &vflip, &conv, &i420, &enc, &parse, &mux]).map_err(|e| e.to_string())?;
+                gst::Element::link_many([&tee, &q1, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+                // turned after the conversion: videoflip is several times
+                // faster on I420 planes than on RGBA
+                gst::Element::link_many([&tee, &q2, &conv, &i420, &vflip, &q_enc, &enc, &parse, &mux]).map_err(|e| e.to_string())?;
                 mux.link(&file).map_err(|e| e.to_string())?;
                 if r.audio {
                     let asrc = make("alsasrc")?;
@@ -815,7 +983,7 @@ mod real {
                     gst::Element::link_many([&asrc, &aconv, &ares, &acaps, &aq, &aenc, &mux]).map_err(|e| e.to_string())?;
                 }
             } else {
-                gst::Element::link_many([&src, &caps, &flip, sink.upcast_ref()]).map_err(|e| e.to_string())?;
+                gst::Element::link_many([&src, &caps, sink.upcast_ref()]).map_err(|e| e.to_string())?;
             }
             pipe.set_state(gst::State::Playing).map_err(|e| format!("camera did not start: {e}"))?;
             Ok(Preview { pipe: Some(pipe), raw: None, recording, started: Instant::now() })
@@ -894,6 +1062,10 @@ mod real {
                 return Err("GStreamer not available".into());
             }
             let (mw, mh) = if cam.max.0 > 0 { cam.max } else { (1280, 960) };
+            if cam.dev.is_some() {
+                // a camera with its own ISP gives its full size as it is
+                return Self::try_size(cam, mw, mh, settle);
+            }
             // the software ISP leaves a few columns out at the edge: try the
             // sensor's size less 8, then smaller steps
             let mut last_err = String::new();
@@ -967,6 +1139,7 @@ mod real {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::imageops::{flip_horizontal, rotate180, rotate270, rotate90};
 
     #[test]
     fn exif_app1_has_valid_header_and_orientation() {
@@ -1021,5 +1194,75 @@ mod tests {
         assert_eq!((tw, th), (160, 120));
         assert_eq!(rgba.len(), (tw * th * 4) as usize);
         assert_eq!(&rgba[0..4], &[40, 120, 200, 255]);
+    }
+
+    #[test]
+    fn a_device_can_turn_its_cameras() {
+        // the Pixel 3a XL: rear 90 and front 270, both upside down (#265)
+        assert_eq!((turned(90, 180), turned(270, 180)), (270, 90));
+        assert_eq!((turned(90, 0), turned(0, 450)), (90, 90));
+    }
+
+    #[test]
+    fn turn_matches_the_image_crate() {
+        // sizes that do not fill the last square
+        for (w, h) in [(37u32, 21u32), (16, 48), (1, 5)] {
+            let src = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([x as u8, y as u8, (x * y) as u8, 255]));
+            for deg in [0, 90, 180, 270] {
+                for mirror in [false, true] {
+                    let want = match deg {
+                        90 => rotate90(&src),
+                        180 => rotate180(&src),
+                        270 => rotate270(&src),
+                        _ => src.clone(),
+                    };
+                    let want = if mirror { flip_horizontal(&want) } else { want };
+                    let (gw, gh, got) = turn(w, h, src.clone().into_raw(), deg, mirror);
+                    assert_eq!((gw, gh), want.dimensions(), "{w}x{h} {deg} {mirror}");
+                    assert_eq!(got, want.into_raw(), "{w}x{h} {deg} {mirror}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turn_leaves_a_bad_frame_alone() {
+        assert_eq!(turn(4, 4, vec![1, 2, 3], 90, false), (4, 4, vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn apply_zoom_rgba_noop_and_center_crop() {
+        let mut src = Vec::with_capacity(8 * 8 * 4);
+        for y in 0..8u8 {
+            for x in 0..8u8 {
+                src.extend_from_slice(&[x, y, 0, 255]);
+            }
+        }
+        assert_eq!(super::apply_zoom_rgba(8, 8, src.clone(), 100), (8, 8, src.clone()));
+        let (zw, zh, cropped) = super::apply_zoom_rgba(8, 8, src, 200);
+        assert_eq!((zw, zh), (4, 4));
+        // Top-left pixel of 4x4 center crop from 8x8 is (x=2, y=2)
+        assert_eq!(&cropped[0..4], &[2, 2, 0, 255]);
+        // Bottom-right pixel of 4x4 center crop from 8x8 is (x=5, y=5)
+        let last = (4 * 4 - 1) * 4;
+        assert_eq!(&cropped[last..last + 4], &[5, 5, 0, 255]);
+    }
+
+    #[test]
+    fn zoom_rgb_takes_the_same_middle_as_rgba() {
+        let rgba: Vec<u8> = (0..16u8 * 12).flat_map(|i| [i, i / 2, 255 - i, 255]).collect();
+        let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let (w, h, a) = apply_zoom_rgba(16, 12, rgba, 200);
+        let (w3, h3, b) = apply_zoom_rgb(16, 12, rgb.clone(), 200);
+        assert_eq!((w, h), (w3, h3));
+        assert_eq!(b, a.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<u8>>());
+        assert_eq!(apply_zoom_rgb(16, 12, rgb.clone(), 100), (16, 12, rgb));
+    }
+
+    #[test]
+    fn a_tap_on_the_zoomed_picture_is_nearer_the_middle() {
+        assert_eq!(unzoom(0.0, 1.0, 100), (0.0, 1.0));
+        assert_eq!(unzoom(0.0, 1.0, 200), (0.25, 0.75));
+        assert_eq!(unzoom(0.5, 0.5, 400), (0.5, 0.5));
     }
 }

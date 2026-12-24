@@ -1,0 +1,3653 @@
+diff --git a/arch/arm64/boot/dts/qcom/sdm660-xiaomi-lavender-common.dtsi b/arch/arm64/boot/dts/qcom/sdm660-xiaomi-lavender-common.dtsi
+index a5312fbc3..282d7a561 100644
+--- a/arch/arm64/boot/dts/qcom/sdm660-xiaomi-lavender-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm660-xiaomi-lavender-common.dtsi
+@@ -1073,3 +1073,7 @@ reset-pins {
+ 		};
+ 	};
+ };
++
++&cpu_clock_osm {
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/qcom/sdm660.dtsi b/arch/arm64/boot/dts/qcom/sdm660.dtsi
+index 70505591f..b06dfb99b 100644
+--- a/arch/arm64/boot/dts/qcom/sdm660.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm660.dtsi
+@@ -38,6 +38,77 @@ cdsp_region: cdsp@94a00000 {
+ 			no-map;
+ 		};
+ 	};
++
++	cpu_pwr_sdm660_opp_table: opp-table-pwrcl {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-300000000 {
++			opp-hz = /bits/ 64 <300000000>;
++		};
++
++		opp-633600000 {
++			opp-hz = /bits/ 64 <633600000>;
++		};
++
++		opp-902400000 {
++			opp-hz = /bits/ 64 <902400000>;
++		};
++
++		opp-1113600000 {
++			opp-hz = /bits/ 64 <1113600000>;
++		};
++
++		opp-1401600000 {
++			opp-hz = /bits/ 64 <1401600000>;
++		};
++
++		opp-1536000000 {
++			opp-hz = /bits/ 64 <1536000000>;
++		};
++
++		opp-1747200000 {
++			opp-hz = /bits/ 64 <1747200000>;
++		};
++
++		opp-1843200000 {
++			opp-hz = /bits/ 64 <1843200000>;
++		};
++	};
++
++	cpu_perf_sdm660_opp_table: opp-table-perfcl {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-300000000 {
++			opp-hz = /bits/ 64 <300000000>;
++		};
++
++		opp-1113600000 {
++			opp-hz = /bits/ 64 <1113600000>;
++		};
++
++		opp-1401600000 {
++			opp-hz = /bits/ 64 <1401600000>;
++		};
++
++		opp-1747200000 {
++			opp-hz = /bits/ 64 <1747200000>;
++		};
++
++		opp-1958400000 {
++			opp-hz = /bits/ 64 <1958400000>;
++		};
++
++		opp-2150400000 {
++			opp-hz = /bits/ 64 <2150400000>;
++		};
++
++		opp-2208000000 {
++			opp-hz = /bits/ 64 <2208000000>;
++		};
++	};
++
+ };
+ 
+ &adreno_gpu {
+@@ -148,49 +219,57 @@ opp-19200000 {
+ &cpu0 {
+ 	compatible = "qcom,kryo260";
+ 	capacity-dmips-mhz = <1024>;
+-	/delete-property/ operating-points-v2;
++	clocks = <&cpu_clock_osm 1>;
++	operating-points-v2 = <&cpu_perf_sdm660_opp_table>;
+ };
+ 
+ &cpu1 {
+ 	compatible = "qcom,kryo260";
+ 	capacity-dmips-mhz = <1024>;
+-	/delete-property/ operating-points-v2;
++	clocks = <&cpu_clock_osm 1>;
++	operating-points-v2 = <&cpu_perf_sdm660_opp_table>;
+ };
+ 
+ &cpu2 {
+ 	compatible = "qcom,kryo260";
+ 	capacity-dmips-mhz = <1024>;
+-	/delete-property/ operating-points-v2;
++	clocks = <&cpu_clock_osm 1>;
++	operating-points-v2 = <&cpu_perf_sdm660_opp_table>;
+ };
+ 
+ &cpu3 {
+ 	compatible = "qcom,kryo260";
+ 	capacity-dmips-mhz = <1024>;
+-	/delete-property/ operating-points-v2;
++	clocks = <&cpu_clock_osm 1>;
++	operating-points-v2 = <&cpu_perf_sdm660_opp_table>;
+ };
+ 
+ &cpu4 {
+ 	compatible = "qcom,kryo260";
+ 	capacity-dmips-mhz = <640>;
+-	/delete-property/ operating-points-v2;
++	clocks = <&cpu_clock_osm 0>;
++	operating-points-v2 = <&cpu_pwr_sdm660_opp_table>;
+ };
+ 
+ &cpu5 {
+ 	compatible = "qcom,kryo260";
+ 	capacity-dmips-mhz = <640>;
+-	/delete-property/ operating-points-v2;
++	clocks = <&cpu_clock_osm 0>;
++	operating-points-v2 = <&cpu_pwr_sdm660_opp_table>;
+ };
+ 
+ &cpu6 {
+ 	compatible = "qcom,kryo260";
+ 	capacity-dmips-mhz = <640>;
+-	/delete-property/ operating-points-v2;
++	clocks = <&cpu_clock_osm 0>;
++	operating-points-v2 = <&cpu_pwr_sdm660_opp_table>;
+ };
+ 
+ &cpu7 {
+ 	compatible = "qcom,kryo260";
+ 	capacity-dmips-mhz = <640>;
+-	/delete-property/ operating-points-v2;
++	clocks = <&cpu_clock_osm 0>;
++	operating-points-v2 = <&cpu_pwr_sdm660_opp_table>;
+ };
+ 
+ &gcc {
+@@ -308,6 +387,118 @@ &mmcc {
+ };
+ 
+ &soc {
++	cpu_clock_osm: clock-controller@179c0000 {
++		compatible = "qcom,sdm660-cpu-clock-osm";
++		reg = <0x179c0000 0x4000>,	/* osm - shared by both clusters */
++		      <0x17916000 0x1000>,	/* pwrcl_pll */
++		      <0x17816000 0x1000>,	/* perfcl_pll */
++		      <0x179d1000 0x1000>,	/* apcs_common */
++		      <0x00784130 0x8>,		/* pwrcl_efuse (QFPROM) */
++		      <0x00784130 0x8>,		/* perfcl_efuse (QFPROM) */
++		      <0x179c8000 0x4000>,	/* pwrcl_cprh */
++		      <0x179c4000 0x4000>,	/* perfcl_cprh */
++		      <0x00784000 0x1000>,	/* cprh_fuse (QFPROM) */
++		      <0x17912000 0x1000>,	/* pwrcl_saw (L2 SAW4 v4.1) */
++		      <0x17812000 0x1000>;	/* perfcl_saw (L2 SAW4 v4.1) */
++		reg-names = "osm", "pwrcl_pll", "perfcl_pll",
++			    "apcs_common", "pwrcl_efuse", "perfcl_efuse",
++			    "pwrcl_cprh", "perfcl_cprh", "cprh_fuse",
++			    "pwrcl_saw", "perfcl_saw";
++
++		clocks = <&gcc HMSS_GPLL0_CLK_SRC>,
++			 <&gcc GCC_HMSS_RBCPR_CLK>;
++		clock-names = "aux_clk", "cpr_clk";
++
++		#clock-cells = <1>;	/* 0 = pwrcl (cpu4-7), 1 = perfcl (cpu0-3) */
++
++		qcom,l-val-base        = <0x17916004 0x17816004>;
++		qcom,apcs-pll-user-ctl = <0x1791600c 0x1781600c>;
++		qcom,apcs-cfg-rcgr     = <0x17911054 0x17811054>;
++		qcom,apcs-cmd-rcgr     = <0x17911050 0x17811050>;
++		qcom,apcs-itm-present  = <0x179d143c 0x179d143c>;
++		qcom,apm-mode-ctl      = <0x179d0004 0x179d0010>;
++		qcom,apm-ctrl-status   = <0x179d000c 0x179d0018>;
++
++		qcom,pwrcl-speedbin0-v0 =
++			<   300000000 0x0004000f 0x01200020 0x1 1 >,
++			<   633600000 0x05040021 0x03200020 0x1 2 >,
++			<   902400000 0x0404002f 0x04260026 0x1 3 >,
++			<  1113600000 0x0404003a 0x052e002e 0x2 4 >,
++			<  1401600000 0x04040049 0x073a003a 0x2 5 >,
++			<  1536000000 0x04040050 0x08400040 0x2 6 >,
++			<  1747200000 0x0404005b 0x09480048 0x2 7 >,
++			<  1843200000 0x04040060 0x094c004c 0x3 8 >;
++
++		qcom,pwrcl-speedbin1-v0 =
++			<   300000000 0x0004000f 0x01200020 0x1 1 >,
++			<   633600000 0x05040021 0x03200020 0x1 2 >,
++			<   902400000 0x0404002f 0x04260026 0x1 3 >,
++			<  1113600000 0x0404003a 0x052e002e 0x2 4 >,
++			<  1401600000 0x04040049 0x073a003a 0x2 5 >,
++			<  1536000000 0x04040050 0x08400040 0x2 6 >,
++			<  1747200000 0x0404005b 0x09480048 0x2 7 >,
++			<  1843200000 0x04040060 0x094c004c 0x3 8 >;
++
++		qcom,pwrcl-speedbin3-v0 =
++			<   300000000 0x0004000f 0x01200020 0x1 1 >,
++			<   633600000 0x05040021 0x03200020 0x1 2 >,
++			<   902400000 0x0404002f 0x04260026 0x1 3 >,
++			<  1113600000 0x0404003a 0x052e002e 0x2 4 >,
++			<  1401600000 0x04040049 0x073a003a 0x2 5 >,
++			<  1536000000 0x04040050 0x08400040 0x2 6 >,
++			<  1612800000 0x04040054 0x09430043 0x2 7 >;
++
++		qcom,pwrcl-speedbin4-v0 =
++			<   300000000 0x0004000f 0x01200020 0x1 1 >,
++			<   633600000 0x05040021 0x03200020 0x1 2 >,
++			<   902400000 0x0404002f 0x04260026 0x1 3 >,
++			<  1113600000 0x0404003a 0x052e002e 0x2 4 >,
++			<  1401600000 0x04040049 0x073a003a 0x2 5 >,
++			<  1536000000 0x04040050 0x08400040 0x2 6 >,
++			<  1747200000 0x0404005b 0x09480048 0x2 7 >,
++			<  1843200000 0x04040060 0x094c004c 0x3 8 >;
++
++		qcom,perfcl-speedbin0-v0 =
++			<   300000000 0x0004000f 0x01200020 0x1 1 >,
++			<  1113600000 0x0404003a 0x052e002e 0x1 2 >,
++			<  1401600000 0x04040049 0x073a003a 0x2 3 >,
++			<  1747200000 0x0404005b 0x09480048 0x2 4 >,
++			<  1958400000 0x04040066 0x0a510051 0x2 5 >,
++			<  2150400000 0x04040070 0x0b590059 0x2 6 >,
++			<  2457600000 0x04040080 0x0c660066 0x3 7 >;
++
++		qcom,perfcl-speedbin1-v0 =
++			<   300000000 0x0004000f 0x01200020 0x1 1 >,
++			<  1113600000 0x0404003a 0x052e002e 0x1 2 >,
++			<  1401600000 0x04040049 0x073a003a 0x2 3 >,
++			<  1747200000 0x0404005b 0x09480048 0x2 4 >,
++			<  1958400000 0x04040066 0x0a510051 0x2 5 >,
++			<  2150400000 0x04040070 0x0b590059 0x2 6 >,
++			<  2208000000 0x04040073 0x0b5c005c 0x3 7 >;
++
++		qcom,perfcl-speedbin3-v0 =
++			<   300000000 0x0004000f 0x01200020 0x1 1 >,
++			<  1113600000 0x0404003a 0x052e002e 0x1 2 >,
++			<  1401600000 0x04040049 0x073a003a 0x2 3 >,
++			<  1747200000 0x0404005b 0x09480048 0x2 4 >,
++			<  1804800000 0x0404005e 0x094b004b 0x2 5 >;
++
++		qcom,perfcl-speedbin4-v0 =
++			<   300000000 0x0004000f 0x01200020 0x1 1 >,
++			<  1113600000 0x0404003a 0x052e002e 0x1 2 >,
++			<  1401600000 0x04040049 0x073a003a 0x2 3 >,
++			<  1747200000 0x0404005b 0x09480048 0x2 4 >,
++			<  1958400000 0x04040066 0x0a510051 0x2 5 >;
++
++		qcom,pwrcl-corner-uv =
++			<724000 724000 724000 788000 868000 1068000 1068000 1068000>;
++		qcom,perfcl-corner-uv =
++			<724000 724000 788000 868000 988000 988000 1068000>;
++
++		qcom,apm-threshold-voltage = <872000>;
++		status = "disabled";
++	};
++
+ 	cdsp_smmu: iommu@5180000 {
+ 		compatible = "qcom,sdm630-smmu-v2", "qcom,smmu-v2";
+ 		reg = <0x5180000 0x40000>;
+diff --git a/drivers/clk/qcom/Kconfig b/drivers/clk/qcom/Kconfig
+index 7d84c2f1d..dbcee1645 100644
+--- a/drivers/clk/qcom/Kconfig
++++ b/drivers/clk/qcom/Kconfig
+@@ -1781,4 +1781,11 @@ config SM_VIDEOCC_8450
+ 	  SM8450 or SM8475 devices.
+ 	  Say Y if you want to support video devices and functionality such as
+ 	  video encode/decode.
++
++config SDM_CPU_OSM_660
++	tristate "SDM660/636 CPU OSM clock controller"
++	depends on (ARM64 && QCOM_SCM) || COMPILE_TEST
++	help
++	  Support CPU frequency scaling on SDM660/636 (Kryo 260) via the
++	  OSM (Operating State Manager) and Open-Loop CPRh hardware blocks.
+ endif
+diff --git a/drivers/clk/qcom/Makefile b/drivers/clk/qcom/Makefile
+index 58f9a5eb6..14731a9d8 100644
+--- a/drivers/clk/qcom/Makefile
++++ b/drivers/clk/qcom/Makefile
+@@ -212,3 +212,4 @@ obj-$(CONFIG_SPMI_PMIC_CLKDIV) += clk-spmi-pmic-div.o
+ obj-$(CONFIG_KPSS_XCC) += kpss-xcc.o
+ obj-$(CONFIG_QCOM_HFPLL) += hfpll.o
+ obj-$(CONFIG_KRAITCC) += krait-cc.o
++obj-$(CONFIG_SDM_CPU_OSM_660)	+= clk-cpu-osm-sdm660.o
+diff --git a/drivers/clk/qcom/clk-cpu-osm-sdm660.c b/drivers/clk/qcom/clk-cpu-osm-sdm660.c
+new file mode 100644
+index 000000000..31f447575
+--- /dev/null
++++ b/drivers/clk/qcom/clk-cpu-osm-sdm660.c
+@@ -0,0 +1,1774 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * CPU clock/DVFS driver for the "OSM" (Operating State Manager) +
++ * Open-Loop CPRh hardware blocks on Qualcomm SDM660/636 (Kryo 260).
++ *
++ * Based on PR sdm660-mainline/linux#239 (Kulesha Evgeniy <voovdop@gmail.com>)
++ * with full SDM660 bring-up added from CAF clk-cpu-osm-660 / cprh-kbss:
++ *   - aux_clk (300 MHz) + cpr_clk (19.2 MHz) + osm_clk_src (200 MHz) setup
++ *   - Cycle counter enable & real hardware frequency verification log
++ *   - SPM CC hysteresis / ret-mapping policy, LLM DCVS disable, and all 6 FSMs
++ *   - Open-Loop CPRh QFPROM fuse decode + corner voltage programming (588..1068 mV)
++ */
++
++#include <linux/clk.h>
++#include <linux/clk-provider.h>
++#include <linux/delay.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/io.h>
++#include <linux/io-64-nonatomic-lo-hi.h>
++#include <linux/iopoll.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/pm_opp.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++
++#define OSM_TABLE_SIZE			40
++#define MAX_VIRTUAL_CORNER		(OSM_TABLE_SIZE - 1)
++#define OSM_SEQ_MINUS_ONE		0xff
++#define MAX_CORE_COUNT			4
++#define SINGLE_CORE			1
++#define CORE_COUNT_VAL(val)		(((val) & GENMASK(18, 16)) >> 16)
++
++#define BVAL(msb, lsb, val)		(((val) << (lsb)) & GENMASK((msb), (lsb)))
++
++#define ENABLE_REG			0x1004
++#define CC_ZERO_BEHAV_CTRL		0x100C
++#define SPM_CC_HYSTERESIS		0x101C
++#define SPM_CC_DCVS_DISABLE		0x1020
++#define SPM_CORE_RET_MAPPING		0x1024
++#define SPM_CC_CTRL			0x1028
++#define LLM_FREQ_VOTE_HYSTERESIS	0x102C
++#define LLM_VOLT_VOTE_HYSTERESIS	0x1030
++#define LLM_INTF_DCVS_DISABLE		0x1034
++
++#define PDN_FSM_CTRL_REG		0x1070
++#define CC_BOOST_TIMER_REG0		0x1074
++#define CC_BOOST_TIMER_REG1		0x1078
++#define CC_BOOST_TIMER_REG2		0x107C
++#define DCVS_BOOST_TIMER_REG0		0x1084
++#define DCVS_BOOST_TIMER_REG1		0x1088
++#define DCVS_BOOST_TIMER_REG2		0x108C
++#define PS_BOOST_TIMER_REG0		0x1094
++#define PS_BOOST_TIMER_REG1		0x1098
++#define PS_BOOST_TIMER_REG2		0x109C
++#define BOOST_PROG_SYNC_DELAY_REG	0x10A0
++#define DROOP_CTRL_REG			0x10A4
++#define DROOP_RELEASE_TIMER_CTRL	0x10A8
++#define DROOP_UNSTALL_TIMER_CTRL_REG	0x10AC
++#define DROOP_WAIT_TO_RELEASE_TIMER_CTRL0_REG	0x10B0
++#define DCVS_DROOP_TIMER_CTRL		0x10B8
++#define DROOP_PROG_SYNC_DELAY_REG	0x10BC
++#define OSM_PLL_SW_OVERRIDE_EN		0x10C0
++
++#define CC_BOOST_EN_MASK		BIT(0)
++#define PS_BOOST_EN_MASK		BIT(1)
++#define DCVS_BOOST_EN_MASK		BIT(2)
++#define PC_RET_EXIT_DROOP_EN_MASK	BIT(3)
++#define WFX_DROOP_EN_MASK		BIT(4)
++#define DCVS_DROOP_EN_MASK		BIT(5)
++#define PLL_SW_OVERRIDE_DROOP_EN	BIT(0)
++
++#define OSM_CLK_RATE_HZ			200000000ULL
++#define XO_CLK_RATE_HZ			19200000ULL
++#define PLL_WAIT_LOCK_TIME_NS		10000ULL
++#define SAFE_FREQ_WAIT_NS		5000ULL
++#define DEXT_DECREMENT_WAIT_NS		1000ULL
++
++#define INDEX_REG			0x1150
++#define FREQ_REG			0x1154
++#define VOLT_REG			0x1158
++#define OVERRIDE_REG			0x115C
++#define SPARE_REG			0x1164
++#define OSM_REG_SIZE			32
++
++#define OSM_CYCLE_COUNTER_CTRL_REG	0x1F00
++#define OSM_CYCLE_COUNTER_STATUS_REG	0x1F04
++#define OSM_CYCLE_COUNTER_USE_XO_EDGE_EN BIT(8)
++#define DCVS_PERF_STATE_DESIRED_REG	0x1F10
++#define SEQ_REG1_OFFSET			0x1048
++#define L_VAL(freq_data)		((freq_data) & GENMASK(7, 0))
++#define WDOG_DOMAIN_PSTATE_STATUS	0x1C00
++#define WDOG_PROGRAM_COUNTER		0x1C74
++#define TRACE_CTRL			0x1F38
++#define TRACE_CTRL_ENABLE_WDOG_STATUS	BIT(30)
++
++#define OSM_CORE_TABLE_SIZE		0x2000
++
++#define APCS_COMMON_OSM_CMD_RCGR	0x12C
++#define APCS_COMMON_OSM_CFG_RCGR	0x130
++#define APCS_RCG_UPDATE_BIT		BIT(0)
++#define APCS_RCG_SRC_SEL_SHIFT		8
++#define APCS_RCG_SRC_SEL_MASK		GENMASK(10, 8)
++/* Source 1 (hmss_gpll0_clk_src @ 300 MHz), div = 1.5 (HID=2) => 200 MHz */
++#define APCS_OSM_CFG_200MHZ		((1 << APCS_RCG_SRC_SEL_SHIFT) | 2)
++
++#define SEQ_REG(n)			(0x300 + (n) * 4)
++#define MEM_ACC_SEQ_CONST(n)		(n)
++#define MEM_ACC_APM_READ_MASK		0xff
++
++#define APM_MX_MODE			0
++#define APM_APC_MODE			BIT(1)
++#define APM_MODE_SWITCH_MASK		((0x7 << 2) | 0x3)
++#define APM_MX_MODE_VAL			0
++#define APM_APC_MODE_VAL		0x3
++
++#define PWRCL_EFUSE_SHIFT		29
++#define PWRCL_EFUSE_MASK		0x7
++#define PERFCL_EFUSE_SHIFT		29
++#define PERFCL_EFUSE_MASK		0x7
++
++#define PLL_MIN_LVAL			43
++#define PLL_POST_DIV1			0x1F
++#define PLL_POST_DIV2			0x11F
++#define GPLL_SEL			0x400
++#define PLL_EARLY_SEL			0x500
++#define PLL_MAIN_SEL			0x300
++#define RCG_UPDATE			0x3
++#define RCG_UPDATE_SUCCESS		0x2
++#define SEQ_MEM_ADDR			0x500
++#define SEQ_CFG_BR_ADDR			0x170
++#define ITM_CL0_DISABLE_CL1_ENABLED	0x2
++#define ITM_CL0_ENABLED_CL1_DISABLE	0x1
++
++#define MEM_ACC_SEQ_REG_CFG_START(n)	SEQ_REG(12 + (n))
++#define MEM_ACC_SEQ_REG_VAL_START(n)	SEQ_REG(60 + (n))
++#define MAX_MEM_ACC_VAL_PER_LEVEL	3
++#define MAX_MEM_ACC_LEVELS		3
++#define MAX_MEM_ACC_VALUES		(MAX_MEM_ACC_LEVELS * MAX_MEM_ACC_VAL_PER_LEVEL)
++
++/* CPR3 / CPR4 / CPRh registers */
++#define CPR3_REG_CPR_CTL		0x4
++#define CPR3_CPR_CTL_LOOP_ENABLE	BIT(0)
++#define CPR3_CPR_CTL_IDLE_CLOCKS_SHIFT	1
++#define CPR3_CPR_CTL_COUNT_MODE_SHIFT	6
++#define CPR3_CPR_CTL_COUNT_REPEAT_SHIFT	9
++
++#define CPR3_REG_GCNT(ro)		(0xA0 + 0x4 * (ro))
++#define CPR4_REG_CPR_TIMER_CLAMP	0x10
++#define CPR4_CPR_TIMER_CLAMP_THREAD_AGGREGATION_EN BIT(27)
++#define CPR3_REG_CPR_TIMER_AUTO_CONT	0xC
++#define CPR3_REG_CPR_STEP_QUOT		0x14
++#define CPR4_REG_SAW_ERROR_STEP_LIMIT	0x7A4
++#define CPR4_REG_MARGIN_TEMP_CORE_TIMERS 0x7A8
++#define CPR4_REG_MARGIN_ADJ_CTL		0x7F8
++#define CPR4_MARGIN_ADJ_CTL_TIMER_SETTLE_VOLTAGE_EN BIT(3)
++#define CPR4_MARGIN_ADJ_CTL_HW_CLOSED_LOOP_ENABLE BIT(4)
++#define CPR4_MARGIN_ADJ_CTL_PMIC_STEP_SIZE_SHIFT 12
++#define CPR4_MARGIN_ADJ_CTL_MAX_NUM_CORES_SHIFT 22
++#define CPR4_MARGIN_ADJ_CTL_KV_MARGIN_ADJ_STEP_QUOT_SHIFT 26
++#define CPR4_REG_MISC			0x700
++#define CPR4_MISC_RESET_STEP_QUOT_LOOP_EN BIT(2)
++#define CPR4_MISC_MARGIN_TABLE_ROW_SELECT_SHIFT 20
++#define CPR3_REG_THRESH(t)		(0x808 + 0x440 * (t))
++#define CPR3_REG_RO_MASK(t)		(0x80C + 0x440 * (t))
++
++#define SAW4_REG_AVS_CTL		0x904
++#define SAW4_REG_AVS_LIMIT		0x908
++#define SAW4_REG_PMIC_STS		0xC18
++#define SAW4_REG_VERSION		0xFD0
++#define SDM660_SAW4_AVS_CTL_VAL		0x01010031
++#define SDM660_SAW4_AVS_LIMIT_VAL	0x04580458
++
++#define CPRH_REG_CORNER(c)		(0x3A00 + 0x4 * (c))
++#define CPRH_CORNER_CPR_CL_DISABLE	BIT(29)
++#define CPRH_CORNER_CORE_TEMP_MARGIN_DISABLE BIT(30)
++#define CPRH_REG_CTL			0x3AA0
++#define CPRH_CTL_OSM_ENABLED		BIT(0)
++#define CPRH_CTL_BASE_VOLTAGE_SHIFT	1
++#define CPRH_CTL_MODE_SWITCH_DELAY_SHIFT 17
++#define CPRH_CTL_VOLTAGE_MULTIPLIER_SHIFT 25
++#define CPRH_REG_STATUS			0x3AA4
++
++#define SDM660_CPRH_BASE_UV		400000
++#define SDM660_CPRH_STEP_UV		4000
++#define SDM660_FUSE_STEP_UV		10000
++#define SDM660_FUSE_CORNERS		5
++#define SDM660_BYTES_PER_FUSE_ROW	8
++
++static const u32 seq_instr[] = {
++	0xc2005000, 0x2c9e3b21, 0xc0ab2cdc, 0xc2882525, 0x359dc491,
++	0x700a500b, 0x5001aefc, 0xaefd7000, 0x390938c8, 0xcb44c833,
++	0xce56cd54, 0x341336e0, 0xa4baadba, 0xb480a493, 0x10004000,
++	0x70005001, 0x1000500c, 0xc792c5a1, 0x501625e1, 0x3da335a2,
++	0x50170006, 0x50150006, 0x1000c633, 0x1000acb3, 0xc422acb4,
++	0xaefc1000, 0x700a500b, 0x70005001, 0x5010aefd, 0x5012700b,
++	0xad41700c, 0x84e5adb9, 0xb3808566, 0x239b0003, 0x856484e3,
++	0xb9800007, 0x2bad0003, 0xac3aa20b, 0x0003181b, 0x0003bb40,
++	0xa30d239b, 0x500c181b, 0x5011500f, 0x181b3413, 0x853984b9,
++	0x0003bd80, 0xa0012ba4, 0x72050803, 0x500e1000, 0x500c1000,
++	0x1c011c0a, 0x3b181c06, 0x1c073b43, 0x1c061000, 0x1c073983,
++	0x1c02500c, 0x10001c0a, 0x70015002, 0x81031000, 0x70025003,
++	0x70035004, 0x3b441000, 0x81553985, 0x70025003, 0x50054003,
++	0xa1467009, 0x0003b1c0, 0x4005238b, 0x835a1000, 0x855c84db,
++	0x1000a51f, 0x84de835d, 0xa52c855c, 0x50061000, 0x39cd3a4c,
++	0x3ad03a8f, 0x10004006, 0x70065007, 0xa00f2c12, 0x08034007,
++	0xaefc7205, 0xaefd700d, 0xa9641000, 0x40071c1a, 0x700daefc,
++	0x1000aefd, 0x70065007, 0x50101c16, 0x40075012, 0x700daefc,
++	0x2411aefd, 0xa8211000, 0x0803a00f, 0x500c7005, 0x1c1591e0,
++	0x500f5014, 0x10005011, 0x500c2bd4, 0x0803a00f, 0x10007205,
++	0xa00fa9d1, 0x0803a821, 0xa9d07005, 0x91e0500c, 0x500f1c15,
++	0x10005011, 0x1c162bce, 0x50125010, 0xa022a82a, 0x70050803,
++	0x1c1591df, 0x5011500f, 0x5014500c, 0x0803a00f, 0x10007205,
++	0x501391a4, 0x22172217, 0x70075008, 0xa9634008, 0x1c1a0006,
++	0x70085009, 0x10004009, 0x00008ed9, 0x3e05c8dd, 0x1c033604,
++	0xabaf1000, 0x856284e1, 0x0003bb80, 0x1000239f, 0x0803a037,
++	0x10007205, 0x8dc61000, 0x38a71c2a, 0x1c2a8dc4, 0x100038a6,
++	0x1c2a8dc5, 0x8dc73867, 0x38681c2a, 0x8c491000, 0x8d4b8cca,
++	0x10001c00, 0x8ccd8c4c, 0x1c008d4e, 0x8c4f1000, 0x8d518cd0,
++	0x10001c00, 0xa759a79a, 0x1000a718, 0xbf80af9b, 0x00001000,
++};
++
++static const u32 seq_br_instr[] = {
++	0x248, 0x20e, 0x21c, 0xf6, 0x112,
++	0x11c, 0xe4, 0xea, 0xc6, 0xd6,
++	0x126, 0x108, 0x184, 0x1a8, 0x1b0,
++	0x134, 0x158, 0x16e, 0x14a, 0xc2,
++	0x190, 0x1d2, 0x1cc, 0x1d4, 0x1e8,
++	0x0, 0x1f6, 0x32, 0x66, 0xb0,
++	0xa6, 0x1fc, 0x3c, 0x44, 0x5c,
++	0x60, 0x204, 0x30, 0x22a, 0x234,
++	0x23e, 0x0, 0x250, 0x0, 0x0, 0x9a,
++	0x20c,
++};
++
++
++
++struct osm_entry {
++	u32 frequency;
++	u32 freq_data;
++	u32 override_data;
++	u32 spare_data;
++	u32 virtual_corner;
++};
++
++struct clk_osm {
++	struct clk_hw hw;
++	struct device *dev;
++	void __iomem *base;
++	phys_addr_t base_phys;
++	void __iomem *cprh_base;
++	void __iomem *saw_base;
++	unsigned int cluster_num;
++	const char *name;
++
++	struct osm_entry osm_table[OSM_TABLE_SIZE];
++	unsigned int num_entries;
++
++	u32 *vc_to_uv;
++	unsigned int num_vc;
++
++	u32 apm_mode_ctl;
++	u32 apm_ctrl_status;
++	u32 apm_threshold_vc;
++	u32 apm_threshold_pre_vc;
++	u32 apm_crossover_vc;
++
++	u32 apcs_mem_acc_cfg[3];
++	u32 apcs_mem_acc_val[9];
++	bool has_mem_acc;
++	bool secure_init;
++
++	u32 l_val_base;
++	u32 apcs_pll_user_ctl;
++	u32 apcs_cfg_rcgr;
++	u32 apcs_cmd_rcgr;
++	u32 apcs_itm_present;
++
++	void __iomem *acd_base;
++	u32 acd_td;
++	u32 acd_cr;
++	u32 acd_sscr;
++	u32 acd_extint0_cfg;
++	u32 acd_extint1_cfg;
++	u32 acd_autoxfer_ctl;
++};
++
++#define to_clk_osm(_hw) container_of(_hw, struct clk_osm, hw)
++
++static inline void osm_write(struct clk_osm *c, u32 val, u32 offset)
++{
++	writel_relaxed(val, c->base + offset);
++}
++
++static inline u32 osm_read(struct clk_osm *c, u32 offset)
++{
++	return readl_relaxed(c->base + offset);
++}
++
++static inline u32 clk_osm_count_ns(u64 nsec)
++{
++	return (u32)div_u64(OSM_CLK_RATE_HZ * nsec, NSEC_PER_SEC);
++}
++
++#define ACD_HW_VERSION		0x0
++#define ACDCR			0x4
++#define ACDTD			0x8
++#define ACDSSCR			0x28
++#define ACD_EXTINT_CFG		0x30
++#define ACD_DCVS_SW		0x34
++#define ACD_GFMUX_CFG		0x3c
++#define ACD_AUTOXFER_CFG	0x80
++#define ACD_AUTOXFER		0x84
++#define ACD_AUTOXFER_CTL	0x88
++#define ACD_AUTOXFER_STATUS	0x8c
++#define ACD_WRITE_CTL		0x90
++#define ACD_WRITE_STATUS	0x94
++
++#define ACD_WRITE_CTL_UPDATE_EN	BIT(0)
++#define ACD_WRITE_CTL_SELECT_SHIFT	1
++#define ACD_GFMUX_CFG_SELECT		BIT(0)
++#define ACD_DCVS_SW_DCVS_IN_PRGR_SET	BIT(0)
++#define ACD_DCVS_SW_DCVS_IN_PRGR_CLEAR	0
++#define ACD_REG_RELATIVE_ADDR(addr)		((addr) / 4)
++#define ACD_REG_RELATIVE_ADDR_BITMASK(addr)	(1 << ACD_REG_RELATIVE_ADDR(addr))
++#define ACD_LOCAL_XFER_TIMEOUT_US	500
++
++static inline void clk_osm_acd_master_write_reg(struct clk_osm *c, u32 val,
++						  u32 offset)
++{
++	writel_relaxed(val, c->acd_base + offset);
++}
++
++/* "Local write through": write to the master copy, then push it to the
++ * local (active) copy of a single register and wait for that transfer
++ * to complete - downstream's clk_osm_acd_master_write_through_reg().
++ */
++static int clk_osm_acd_write_through_reg(struct clk_osm *c, u32 val,
++					   u32 offset)
++{
++	u32 regval;
++	int ret;
++
++	clk_osm_acd_master_write_reg(c, val, offset);
++	/* ensure the write above lands before the transfer-trigger below */
++	readl_relaxed(c->acd_base + ACD_HW_VERSION);
++
++	writel_relaxed(0, c->acd_base + ACD_WRITE_CTL);
++	regval = ACD_REG_RELATIVE_ADDR(offset) << ACD_WRITE_CTL_SELECT_SHIFT;
++	regval |= ACD_WRITE_CTL_UPDATE_EN;
++	writel_relaxed(regval, c->acd_base + ACD_WRITE_CTL);
++
++	ret = readl_relaxed_poll_timeout(c->acd_base + ACD_WRITE_STATUS, regval,
++					  regval & ACD_REG_RELATIVE_ADDR_BITMASK(offset),
++					  1, ACD_LOCAL_XFER_TIMEOUT_US);
++	if (ret)
++		dev_warn(c->dev, "%s: ACD local transfer of reg 0x%x timed out\n",
++			 c->hw.init->name, offset);
++	return ret;
++}
++
++/* Bulk auto-transfer of several master-copy registers at once, selected
++ * by a bitmask - downstream's clk_osm_acd_auto_local_write_reg().
++ */
++static int clk_osm_acd_auto_local_write_reg(struct clk_osm *c, u32 mask)
++{
++	u32 regval;
++	int ret;
++
++	writel_relaxed(mask, c->acd_base + ACD_AUTOXFER_CFG);
++	writel_relaxed(0, c->acd_base + ACD_AUTOXFER);
++	writel_relaxed(1, c->acd_base + ACD_AUTOXFER);
++
++	ret = readl_relaxed_poll_timeout(c->acd_base + ACD_AUTOXFER_STATUS, regval,
++					  regval & BIT(0), 1, ACD_LOCAL_XFER_TIMEOUT_US);
++	if (ret)
++		dev_warn(c->dev, "%s: ACD auto-transfer timed out\n",
++			 c->hw.init->name);
++	return ret;
++}
++
++/* Full init sequence, ported 1:1 from clk_osm_acd_init() in downstream
++ * clock-osm.c. No-ops (returns 0 immediately) if c->acd_base is NULL,
++ * i.e. no "*-acd" DT reg region was found for this cluster - matches
++ * downstream's c->acd_init gate exactly.
++ */
++static int clk_osm_acd_init(struct clk_osm *c)
++{
++	u32 auto_xfer_mask = 0;
++	int ret;
++
++	if (!c->acd_base)
++		return 0;
++
++	clk_osm_acd_master_write_reg(c, c->acd_td, ACDTD);
++	auto_xfer_mask |= ACD_REG_RELATIVE_ADDR_BITMASK(ACDTD);
++
++	clk_osm_acd_master_write_reg(c, c->acd_cr, ACDCR);
++	auto_xfer_mask |= ACD_REG_RELATIVE_ADDR_BITMASK(ACDCR);
++
++	clk_osm_acd_master_write_reg(c, c->acd_sscr, ACDSSCR);
++	auto_xfer_mask |= ACD_REG_RELATIVE_ADDR_BITMASK(ACDSSCR);
++
++	clk_osm_acd_master_write_reg(c, c->acd_extint0_cfg, ACD_EXTINT_CFG);
++	auto_xfer_mask |= ACD_REG_RELATIVE_ADDR_BITMASK(ACD_EXTINT_CFG);
++
++	clk_osm_acd_master_write_reg(c, c->acd_autoxfer_ctl, ACD_AUTOXFER_CTL);
++
++	/* ensure all the master-copy writes above land before transfer */
++	readl_relaxed(c->acd_base + ACD_HW_VERSION);
++
++	ret = clk_osm_acd_auto_local_write_reg(c, auto_xfer_mask);
++	if (ret)
++		return ret;
++
++	/* Switch CPUSS clock source to ACD clock */
++	ret = clk_osm_acd_write_through_reg(c, ACD_GFMUX_CFG_SELECT, ACD_GFMUX_CFG);
++	if (ret)
++		return ret;
++
++	/* Pulse ACD_DCVS_SW (set, then clear) */
++	ret = clk_osm_acd_write_through_reg(c, ACD_DCVS_SW_DCVS_IN_PRGR_SET, ACD_DCVS_SW);
++	if (ret)
++		return ret;
++	ret = clk_osm_acd_write_through_reg(c, ACD_DCVS_SW_DCVS_IN_PRGR_CLEAR, ACD_DCVS_SW);
++	if (ret)
++		return ret;
++
++	udelay(1);
++
++	/* Program the final external interface config */
++	ret = clk_osm_acd_write_through_reg(c, c->acd_extint1_cfg, ACD_EXTINT_CFG);
++	if (ret)
++		return ret;
++
++	/* ACDCR/ACDTD/ACDSSCR/ACD_EXTINT_CFG/ACD_GFMUX_CFG must be
++	 * re-copied master->local automatically on power-collapse exit. */
++	auto_xfer_mask |= ACD_REG_RELATIVE_ADDR_BITMASK(ACD_GFMUX_CFG);
++	clk_osm_acd_master_write_reg(c, auto_xfer_mask, ACD_AUTOXFER_CFG);
++
++	dev_info(c->dev, "%s: ACD initialized\n", c->hw.init->name);
++	return 0;
++}
++
++/* Ensure a write actually lands before anything downstream of it (a
++ * frequency switch, an FSM kick) can be observed. Downstream does this
++ * with a dummy read-back; keep the same pattern rather than trusting a
++ * bare memory barrier to be enough across the OSM's internal AHB path.
++ */
++static inline void osm_mb(struct clk_osm *c)
++{
++	readl_relaxed(c->base + ENABLE_REG);
++}
++
++/* ---------------------------------------------------------------------
++ * LUT programming - clk_osm_setup_hw_table() downstream, unchanged
++ * register semantics. Plain iowrite, no TZ/SCM dependency.
++ * ---------------------------------------------------------------------
++ */
++static void clk_osm_setup_hw_table(struct clk_osm *c)
++{
++	unsigned int i, off;
++	u32 volt_val;
++
++	for (i = 0; i < OSM_TABLE_SIZE; i++) {
++		off = i * OSM_REG_SIZE;
++
++		osm_write(c, i, INDEX_REG + off);
++
++		if (i < c->num_entries) {
++			struct osm_entry *e = &c->osm_table[i];
++			u32 uv = c->vc_to_uv[e->virtual_corner];
++
++			/* bits[21:16] = virtual corner, bits[11:0] = open
++			 * loop voltage in mV (downstream: BVAL(21,16,vc) |
++			 * BVAL(11,0,open_loop_mv)).
++			 */
++			volt_val = ((e->virtual_corner & 0x3f) << 16) |
++				   ((uv / 1000) & 0xfff);
++
++			osm_write(c, e->freq_data, FREQ_REG + off);
++			osm_write(c, volt_val, VOLT_REG + off);
++			osm_write(c, e->override_data, OVERRIDE_REG + off);
++			osm_write(c, e->spare_data, SPARE_REG + off);
++		} else {
++			osm_write(c, 0, FREQ_REG + off);
++			osm_write(c, 0, VOLT_REG + off);
++			osm_write(c, 0, OVERRIDE_REG + off);
++			osm_write(c, 0, SPARE_REG + off);
++		}
++	}
++
++	osm_mb(c);
++}
++
++/* ---------------------------------------------------------------------
++ * APM control-register wiring - clk_osm_program_apm_regs() downstream.
++ * Plain iowrite in the downstream source too (no scm_io_write calls in
++ * that function), so ported verbatim.
++ * ---------------------------------------------------------------------
++ */
++static void clk_osm_program_apm_regs(struct clk_osm *c)
++{
++	osm_write(c, c->apm_mode_ctl, SEQ_REG(2));
++	osm_write(c, c->apm_ctrl_status, SEQ_REG(3));
++	osm_write(c, APM_MX_MODE, SEQ_REG(77));
++	osm_write(c, APM_MX_MODE_VAL, SEQ_REG(78));
++	osm_write(c, APM_MODE_SWITCH_MASK, SEQ_REG(79));
++	osm_write(c, APM_APC_MODE, SEQ_REG(80));
++	osm_write(c, APM_APC_MODE_VAL, SEQ_REG(81));
++}
++
++/* ---------------------------------------------------------------------
++ * APM voltage-crossover corner programming - clk_osm_apm_vc_setup(),
++ * downstream's secure_init branch: TZ has not set OSM up (ENABLE_REG and
++ * FREQ_REG read back as zero at boot on whyred), so Linux programs it.
++ * Plain MMIO, no SCM.
++ * ---------------------------------------------------------------------
++ */
++static void clk_osm_scm_write(struct clk_osm *c, u32 offset, u32 val,
++			      const char *tag)
++{
++	int ret = qcom_scm_io_writel(c->base_phys + offset, val);
++
++	if (ret)
++		dev_err(c->dev, "%s: scm write %s (0x%x <- 0x%x) failed: %d\n",
++			c->name, tag, offset, val, ret);
++}
++
++static void clk_osm_apm_vc_setup(struct clk_osm *c)
++{
++	if (c->secure_init) {
++		osm_write(c, c->apm_threshold_vc, SEQ_REG(1));
++		osm_write(c, c->apm_crossover_vc, SEQ_REG(72));
++		osm_write(c, lower_32_bits(c->base_phys + SEQ_REG(1)), SEQ_REG(8));
++		osm_write(c, c->apm_threshold_vc, SEQ_REG(15));
++		osm_write(c, c->apm_threshold_pre_vc, SEQ_REG(31));
++		osm_write(c, 0x3b | (c->apm_threshold_vc << 6), SEQ_REG(73));
++		osm_write(c, 0x39 | (c->apm_threshold_vc << 6), SEQ_REG(76));
++		osm_mb(c);
++	} else {
++		if (c->apm_threshold_vc)
++			osm_write(c, c->apm_threshold_vc, SEQ_REG1_OFFSET);
++		clk_osm_scm_write(c, SEQ_REG(72), c->apm_crossover_vc, "SEQ_REG(72)");
++		clk_osm_scm_write(c, SEQ_REG(15), c->apm_threshold_vc, "SEQ_REG(15)");
++		clk_osm_scm_write(c, SEQ_REG(31), c->apm_threshold_pre_vc, "SEQ_REG(31)");
++		clk_osm_scm_write(c, SEQ_REG(76), 0x39 | (c->apm_threshold_vc << 6), "SEQ_REG(76)");
++		osm_mb(c);
++		dev_info(c->dev, "%s: TZ APM setup thresh_vc=%u pre_vc=%u xover_vc=%u reg1=0x%x\n",
++			 c->name, c->apm_threshold_vc, c->apm_threshold_pre_vc,
++			 c->apm_crossover_vc, osm_read(c, SEQ_REG1_OFFSET));
++	}
++}
++
++/* ---------------------------------------------------------------------
++ * MEM-ACC trim programming - clk_osm_program_mem_acc_regs(),
++ * secure_init==true branch. mem_acc_level_map[] is NOT DT data - it's
++ * derived here from the LUT's own spare_data column (downstream does
++ * the same derivation inline in this function, not in DT parsing).
++ * ---------------------------------------------------------------------
++ */
++static void clk_osm_program_mem_acc_regs(struct clk_osm *c)
++{
++	u32 mem_acc_level_map[MAX_MEM_ACC_LEVELS] = { 0, 0, 0 };
++	u32 threshold_vc[4];
++	unsigned int i, j = 0;
++	u32 curr_level, lval = 0;
++
++	if (!c->num_entries)
++		return;
++
++	curr_level = c->osm_table[0].spare_data;
++	for (i = 0; i < c->num_entries && curr_level < MAX_MEM_ACC_LEVELS; i++) {
++		if (c->osm_table[i].spare_data != curr_level) {
++			mem_acc_level_map[j++] = c->osm_table[i].virtual_corner - 1;
++			curr_level = c->osm_table[i].spare_data;
++			if (j >= MAX_MEM_ACC_LEVELS)
++				break;
++		}
++	}
++
++	threshold_vc[0] = mem_acc_level_map[0];
++	threshold_vc[1] = mem_acc_level_map[0] + 1;
++	threshold_vc[2] = mem_acc_level_map[1];
++	threshold_vc[3] = mem_acc_level_map[1] + 1;
++
++	if (c->secure_init) {
++		if (!c->has_mem_acc)
++			return;
++		osm_write(c, MEM_ACC_SEQ_CONST(1), SEQ_REG(51));
++		osm_write(c, MEM_ACC_SEQ_CONST(2), SEQ_REG(52));
++		osm_write(c, MEM_ACC_SEQ_CONST(3), SEQ_REG(53));
++		osm_write(c, MEM_ACC_SEQ_CONST(4), SEQ_REG(54));
++		osm_write(c, MEM_ACC_APM_READ_MASK, SEQ_REG(59));
++		osm_write(c, threshold_vc[0], SEQ_REG(55));
++		osm_write(c, threshold_vc[1], SEQ_REG(56));
++		osm_write(c, threshold_vc[2], SEQ_REG(57));
++		osm_write(c, threshold_vc[3], SEQ_REG(58));
++		osm_write(c, lower_32_bits(c->base_phys + SEQ_REG(28)), SEQ_REG(49));
++
++		for (i = 0; i < MAX_MEM_ACC_VALUES; i++)
++			osm_write(c, c->apcs_mem_acc_val[i], MEM_ACC_SEQ_REG_VAL_START(i));
++		for (i = 0; i < MAX_MEM_ACC_VAL_PER_LEVEL; i++)
++			osm_write(c, c->apcs_mem_acc_cfg[i], MEM_ACC_SEQ_REG_CFG_START(i));
++		osm_mb(c);
++	} else {
++		clk_osm_scm_write(c, SEQ_REG(55), threshold_vc[0], "SEQ_REG(55)");
++		clk_osm_scm_write(c, SEQ_REG(56), threshold_vc[1], "SEQ_REG(56)");
++		clk_osm_scm_write(c, SEQ_REG(57), threshold_vc[2], "SEQ_REG(57)");
++		clk_osm_scm_write(c, SEQ_REG(58), threshold_vc[3], "SEQ_REG(58)");
++
++		for (i = 0; i < c->num_entries; i++) {
++			if (c->osm_table[i].virtual_corner == threshold_vc[3]) {
++				lval = L_VAL(c->osm_table[i].freq_data);
++				clk_osm_scm_write(c, SEQ_REG(32), lval, "SEQ_REG(32)");
++				break;
++			}
++		}
++		dev_info(c->dev, "%s: TZ MEM-ACC vc=[%u,%u,%u,%u] lval=0x%x\n",
++			 c->name, threshold_vc[0], threshold_vc[1],
++			 threshold_vc[2], threshold_vc[3], lval);
++	}
++}
++
++/* ---------------------------------------------------------------------
++ * Sequencer microcode load - clk_osm_setup_sequencer(). Plain MMIO,
++ * no SCM. Must run AFTER clk_osm_do_additional_setup()'s GFMUX/PLL
++ * register-address programming below, matching downstream's call order
++ * in clk_osm_do_additional_setup() (sequencer load is the last step).
++ * ---------------------------------------------------------------------
++ */
++static void clk_osm_setup_sequencer(struct clk_osm *c)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(seq_instr); i++)
++		osm_write(c, seq_instr[i], SEQ_MEM_ADDR + i * 4);
++	for (i = 0; i < ARRAY_SIZE(seq_br_instr); i++)
++		osm_write(c, seq_br_instr[i], SEQ_CFG_BR_ADDR + i * 4);
++	osm_mb(c);
++}
++
++/* ---------------------------------------------------------------------
++ * ITM (Inter-cluster Transition Manager?) handoff - downstream operates
++ * on both clusters together here since it decides which cluster's ITM
++ * is "primary". We call it once, from the perfcl probe (see probe()
++ * wiring), passing both clk_osm structs.
++ * ---------------------------------------------------------------------
++ */
++static void clk_osm_setup_itm_to_osm_handoff(struct clk_osm *pwrcl,
++					      struct clk_osm *perfcl)
++{
++	osm_write(pwrcl, pwrcl->apcs_itm_present, SEQ_REG(37));
++	osm_write(pwrcl, 0, SEQ_REG(38));
++	osm_write(perfcl, perfcl->apcs_itm_present, SEQ_REG(37));
++	osm_write(perfcl, 0, SEQ_REG(38));
++
++	osm_write(pwrcl, ITM_CL0_DISABLE_CL1_ENABLED, SEQ_REG(39));
++	osm_write(perfcl, ITM_CL0_ENABLED_CL1_DISABLE, SEQ_REG(39));
++}
++
++/* ---------------------------------------------------------------------
++ * clk_osm_do_additional_setup() - PLL L-val / post-div / GFMUX / APM
++ * control-register address programming, run ONLY because we confirmed
++ * TZ leaves this undone on whyred. All plain MMIO in the downstream
++ * source (no SCM here, unlike apm_vc_setup's TZ-present branch).
++ * ---------------------------------------------------------------------
++ */
++static void clk_osm_do_additional_setup(struct clk_osm *c)
++{
++	osm_write(c, BVAL(23, 16, 0xF), SPM_CC_CTRL);
++
++	osm_write(c, c->l_val_base, SEQ_REG(0));
++	osm_write(c, PLL_MIN_LVAL, SEQ_REG(21));
++
++	osm_write(c, c->apcs_pll_user_ctl, SEQ_REG(18));
++	osm_write(c, PLL_POST_DIV2, SEQ_REG(19));
++	osm_write(c, PLL_POST_DIV1, SEQ_REG(29));
++
++	clk_osm_program_apm_regs(c);
++
++	osm_write(c, c->apcs_cfg_rcgr, SEQ_REG(16));
++	osm_write(c, c->apcs_cmd_rcgr, SEQ_REG(33));
++	osm_write(c, RCG_UPDATE, SEQ_REG(34));
++	osm_write(c, GPLL_SEL, SEQ_REG(17));
++	osm_write(c, PLL_EARLY_SEL, SEQ_REG(82));
++	osm_write(c, PLL_MAIN_SEL, SEQ_REG(83));
++	osm_write(c, RCG_UPDATE_SUCCESS, SEQ_REG(84));
++	osm_write(c, RCG_UPDATE, SEQ_REG(85));
++
++	osm_mb(c);
++	/* seq_instr/seq_br_instr load happens separately, see probe():
++	 * clk_osm_setup_sequencer() is called once per cluster after both
++	 * clusters have had do_additional_setup() applied, matching
++	 * downstream's ordering (do_additional_setup for both clusters,
++	 * THEN itm_to_osm_handoff, THEN setup_sequencer for both).
++	 */
++}
++
++/* ---------------------------------------------------------------------
++ * clk_ops - determine_rate/set_rate mirror clk_osm_search_table() +
++ * clk_osm_set_rate() downstream: rate -> LUT row index -> write index
++ * into DCVS_PERF_STATE_DESIRED_REG. The hardware does the actual PLL/
++ * voltage sequencing from there; this is the same mechanism mainline's
++ * qcom-cpufreq-hw.c uses for SDM845+, just invoked from a clk_ops
++ * instead (matching how this generation's LUT has to be *written* by
++ * Linux rather than merely *read*, see file header).
++ * ---------------------------------------------------------------------
++ */
++static int clk_osm_find_index(struct clk_osm *c, unsigned long rate)
++{
++	int quad_idx, single_idx = -1;
++
++	for (quad_idx = 0; quad_idx < c->num_entries; quad_idx++) {
++		unsigned int cores = CORE_COUNT_VAL(c->osm_table[quad_idx].freq_data);
++
++		if (c->osm_table[quad_idx].frequency != rate)
++			continue;
++		if (cores == SINGLE_CORE)
++			single_idx = quad_idx;
++		else if (cores == MAX_CORE_COUNT)
++			return quad_idx;
++	}
++	return single_idx;
++}
++
++static int clk_osm_set_rate(struct clk_hw *hw, unsigned long rate,
++			     unsigned long parent_rate)
++{
++	struct clk_osm *c = to_clk_osm(hw);
++	int index = clk_osm_find_index(c, rate);
++
++	if (index < 0)
++		return -EINVAL;
++
++	osm_write(c, index, DCVS_PERF_STATE_DESIRED_REG);
++	osm_mb(c);
++
++	return 0;
++}
++
++static unsigned long clk_osm_recalc_rate(struct clk_hw *hw,
++					  unsigned long parent_rate)
++{
++	struct clk_osm *c = to_clk_osm(hw);
++	u32 index = osm_read(c, DCVS_PERF_STATE_DESIRED_REG);
++
++	if (index >= c->num_entries)
++		return 0;
++
++	return c->osm_table[index].frequency;
++}
++
++static int clk_osm_determine_rate(struct clk_hw *hw,
++				  struct clk_rate_request *req)
++{
++	struct clk_osm *c = to_clk_osm(hw);
++	unsigned int i;
++	unsigned long best = 0;
++
++	for (i = 0; i < c->num_entries; i++) {
++		unsigned int cores =
++			CORE_COUNT_VAL(c->osm_table[i].freq_data);
++		unsigned long freq = c->osm_table[i].frequency;
++
++		if (cores != MAX_CORE_COUNT)
++			continue;
++
++		if (freq >= req->rate) {
++			req->rate = freq;
++			return 0;
++		}
++
++		best = freq;
++	}
++
++	if (!best)
++		return -EINVAL;
++
++	req->rate = best;
++	return 0;
++}
++
++static int clk_osm_enable(struct clk_hw *hw)
++{
++	struct clk_osm *c = to_clk_osm(hw);
++
++	udelay(5);
++	osm_write(c, 1, ENABLE_REG);
++	osm_mb(c);
++	udelay(5);
++
++	return 0;
++}
++
++static const struct clk_ops clk_osm_ops = {
++	.enable		= clk_osm_enable,
++	.set_rate	= clk_osm_set_rate,
++	.recalc_rate	= clk_osm_recalc_rate,
++	.determine_rate	= clk_osm_determine_rate,
++};
++
++/* ---------------------------------------------------------------------
++ * DT parsing. Property names deliberately match the downstream
++ * qcom,{pwrcl,perfcl}-speedbin<N>-v<M> array shape so whyred's existing
++ * board DT data (already extracted from msm8998-interposer-sdm660.dtsi)
++ * can be reused without re-encoding.
++ *
++ * Each row is 5 cells, order taken from downstream's own field enum
++ * (FREQ, FREQ_DATA, PLL_OVERRIDES, SPARE_DATA, VIRTUAL_CORNER - in that
++ * order, NUM_FIELDS=5 in clock-osm.c):
++ *   <freq_hz  freq_data  override_data  spare_data  virtual_corner_1based>
++ * virtual_corner is 1-based in DT and converted to 0-based on read, same
++ * as downstream's "array[i + VIRTUAL_CORNER] - 1".
++ * ---------------------------------------------------------------------
++ */
++
++static int clk_osm_parse_lut(struct platform_device *pdev, struct clk_osm *c,
++			     const char *propname)
++{
++	struct device_node *np = pdev->dev.of_node;
++	int count, rows, i;
++	u32 *buf;
++	int ret;
++
++	count = of_property_count_u32_elems(np, propname);
++	if (count <= 0) {
++		dev_err(&pdev->dev, "missing/empty %s\n", propname);
++		return -EINVAL;
++	}
++	if (count % 5) {
++		dev_err(&pdev->dev, "%s: element count %d not a multiple of 5\n",
++			propname, count);
++		return -EINVAL;
++	}
++	rows = count / 5;
++	if (rows > OSM_TABLE_SIZE) {
++		dev_warn(&pdev->dev, "%s: %d rows, truncating to %d\n",
++			 propname, rows, OSM_TABLE_SIZE);
++		rows = OSM_TABLE_SIZE;
++	}
++
++	buf = kcalloc(count, sizeof(*buf), GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++
++	ret = of_property_read_u32_array(np, propname, buf, rows * 5);
++	if (ret) {
++		kfree(buf);
++		return ret;
++	}
++
++	for (i = 0; i < rows; i++) {
++		struct osm_entry *e = &c->osm_table[i];
++		u32 vc_1based = buf[i * 5 + 4];
++
++		if (vc_1based < 1 || vc_1based > c->num_vc) {
++			dev_err(&pdev->dev, "%s row %d: virtual corner %u not in 1..%u\n",
++				propname, i, vc_1based, c->num_vc);
++			kfree(buf);
++			return -EINVAL;
++		}
++
++		e->frequency	  = buf[i * 5 + 0];
++		e->freq_data	  = buf[i * 5 + 1];
++		e->override_data = buf[i * 5 + 2];
++		e->spare_data	  = buf[i * 5 + 3];
++		e->virtual_corner = vc_1based - 1;
++	}
++	c->num_entries = rows;
++
++	kfree(buf);
++	return 0;
++}
++
++static int clk_osm_read_speedbin(struct platform_device *pdev,
++				 const char *efuse_name, u32 shift, u32 mask,
++				 u32 *speedbin)
++{
++	struct resource *res;
++	void __iomem *base;
++	u32 raw;
++
++	*speedbin = 0;
++	if (!mask)
++		return 0;
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, efuse_name);
++	if (!res)
++		return 0;
++
++	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++	if (!base)
++		return -ENOMEM;
++
++	raw = readl_relaxed(base);
++	*speedbin = (raw >> shift) & mask;
++
++	dev_info(&pdev->dev, "%s: efuse 0x%08x -> speedbin %u\n",
++		 efuse_name, raw, *speedbin);
++	return 0;
++}
++
++static int clk_osm_parse_corner_uv(struct platform_device *pdev,
++				   struct clk_osm *c, const char *propname)
++{
++	int count;
++	u32 *uv;
++
++	count = of_property_count_u32_elems(pdev->dev.of_node, propname);
++	if (count <= 0) {
++		dev_err(&pdev->dev, "missing/empty %s\n", propname);
++		return -EINVAL;
++	}
++
++	uv = devm_kcalloc(&pdev->dev, count, sizeof(*uv), GFP_KERNEL);
++	if (!uv)
++		return -ENOMEM;
++
++	if (of_property_read_u32_array(pdev->dev.of_node, propname, uv, count))
++		return -EINVAL;
++
++	c->vc_to_uv = uv;
++	c->num_vc = count;
++	return 0;
++}
++
++static void clk_osm_resolve_apm_corners(struct clk_osm *c, u32 apm_uv)
++{
++	unsigned int i;
++
++	for (i = 0; i < c->num_vc; i++) {
++		if (c->vc_to_uv[i] < apm_uv)
++			continue;
++
++		c->apm_threshold_vc = i;
++		c->apm_threshold_pre_vc = i ? i - 1 : OSM_SEQ_MINUS_ONE;
++		return;
++	}
++
++	c->apm_threshold_vc = c->num_vc ? c->num_vc - 1 : 0;
++	c->apm_threshold_pre_vc = c->apm_threshold_vc ?
++				  c->apm_threshold_vc - 1 : OSM_SEQ_MINUS_ONE;
++}
++
++struct sdm660_cprh_fuse_pos {
++	u8 row;
++	u8 lsb;
++	u8 msb;
++};
++
++struct sdm660_cprh_cluster_cfg {
++	struct sdm660_cprh_fuse_pos fuse_pos[SDM660_FUSE_CORNERS];
++	int ref_uv[SDM660_FUSE_CORNERS];
++	int ol_adj_uv[SDM660_FUSE_CORNERS];
++	unsigned int fmax_corner[SDM660_FUSE_CORNERS];
++	unsigned int num_corners;
++	u32 floor_uv[8];
++	u32 ceiling_uv[8];
++	u32 default_freq[8];
++};
++
++static const struct sdm660_cprh_cluster_cfg sdm660_cprh_cfgs[2] = {
++	/* Cluster 0: Kryo 260 Silver (pwrcl) */
++	[0] = {
++		.fuse_pos = {
++			{ 67, 34, 39 },
++			{ 67, 28, 33 },
++			{ 71,  3,  8 },
++			{ 67, 22, 27 },
++			{ 67, 16, 21 },
++		},
++		.ref_uv = { 644000, 724000, 788000, 868000, 1068000 },
++		.ol_adj_uv = { -4000, 4000, 7000, 19000, -8000 },
++		.fmax_corner = { 1, 2, 3, 4, 7 },
++		.num_corners = 8,
++		.floor_uv = {
++			588000, 588000, 596000, 652000,
++			712000, 744000, 784000, 844000,
++		},
++		.ceiling_uv = {
++			724000, 724000, 724000, 788000,
++			868000, 1068000, 1068000, 1068000,
++		},
++		.default_freq = {
++			300000000, 633600000, 902400000, 1113600000,
++			1401600000, 1536000000, 1747200000, 1843200000,
++		},
++	},
++	/* Cluster 1: Kryo 260 Gold (perfcl) */
++	[1] = {
++		.fuse_pos = {
++			{ 69, 17, 22 },
++			{ 69, 23, 28 },
++			{ 69, 11, 16 },
++			{ 69,  5, 10 },
++			{ 70, 42, 47 },
++		},
++		.ref_uv = { 724000, 788000, 868000, 988000, 1068000 },
++		.ol_adj_uv = { 16000, 27000, 39000, 39000, 20000 },
++		.fmax_corner = { 1, 2, 3, 5, 6 },
++		.num_corners = 7,
++		.floor_uv = {
++			588000, 596000, 652000, 712000,
++			744000, 784000, 844000, 0,
++		},
++		.ceiling_uv = {
++			724000, 724000, 788000, 868000,
++			988000, 988000, 1068000, 0,
++		},
++		.default_freq = {
++			300000000, 1113600000, 1401600000, 1747200000,
++			1958400000, 2150400000, 2208000000, 0,
++		},
++	},
++};
++
++static u32 sdm660_read_fuse_6bit(void __iomem *fuse_base,
++				 const struct sdm660_cprh_fuse_pos *pos)
++{
++	u64 row_val = readq_relaxed(fuse_base + pos->row * SDM660_BYTES_PER_FUSE_ROW);
++	u32 width = pos->msb - pos->lsb + 1;
++
++	return (u32)((row_val >> pos->lsb) & GENMASK_ULL(width - 1, 0));
++}
++
++static int sdm660_decode_ol_fuse_uv(int ref_uv, u32 fuse_raw, int ol_adj_uv)
++{
++	int sign = (fuse_raw & BIT(5)) ? -1 : 1;
++	int steps = (int)(fuse_raw & 0x1f);
++
++	return ref_uv + sign * steps * SDM660_FUSE_STEP_UV + ol_adj_uv;
++}
++
++static u32 sdm660_corner_freq_hz(struct clk_osm *c,
++				 const struct sdm660_cprh_cluster_cfg *cfg,
++				 unsigned int vc)
++{
++	unsigned int i;
++
++	for (i = 0; i < c->num_entries; i++) {
++		if (c->osm_table[i].virtual_corner == vc)
++			return c->osm_table[i].frequency;
++	}
++	return cfg->default_freq[vc];
++}
++
++/*
++ * Program SDM660 CPRh hardware controller in deterministic Open-Loop mode
++ * using Qualcomm's fused QFPROM open-loop voltages and safe floor/ceiling
++ * clamps. GCC_HMSS_RBCPR_CLK MUST already be enabled before calling this.
++ */
++static void clk_osm_init_cprh(struct platform_device *pdev, struct clk_osm *c,
++			      void __iomem *fuse_base, u32 apm_uv)
++{
++	const struct sdm660_cprh_cluster_cfg *cfg;
++	int fuse_uv[SDM660_FUSE_CORNERS];
++	u32 corner_freq[8];
++	unsigned int f, i, f_lo, f_hi;
++	u32 ctl, cprh_ctl;
++
++	if (!c->cprh_base || !fuse_base || c->cluster_num > 1)
++		return;
++
++	cfg = &sdm660_cprh_cfgs[c->cluster_num];
++	if (c->num_vc < cfg->num_corners) {
++		dev_warn(&pdev->dev, "%s: num_vc %u < %u, skipping CPRh fuse init\n",
++			 c->name, c->num_vc, cfg->num_corners);
++		return;
++	}
++
++	for (f = 0; f < SDM660_FUSE_CORNERS; f++) {
++		u32 raw = sdm660_read_fuse_6bit(fuse_base, &cfg->fuse_pos[f]);
++
++		fuse_uv[f] = sdm660_decode_ol_fuse_uv(cfg->ref_uv[f], raw,
++						     cfg->ol_adj_uv[f]);
++		if (f > 0 && fuse_uv[f] < fuse_uv[f - 1])
++			fuse_uv[f] = fuse_uv[f - 1];
++	}
++
++	for (i = 0; i < cfg->num_corners; i++)
++		corner_freq[i] = sdm660_corner_freq_hz(c, cfg, i);
++
++	/* Fill corners mapped to lowest fuse corner */
++	for (i = 0; i <= cfg->fmax_corner[0] && i < cfg->num_corners; i++)
++		c->vc_to_uv[i] = (u32)max(fuse_uv[0], 0);
++
++	/* Linearly interpolate intermediate corners between fuse points */
++	for (f = 1; f < SDM660_FUSE_CORNERS; f++) {
++		u64 x1, x2, y1, y2;
++
++		f_lo = cfg->fmax_corner[f - 1];
++		f_hi = cfg->fmax_corner[f];
++		x1 = corner_freq[f_lo];
++		x2 = corner_freq[f_hi];
++		y1 = (u64)max(fuse_uv[f - 1], 0);
++		y2 = (u64)max(fuse_uv[f], 0);
++
++		for (i = f_lo + 1; i <= f_hi && i < cfg->num_corners; i++) {
++			u64 x = corner_freq[i];
++
++			if (x2 <= x1 || y2 < y1 || x < x1 || x > x2) {
++				c->vc_to_uv[i] = (u32)y2;
++			} else {
++				u64 num = (x - x1) * (y2 - y1);
++
++				c->vc_to_uv[i] = (u32)(y1 + div64_u64(num, x2 - x1));
++			}
++		}
++	}
++
++	/* Clamp strictly to [floor, ceiling], round up to 4 mV steps */
++	for (i = 0; i < cfg->num_corners; i++) {
++		u32 uv = clamp_t(u32, c->vc_to_uv[i],
++				 cfg->floor_uv[i], cfg->ceiling_uv[i]);
++
++		uv = DIV_ROUND_UP(uv, SDM660_CPRH_STEP_UV) * SDM660_CPRH_STEP_UV;
++		if (uv > cfg->ceiling_uv[i])
++			uv = cfg->ceiling_uv[i];
++		if (i > 0 && uv < c->vc_to_uv[i - 1])
++			uv = c->vc_to_uv[i - 1];
++		c->vc_to_uv[i] = uv;
++	}
++
++	/* Re-resolve APM corners from real fused open-loop voltages */
++	clk_osm_resolve_apm_corners(c, apm_uv);
++	/* Dedicated APM crossover corner sits right after the functional corners */
++	c->apm_crossover_vc = cfg->num_corners;
++
++	/* Initialize L2 SAW4 v4.1 AVS so CPRh voltage requests reach PMIC */
++	c->saw_base = NULL;
++	if (platform_get_resource_byname(pdev, IORESOURCE_MEM,
++					 c->cluster_num ? "perfcl_saw" : "pwrcl_saw")) {
++		c->saw_base = devm_platform_ioremap_resource_byname(pdev,
++				c->cluster_num ? "perfcl_saw" : "pwrcl_saw");
++		if (IS_ERR(c->saw_base)) {
++			c->saw_base = NULL;
++		} else {
++			writel_relaxed(SDM660_SAW4_AVS_LIMIT_VAL,
++				       c->saw_base + SAW4_REG_AVS_LIMIT);
++			wmb();
++			writel_relaxed(SDM660_SAW4_AVS_CTL_VAL,
++				       c->saw_base + SAW4_REG_AVS_CTL);
++			wmb();
++			dev_info(&pdev->dev,
++				 "%s: SAW4 ver=0x%08x avs_ctl=0x%08x avs_lim=0x%08x\n",
++				 c->name,
++				 readl_relaxed(c->saw_base + SAW4_REG_VERSION),
++				 readl_relaxed(c->saw_base + SAW4_REG_AVS_CTL),
++				 readl_relaxed(c->saw_base + SAW4_REG_AVS_LIMIT));
++		}
++	}
++
++	/* Disable CPR sensing loop before programming corners & timers */
++	writel_relaxed(0, c->cprh_base + CPR3_REG_CPR_CTL);
++	wmb();
++
++	for (i = 0; i < cfg->num_corners; i++) {
++		u32 init_steps = (c->vc_to_uv[i] - SDM660_CPRH_BASE_UV) /
++				 SDM660_CPRH_STEP_UV;
++		u32 floor_steps = (cfg->floor_uv[i] - SDM660_CPRH_BASE_UV) /
++				  SDM660_CPRH_STEP_UV;
++		u32 reg;
++
++		init_steps = min_t(u32, init_steps, 255);
++		floor_steps = min_t(u32, floor_steps, 255);
++
++		reg = (init_steps & 0xff) |
++		      ((floor_steps & 0xff) << 8) |
++		      CPRH_CORNER_CPR_CL_DISABLE |
++		      CPRH_CORNER_CORE_TEMP_MARGIN_DISABLE;
++		writel_relaxed(reg, c->cprh_base + CPRH_REG_CORNER(i));
++
++		dev_info(&pdev->dev,
++			 "%s CPRh vc=%u freq=%u MHz fused=%u mV floor=%u mV\n",
++			 c->name, i, corner_freq[i] / 1000000,
++			 c->vc_to_uv[i] / 1000, cfg->floor_uv[i] / 1000);
++	}
++
++	{
++		u32 apm_steps = DIV_ROUND_UP(max(apm_uv, SDM660_CPRH_BASE_UV) -
++					     SDM660_CPRH_BASE_UV,
++					     SDM660_CPRH_STEP_UV);
++		u32 apm_reg;
++
++		apm_steps = min_t(u32, apm_steps, 255);
++		apm_reg = (apm_steps & 0xff) |
++			  ((apm_steps & 0xff) << 8) |
++			  CPRH_CORNER_CPR_CL_DISABLE |
++			  CPRH_CORNER_CORE_TEMP_MARGIN_DISABLE;
++		writel_relaxed(apm_reg, c->cprh_base + CPRH_REG_CORNER(c->apm_crossover_vc));
++	}
++
++	for (i = 0; i < 16; i++)
++		writel_relaxed(19U, c->cprh_base + CPR3_REG_GCNT(i));
++
++	writel_relaxed((2U << 0) | (0U << 4) | (2U << 8) | (2U << 13),
++		       c->cprh_base + CPR3_REG_THRESH(0));
++	writel_relaxed(0xFFFFU, c->cprh_base + CPR3_REG_RO_MASK(0));
++	writel_relaxed(CPR4_CPR_TIMER_CLAMP_THREAD_AGGREGATION_EN,
++		       c->cprh_base + CPR4_REG_CPR_TIMER_CLAMP);
++	writel_relaxed(CPR4_MISC_RESET_STEP_QUOT_LOOP_EN |
++		       (4U << CPR4_MISC_MARGIN_TABLE_ROW_SELECT_SHIFT),
++		       c->cprh_base + CPR4_REG_MISC);
++	writel_relaxed(CPR4_MARGIN_ADJ_CTL_TIMER_SETTLE_VOLTAGE_EN |
++		       CPR4_MARGIN_ADJ_CTL_HW_CLOSED_LOOP_ENABLE |
++		       (4U << CPR4_MARGIN_ADJ_CTL_PMIC_STEP_SIZE_SHIFT) |
++		       (4U << CPR4_MARGIN_ADJ_CTL_MAX_NUM_CORES_SHIFT) |
++		       (12U << CPR4_MARGIN_ADJ_CTL_KV_MARGIN_ADJ_STEP_QUOT_SHIFT),
++		       c->cprh_base + CPR4_REG_MARGIN_ADJ_CTL);
++	writel_relaxed((1U << 0) | (1U << 5),
++		       c->cprh_base + CPR4_REG_SAW_ERROR_STEP_LIMIT);
++	writel_relaxed(33U << 18,
++		       c->cprh_base + CPR4_REG_MARGIN_TEMP_CORE_TIMERS);
++	writel_relaxed(96000U, c->cprh_base + CPR3_REG_CPR_TIMER_AUTO_CONT);
++	writel_relaxed(12U | (14U << 6), c->cprh_base + CPR3_REG_CPR_STEP_QUOT);
++
++	ctl = (15U << CPR3_CPR_CTL_IDLE_CLOCKS_SHIFT) |
++	      (0U << CPR3_CPR_CTL_COUNT_MODE_SHIFT) |
++	      (14U << CPR3_CPR_CTL_COUNT_REPEAT_SHIFT);
++	writel_relaxed(ctl, c->cprh_base + CPR3_REG_CPR_CTL);
++
++	cprh_ctl = ((SDM660_CPRH_BASE_UV / SDM660_CPRH_STEP_UV) << CPRH_CTL_BASE_VOLTAGE_SHIFT) |
++		   (5U << CPRH_CTL_MODE_SWITCH_DELAY_SHIFT) |
++		   ((SDM660_CPRH_STEP_UV / 1000) << CPRH_CTL_VOLTAGE_MULTIPLIER_SHIFT) |
++		   CPRH_CTL_OSM_ENABLED;
++	writel_relaxed(cprh_ctl, c->cprh_base + CPRH_REG_CTL);
++	wmb();
++
++	writel_relaxed(ctl | CPR3_CPR_CTL_LOOP_ENABLE,
++		       c->cprh_base + CPR3_REG_CPR_CTL);
++	wmb();
++
++	dev_info(&pdev->dev, "%s: CPRh Open-Loop enabled (APM thresh vc=%u xover vc=%u @ %u mV)\n",
++		 c->name, c->apm_threshold_vc, c->apm_crossover_vc, apm_uv / 1000);
++}
++
++static void clk_osm_setup_cycle_counters(struct clk_osm *c)
++{
++	u32 ratio = (u32)(OSM_CLK_RATE_HZ / XO_CLK_RATE_HZ);
++	u32 val = BIT(0) |
++		  BVAL(5, 1, ratio - 1) |
++		  OSM_CYCLE_COUNTER_USE_XO_EDGE_EN;
++
++	osm_write(c, val, OSM_CYCLE_COUNTER_CTRL_REG);
++	osm_mb(c);
++}
++
++static void clk_osm_set_cc_policy(struct clk_osm *c)
++{
++	u32 cnt = clk_osm_count_ns(1000);
++
++	osm_write(c, BVAL(31, 16, cnt) | BVAL(15, 0, cnt), SPM_CC_HYSTERESIS);
++	osm_write(c, 0, CC_ZERO_BEHAV_CTRL);
++	osm_write(c, 0, SPM_CORE_RET_MAPPING);
++	osm_write(c, 0, SPM_CC_DCVS_DISABLE);
++	osm_mb(c);
++}
++
++static void clk_osm_set_llm_policy(struct clk_osm *c)
++{
++	u32 cnt = clk_osm_count_ns(327675ULL);
++
++	osm_write(c, BVAL(31, 16, cnt) | BVAL(15, 0, cnt),
++		  LLM_FREQ_VOTE_HYSTERESIS);
++	osm_write(c, BVAL(31, 16, cnt) | BVAL(15, 0, cnt),
++		  LLM_VOLT_VOTE_HYSTERESIS);
++	/* Disable unconfigured LLM freq & volt throttling */
++	osm_write(c, BIT(0) | BIT(1), LLM_INTF_DCVS_DISABLE);
++	osm_mb(c);
++}
++
++static void clk_osm_setup_fsms(struct clk_osm *c)
++{
++	u32 pll_lock = clk_osm_count_ns(PLL_WAIT_LOCK_TIME_NS);
++	u32 safe_wait = clk_osm_count_ns(SAFE_FREQ_WAIT_NS);
++	u32 dext_wait = clk_osm_count_ns(DEXT_DECREMENT_WAIT_NS);
++	u32 val;
++
++	val = osm_read(c, PDN_FSM_CTRL_REG);
++	val |= CC_BOOST_EN_MASK | PS_BOOST_EN_MASK | DCVS_BOOST_EN_MASK |
++	       PC_RET_EXIT_DROOP_EN_MASK | WFX_DROOP_EN_MASK | DCVS_DROOP_EN_MASK;
++	osm_write(c, val, PDN_FSM_CTRL_REG);
++
++	osm_write(c, BVAL(31, 16, safe_wait) | BVAL(15, 0, pll_lock),
++		  CC_BOOST_TIMER_REG0);
++	osm_write(c, BVAL(31, 16, pll_lock) | BVAL(15, 0, pll_lock),
++		  CC_BOOST_TIMER_REG1);
++	osm_write(c, BVAL(15, 0, dext_wait), CC_BOOST_TIMER_REG2);
++
++	osm_write(c, BVAL(31, 16, safe_wait) | BVAL(15, 0, pll_lock),
++		  DCVS_BOOST_TIMER_REG0);
++	osm_write(c, BVAL(31, 16, pll_lock) | BVAL(15, 0, pll_lock),
++		  DCVS_BOOST_TIMER_REG1);
++	osm_write(c, BVAL(15, 0, dext_wait), DCVS_BOOST_TIMER_REG2);
++
++	osm_write(c, BVAL(31, 16, safe_wait) | BVAL(15, 0, pll_lock),
++		  PS_BOOST_TIMER_REG0);
++	osm_write(c, BVAL(31, 16, pll_lock) | BVAL(15, 0, pll_lock),
++		  PS_BOOST_TIMER_REG1);
++	osm_write(c, BVAL(15, 0, dext_wait), PS_BOOST_TIMER_REG2);
++
++	osm_write(c, 0x5, BOOST_PROG_SYNC_DELAY_REG);
++
++	osm_write(c, BVAL(31, 16, clk_osm_count_ns(500)) |
++		     BVAL(15, 0, clk_osm_count_ns(500)),
++		  DROOP_UNSTALL_TIMER_CTRL_REG);
++	osm_write(c, BVAL(31, 16, clk_osm_count_ns(250)) |
++		     BVAL(15, 0, clk_osm_count_ns(250)),
++		  DROOP_WAIT_TO_RELEASE_TIMER_CTRL0_REG);
++
++	osm_write(c, 0x1, DROOP_PROG_SYNC_DELAY_REG);
++	osm_write(c, clk_osm_count_ns(5), DROOP_RELEASE_TIMER_CTRL);
++	osm_write(c, clk_osm_count_ns(500), DCVS_DROOP_TIMER_CTRL);
++
++	val = osm_read(c, DROOP_CTRL_REG);
++	val |= BIT(31) | BVAL(22, 16, 0x2) | BVAL(6, 0, 0x8);
++	osm_write(c, val, DROOP_CTRL_REG);
++
++	val = osm_read(c, OSM_PLL_SW_OVERRIDE_EN);
++	val |= PLL_SW_OVERRIDE_DROOP_EN;
++	osm_write(c, val, OSM_PLL_SW_OVERRIDE_EN);
++
++	osm_mb(c);
++}
++
++static int clk_osm_read_u32_array(struct device *dev, const char *name,
++				  u32 *out, size_t n)
++{
++	int ret = of_property_read_u32_array(dev->of_node, name, out, n);
++
++	if (ret)
++		return dev_err_probe(dev, ret, "missing or malformed %s\n", name);
++
++	return 0;
++}
++
++static int clk_osm_read_u32_index(struct device *dev, const char *name,
++				  unsigned int idx, u32 *out)
++{
++	int ret = of_property_read_u32_index(dev->of_node, name, idx, out);
++
++	if (ret)
++		return dev_err_probe(dev, ret, "missing or malformed %s[%u]\n",
++				     name, idx);
++
++	return 0;
++}
++
++static int clk_osm_read_acd_params(struct device *dev, struct clk_osm *c,
++				   unsigned int idx)
++{
++	int ret;
++
++	ret = clk_osm_read_u32_index(dev, "qcom,acdtd-val", idx, &c->acd_td);
++	if (!ret)
++		ret = clk_osm_read_u32_index(dev, "qcom,acdcr-val", idx, &c->acd_cr);
++	if (!ret)
++		ret = clk_osm_read_u32_index(dev, "qcom,acdsscr-val", idx, &c->acd_sscr);
++	if (!ret)
++		ret = clk_osm_read_u32_index(dev, "qcom,acdextint0-val", idx,
++					  &c->acd_extint0_cfg);
++	if (!ret)
++		ret = clk_osm_read_u32_index(dev, "qcom,acdextint1-val", idx,
++					  &c->acd_extint1_cfg);
++	if (!ret)
++		ret = clk_osm_read_u32_index(dev, "qcom,acdautoxfer-val", idx,
++					  &c->acd_autoxfer_ctl);
++
++	return ret;
++}
++
++static void clk_osm_disable_unprepare_clk(void *data)
++{
++	clk_disable_unprepare(data);
++}
++
++static void clk_osm_setup_apcs_osm_clk(struct platform_device *pdev,
++				       void __iomem *apcs_common)
++{
++	u32 cfg, cmd;
++	int ret;
++
++	if (!apcs_common)
++		return;
++
++	cfg = readl_relaxed(apcs_common + APCS_COMMON_OSM_CFG_RCGR);
++	dev_info(&pdev->dev, "apcs osm_clk_src boot cfg=0x%08x\n", cfg);
++
++	if ((cfg & (APCS_RCG_SRC_SEL_MASK | 0x1f)) == APCS_OSM_CFG_200MHZ)
++		return;
++
++	writel_relaxed(APCS_OSM_CFG_200MHZ, apcs_common + APCS_COMMON_OSM_CFG_RCGR);
++	cmd = readl_relaxed(apcs_common + APCS_COMMON_OSM_CMD_RCGR);
++	writel_relaxed(cmd | APCS_RCG_UPDATE_BIT,
++		       apcs_common + APCS_COMMON_OSM_CMD_RCGR);
++
++	ret = readl_relaxed_poll_timeout(apcs_common + APCS_COMMON_OSM_CMD_RCGR,
++					 cmd, !(cmd & APCS_RCG_UPDATE_BIT),
++					 1, 100);
++	if (ret)
++		dev_warn(&pdev->dev, "apcs osm_clk_src update timed out (cmd=0x%08x)\n",
++			 cmd);
++	else
++		dev_info(&pdev->dev, "apcs osm_clk_src switched to 200 MHz (cfg=0x%08x)\n",
++			 readl_relaxed(apcs_common + APCS_COMMON_OSM_CFG_RCGR));
++}
++
++static int clk_osm_setup_cluster(struct platform_device *pdev,
++				 struct clk_osm *c, void __iomem *osm_base,
++				 void __iomem *cprh_fuse_base, bool secure_init,
++				 const char *name, unsigned int cell_idx,
++				 const char *efuse_name, u32 efuse_shift,
++				 u32 efuse_mask,
++				 u32 l_val_base, u32 apcs_pll_user_ctl,
++				 u32 apcs_cfg_rcgr, u32 apcs_cmd_rcgr,
++				 u32 apcs_itm_present)
++{
++	char propname[40];
++	u32 speedbin = 0;
++	u32 apm_uv;
++	struct resource *res;
++	const char *cprh_res_name = cell_idx ? "perfcl_cprh" : "pwrcl_cprh";
++	int ret;
++
++	c->dev = &pdev->dev;
++	c->cluster_num = cell_idx;
++	c->name = name;
++	c->secure_init = secure_init;
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "osm");
++	if (!res)
++		return -EINVAL;
++
++	c->base = osm_base + cell_idx * OSM_CORE_TABLE_SIZE;
++	c->base_phys = res->start + cell_idx * OSM_CORE_TABLE_SIZE;
++	c->l_val_base = l_val_base;
++	c->apcs_pll_user_ctl = apcs_pll_user_ctl;
++	c->apcs_cfg_rcgr = apcs_cfg_rcgr;
++	c->apcs_cmd_rcgr = apcs_cmd_rcgr;
++	c->apcs_itm_present = apcs_itm_present;
++
++	c->cprh_base = NULL;
++	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, cprh_res_name)) {
++		c->cprh_base = devm_platform_ioremap_resource_byname(pdev,
++								     cprh_res_name);
++		if (IS_ERR(c->cprh_base))
++			return PTR_ERR(c->cprh_base);
++	}
++
++	ret = clk_osm_parse_corner_uv(pdev, c, cell_idx ?
++				      "qcom,perfcl-corner-uv" :
++				      "qcom,pwrcl-corner-uv");
++	if (ret)
++		return ret;
++
++	ret = clk_osm_read_speedbin(pdev, efuse_name, efuse_shift, efuse_mask,
++				    &speedbin);
++	if (ret == -EPROBE_DEFER)
++		return ret;
++	if (ret) {
++		dev_warn(&pdev->dev, "%s: no speedbin efuse window, using bin 0 (%d)\n",
++			 name, ret);
++		speedbin = 0;
++	}
++
++	snprintf(propname, sizeof(propname), "qcom,%s-speedbin%u-v0", name, speedbin);
++	if (!of_property_present(pdev->dev.of_node, propname)) {
++		dev_warn(&pdev->dev, "%s not found, using speedbin0\n", propname);
++		speedbin = 0;
++		snprintf(propname, sizeof(propname), "qcom,%s-speedbin0-v0", name);
++	}
++	ret = clk_osm_parse_lut(pdev, c, propname);
++	if (ret)
++		return ret;
++
++	dev_info(&pdev->dev, "%s: %u LUT rows loaded, speedbin=%u\n",
++		 name, c->num_entries, speedbin);
++
++	ret = clk_osm_read_u32_index(&pdev->dev, "qcom,apm-mode-ctl", cell_idx,
++				     &c->apm_mode_ctl);
++	if (ret)
++		return ret;
++	ret = clk_osm_read_u32_index(&pdev->dev, "qcom,apm-ctrl-status", cell_idx,
++				     &c->apm_ctrl_status);
++	if (ret)
++		return ret;
++
++	ret = of_property_read_u32(pdev->dev.of_node, "qcom,apm-threshold-voltage",
++				   &apm_uv);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				     "missing qcom,apm-threshold-voltage\n");
++
++	clk_osm_resolve_apm_corners(c, apm_uv);
++	c->apm_crossover_vc = c->num_vc;
++
++	/* Override DT ceilings with real Open-Loop CPRh voltages if available */
++	clk_osm_init_cprh(pdev, c, cprh_fuse_base, apm_uv);
++
++	c->has_mem_acc =
++		!of_property_read_u32_array(pdev->dev.of_node,
++					    cell_idx ? "qcom,perfcl-apcs-mem-acc-cfg"
++						     : "qcom,pwrcl-apcs-mem-acc-cfg",
++					    c->apcs_mem_acc_cfg, 3) &&
++		!of_property_read_u32_array(pdev->dev.of_node,
++					    cell_idx ? "qcom,perfcl-apcs-mem-acc-val"
++						     : "qcom,pwrcl-apcs-mem-acc-val",
++					    c->apcs_mem_acc_val, MAX_MEM_ACC_VALUES);
++
++	c->acd_base = NULL;
++	if (platform_get_resource_byname(pdev, IORESOURCE_MEM,
++					 cell_idx ? "perfcl-acd" : "pwrcl-acd")) {
++		c->acd_base = devm_platform_ioremap_resource_byname(pdev,
++				cell_idx ? "perfcl-acd" : "pwrcl-acd");
++		if (IS_ERR(c->acd_base))
++			c->acd_base = NULL;
++	}
++	if (c->acd_base) {
++		ret = clk_osm_read_acd_params(&pdev->dev, c, cell_idx);
++		if (ret)
++			return ret;
++	}
++
++	clk_osm_setup_cycle_counters(c);
++	clk_osm_setup_hw_table(c);
++	clk_osm_set_cc_policy(c);
++	clk_osm_set_llm_policy(c);
++	clk_osm_setup_fsms(c);
++	if (c->secure_init)
++		clk_osm_do_additional_setup(c);
++	osm_write(c, osm_read(c, TRACE_CTRL) | TRACE_CTRL_ENABLE_WDOG_STATUS,
++		  TRACE_CTRL);
++
++	return 0;
++}
++
++static int clk_osm_register_cluster(struct platform_device *pdev,
++				    struct clk_osm *c)
++{
++	struct clk_init_data init = {};
++	u32 boot_rate, cyc0, cyc1, cprh_sts = 0;
++	unsigned int boot_idx;
++	int ret;
++
++	init.name = devm_kasprintf(&pdev->dev, GFP_KERNEL, "cpu-osm-%s", c->name);
++	if (!init.name)
++		return -ENOMEM;
++	init.ops = &clk_osm_ops;
++	c->hw.init = &init;
++
++	clk_osm_program_mem_acc_regs(c);
++	clk_osm_apm_vc_setup(c);
++
++	ret = clk_osm_acd_init(c);
++	if (ret)
++		dev_warn(&pdev->dev,
++			 "%s: ACD init failed (%d) - continuing without it\n",
++			 c->name, ret);
++
++	if (c->num_entries) {
++		/* Select index 0 (aux_clk) before enabling OSM, then move to boot rate */
++		osm_write(c, 0, DCVS_PERF_STATE_DESIRED_REG);
++		osm_mb(c);
++
++		clk_osm_enable(&c->hw);
++
++		boot_idx = c->cluster_num ? 2 : 3;
++		if (boot_idx >= c->num_entries)
++			boot_idx = 0;
++		boot_rate = c->osm_table[boot_idx].frequency;
++
++		ret = clk_osm_set_rate(&c->hw, boot_rate, 0);
++		if (ret) {
++			dev_warn(&pdev->dev,
++				 "%s: could not set boot rate (%d)\n",
++				 c->name, ret);
++		} else {
++			mdelay(2);
++			cyc0 = osm_read(c, OSM_CYCLE_COUNTER_STATUS_REG);
++			udelay(2000);
++			cyc1 = osm_read(c, OSM_CYCLE_COUNTER_STATUS_REG);
++			if (c->cprh_base)
++				cprh_sts = readl_relaxed(c->cprh_base + CPRH_REG_STATUS);
++			dev_info(&pdev->dev,
++				 "%s: enabled rate=%u Hz cyc_2ms=%u cprh_sts=0x%08x saw4_sts=0x%08x pstate=0x%08x pc=0x%08x\n",
++				 c->name, boot_rate, cyc1 - cyc0, cprh_sts,
++				 c->saw_base ? readl_relaxed(c->saw_base + SAW4_REG_PMIC_STS) : 0,
++				 osm_read(c, WDOG_DOMAIN_PSTATE_STATUS),
++				 osm_read(c, WDOG_PROGRAM_COUNTER));
++		}
++	}
++
++	return devm_clk_hw_register(&pdev->dev, &c->hw);
++}
++
++struct clk_osm_cpucc {
++	struct clk_osm pwrcl;
++	struct clk_osm perfcl;
++	struct clk_hw_onecell_data onecell;
++};
++
++static int clk_osm_probe(struct platform_device *pdev)
++{
++	struct clk_osm_cpucc *cc;
++	struct clk *aux_clk, *cpr_clk;
++	struct resource *res;
++	void __iomem *osm_base;
++	void __iomem *apcs_common = NULL;
++	void __iomem *cprh_fuse = NULL;
++	u32 l_val_base[2] = {}, apcs_pll_user_ctl[2] = {};
++	u32 apcs_cfg_rcgr[2] = {}, apcs_cmd_rcgr[2] = {};
++	u32 apcs_itm_present[2] = {};
++	bool secure_init;
++	int ret;
++
++	secure_init = of_property_read_bool(pdev->dev.of_node, "qcom,osm-no-tz");
++	if (!secure_init && !qcom_scm_is_available())
++		return -EPROBE_DEFER;
++
++	dev_info(&pdev->dev, "initializing SDM660 OSM+CPRh in %s mode\n",
++		 secure_init ? "no-TZ" : "TrustZone SCM");
++
++	aux_clk = devm_clk_get_optional(&pdev->dev, "aux_clk");
++	if (IS_ERR(aux_clk))
++		return dev_err_probe(&pdev->dev, PTR_ERR(aux_clk),
++				     "unable to get aux_clk\n");
++
++	cpr_clk = devm_clk_get_optional(&pdev->dev, "cpr_clk");
++	if (IS_ERR(cpr_clk))
++		return dev_err_probe(&pdev->dev, PTR_ERR(cpr_clk),
++				     "unable to get cpr_clk\n");
++
++	if (aux_clk) {
++		ret = clk_set_rate(aux_clk, 300000000);
++		if (ret)
++			dev_warn(&pdev->dev, "clk_set_rate(aux_clk, 300M) failed: %d\n",
++				 ret);
++		ret = clk_prepare_enable(aux_clk);
++		if (ret)
++			return dev_err_probe(&pdev->dev, ret,
++					     "failed to enable aux_clk\n");
++		ret = devm_add_action_or_reset(&pdev->dev,
++					       clk_osm_disable_unprepare_clk,
++					       aux_clk);
++		if (ret)
++			return ret;
++	}
++
++	if (cpr_clk) {
++		ret = clk_set_rate(cpr_clk, XO_CLK_RATE_HZ);
++		if (ret)
++			dev_warn(&pdev->dev, "clk_set_rate(cpr_clk, 19.2M) failed: %d\n",
++				 ret);
++		ret = clk_prepare_enable(cpr_clk);
++		if (ret)
++			return dev_err_probe(&pdev->dev, ret,
++					     "failed to enable cpr_clk\n");
++		ret = devm_add_action_or_reset(&pdev->dev,
++					       clk_osm_disable_unprepare_clk,
++					       cpr_clk);
++		if (ret)
++			return ret;
++	}
++
++	cc = devm_kzalloc(&pdev->dev,
++			  struct_size(cc, onecell.hws, 2), GFP_KERNEL);
++	if (!cc)
++		return -ENOMEM;
++
++	osm_base = devm_platform_ioremap_resource_byname(pdev, "osm");
++	if (IS_ERR(osm_base))
++		return PTR_ERR(osm_base);
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "apcs_common");
++	if (res) {
++		apcs_common = devm_ioremap(&pdev->dev, res->start,
++					   resource_size(res));
++		if (!apcs_common)
++			return -ENOMEM;
++		clk_osm_setup_apcs_osm_clk(pdev, apcs_common);
++	}
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "cprh_fuse");
++	if (res) {
++		cprh_fuse = devm_ioremap(&pdev->dev, res->start,
++					 resource_size(res));
++		if (!cprh_fuse)
++			return -ENOMEM;
++	}
++
++	ret = clk_osm_read_u32_array(&pdev->dev, "qcom,l-val-base", l_val_base, 2);
++	if (ret)
++		return ret;
++	ret = clk_osm_read_u32_array(&pdev->dev, "qcom,apcs-pll-user-ctl", apcs_pll_user_ctl, 2);
++	if (ret)
++		return ret;
++	ret = clk_osm_read_u32_array(&pdev->dev, "qcom,apcs-cfg-rcgr", apcs_cfg_rcgr, 2);
++	if (ret)
++		return ret;
++	ret = clk_osm_read_u32_array(&pdev->dev, "qcom,apcs-cmd-rcgr", apcs_cmd_rcgr, 2);
++	if (ret)
++		return ret;
++	ret = clk_osm_read_u32_array(&pdev->dev, "qcom,apcs-itm-present", apcs_itm_present, 2);
++	if (ret)
++		return ret;
++
++	ret = clk_osm_setup_cluster(pdev, &cc->pwrcl, osm_base, cprh_fuse,
++				    secure_init, "pwrcl", 0,
++				    "pwrcl_efuse", PWRCL_EFUSE_SHIFT, PWRCL_EFUSE_MASK,
++				    l_val_base[0], apcs_pll_user_ctl[0],
++				    apcs_cfg_rcgr[0], apcs_cmd_rcgr[0],
++				    apcs_itm_present[0]);
++	if (ret)
++		return ret;
++
++	ret = clk_osm_setup_cluster(pdev, &cc->perfcl, osm_base, cprh_fuse,
++				    secure_init, "perfcl", 1,
++				    "perfcl_efuse", PERFCL_EFUSE_SHIFT, PERFCL_EFUSE_MASK,
++				    l_val_base[1], apcs_pll_user_ctl[1],
++				    apcs_cfg_rcgr[1], apcs_cmd_rcgr[1],
++				    apcs_itm_present[1]);
++	if (ret)
++		return ret;
++
++	if (secure_init) {
++		clk_osm_setup_itm_to_osm_handoff(&cc->pwrcl, &cc->perfcl);
++		clk_osm_setup_sequencer(&cc->pwrcl);
++		clk_osm_setup_sequencer(&cc->perfcl);
++	}
++
++	ret = clk_osm_register_cluster(pdev, &cc->pwrcl);
++	if (ret)
++		return ret;
++
++	ret = clk_osm_register_cluster(pdev, &cc->perfcl);
++	if (ret)
++		return ret;
++
++	cc->onecell.num = 2;
++	cc->onecell.hws[0] = &cc->pwrcl.hw;
++	cc->onecell.hws[1] = &cc->perfcl.hw;
++
++	ret = devm_of_clk_add_hw_provider(&pdev->dev, of_clk_hw_onecell_get,
++					  &cc->onecell);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, cc);
++	return 0;
++}
++
++static const struct of_device_id clk_osm_match_table[] = {
++	{ .compatible = "qcom,sdm660-cpu-clock-osm" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, clk_osm_match_table);
++
++static struct platform_driver clk_osm_driver = {
++	.probe = clk_osm_probe,
++	.driver = {
++		.name = "qcom-clk-cpu-osm-sdm660",
++		.of_match_table = clk_osm_match_table,
++	},
++};
++module_platform_driver(clk_osm_driver);
++
++MODULE_DESCRIPTION("SDM660-Family OSM v1 + Open-Loop CPRh CPU clock driver");
++MODULE_AUTHOR("Kulesha Evgeniy <voovdop@gmail.com>");
++MODULE_LICENSE("GPL");
+diff --git a/include/uapi/linux/netfilter/xt_CONNMARK.h b/include/uapi/linux/netfilter/xt_CONNMARK.h
+index 36cc956ea..41b578ccd 100644
+--- a/include/uapi/linux/netfilter/xt_CONNMARK.h
++++ b/include/uapi/linux/netfilter/xt_CONNMARK.h
+@@ -1,7 +1,37 @@
+-/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+-#ifndef _XT_CONNMARK_H_target
+-#define _XT_CONNMARK_H_target
++/* SPDX-License-Identifier: GPL-2.0+ WITH Linux-syscall-note */
++/* Copyright (C) 2002,2004 MARA Systems AB <https://www.marasystems.com>
++ * by Henrik Nordstrom <hno@marasystems.com>
++ */
+ 
+-#include <linux/netfilter/xt_connmark.h>
++#ifndef _XT_CONNMARK_H
++#define _XT_CONNMARK_H
+ 
+-#endif /*_XT_CONNMARK_H_target*/
++#include <linux/types.h>
++
++enum {
++	XT_CONNMARK_SET = 0,
++	XT_CONNMARK_SAVE,
++	XT_CONNMARK_RESTORE
++};
++
++enum {
++	D_SHIFT_LEFT = 0,
++	D_SHIFT_RIGHT,
++};
++
++struct xt_connmark_tginfo1 {
++	__u32 ctmark, ctmask, nfmask;
++	__u8 mode;
++};
++
++struct xt_connmark_tginfo2 {
++	__u32 ctmark, ctmask, nfmask;
++	__u8 shift_dir, shift_bits, mode;
++};
++
++struct xt_connmark_mtinfo1 {
++	__u32 mark, mask;
++	__u8 invert;
++};
++
++#endif /*_XT_CONNMARK_H*/
+diff --git a/include/uapi/linux/netfilter/xt_DSCP.h b/include/uapi/linux/netfilter/xt_DSCP.h
+index 223d635e8..7594e4df8 100644
+--- a/include/uapi/linux/netfilter/xt_DSCP.h
++++ b/include/uapi/linux/netfilter/xt_DSCP.h
+@@ -1,27 +1,32 @@
+ /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+-/* x_tables module for setting the IPv4/IPv6 DSCP field
++/* x_tables module for matching the IPv4/IPv6 DSCP field
+  *
+  * (C) 2002 Harald Welte <laforge@gnumonks.org>
+- * based on ipt_FTOS.c (C) 2000 by Matthew G. Marsh <mgm@paktronix.com>
+  * This software is distributed under GNU GPL v2, 1991
+  *
+  * See RFC2474 for a description of the DSCP field within the IP Header.
+  *
+- * xt_DSCP.h,v 1.7 2002/03/14 12:03:13 laforge Exp
++ * xt_dscp.h,v 1.3 2002/08/05 19:00:21 laforge Exp
+ */
+-#ifndef _XT_DSCP_TARGET_H
+-#define _XT_DSCP_TARGET_H
+-#include <linux/netfilter/xt_dscp.h>
++#ifndef _XT_DSCP_H
++#define _XT_DSCP_H
++
+ #include <linux/types.h>
+ 
+-/* target info */
+-struct xt_DSCP_info {
++#define XT_DSCP_MASK	0xfc	/* 11111100 */
++#define XT_DSCP_SHIFT	2
++#define XT_DSCP_MAX	0x3f	/* 00111111 */
++
++/* match info */
++struct xt_dscp_info {
+ 	__u8 dscp;
++	__u8 invert;
+ };
+ 
+-struct xt_tos_target_info {
+-	__u8 tos_value;
++struct xt_tos_match_info {
+ 	__u8 tos_mask;
++	__u8 tos_value;
++	__u8 invert;
+ };
+ 
+-#endif /* _XT_DSCP_TARGET_H */
++#endif /* _XT_DSCP_H */
+diff --git a/include/uapi/linux/netfilter/xt_MARK.h b/include/uapi/linux/netfilter/xt_MARK.h
+index f1fe2b4be..9d0526ced 100644
+--- a/include/uapi/linux/netfilter/xt_MARK.h
++++ b/include/uapi/linux/netfilter/xt_MARK.h
+@@ -1,7 +1,16 @@
+ /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+-#ifndef _XT_MARK_H_target
+-#define _XT_MARK_H_target
++#ifndef _XT_MARK_H
++#define _XT_MARK_H
+ 
+-#include <linux/netfilter/xt_mark.h>
++#include <linux/types.h>
+ 
+-#endif /*_XT_MARK_H_target */
++struct xt_mark_tginfo2 {
++	__u32 mark, mask;
++};
++
++struct xt_mark_mtinfo1 {
++	__u32 mark, mask;
++	__u8 invert;
++};
++
++#endif /*_XT_MARK_H*/
+diff --git a/include/uapi/linux/netfilter/xt_RATEEST.h b/include/uapi/linux/netfilter/xt_RATEEST.h
+index 2b87a71e6..52a37bdc1 100644
+--- a/include/uapi/linux/netfilter/xt_RATEEST.h
++++ b/include/uapi/linux/netfilter/xt_RATEEST.h
+@@ -1,17 +1,39 @@
+ /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+-#ifndef _XT_RATEEST_TARGET_H
+-#define _XT_RATEEST_TARGET_H
++#ifndef _XT_RATEEST_MATCH_H
++#define _XT_RATEEST_MATCH_H
+ 
+ #include <linux/types.h>
+ #include <linux/if.h>
+ 
+-struct xt_rateest_target_info {
+-	char			name[IFNAMSIZ];
+-	__s8			interval;
+-	__u8		ewma_log;
++enum xt_rateest_match_flags {
++	XT_RATEEST_MATCH_INVERT	= 1<<0,
++	XT_RATEEST_MATCH_ABS	= 1<<1,
++	XT_RATEEST_MATCH_REL	= 1<<2,
++	XT_RATEEST_MATCH_DELTA	= 1<<3,
++	XT_RATEEST_MATCH_BPS	= 1<<4,
++	XT_RATEEST_MATCH_PPS	= 1<<5,
++};
++
++enum xt_rateest_match_mode {
++	XT_RATEEST_MATCH_NONE,
++	XT_RATEEST_MATCH_EQ,
++	XT_RATEEST_MATCH_LT,
++	XT_RATEEST_MATCH_GT,
++};
++
++struct xt_rateest_match_info {
++	char			name1[IFNAMSIZ];
++	char			name2[IFNAMSIZ];
++	__u16		flags;
++	__u16		mode;
++	__u32		bps1;
++	__u32		pps1;
++	__u32		bps2;
++	__u32		pps2;
+ 
+ 	/* Used internally by the kernel */
+-	struct xt_rateest	*est __attribute__((aligned(8)));
++	struct xt_rateest	*est1 __attribute__((aligned(8)));
++	struct xt_rateest	*est2 __attribute__((aligned(8)));
+ };
+ 
+-#endif /* _XT_RATEEST_TARGET_H */
++#endif /* _XT_RATEEST_MATCH_H */
+diff --git a/include/uapi/linux/netfilter/xt_TCPMSS.h b/include/uapi/linux/netfilter/xt_TCPMSS.h
+index 65ea6c9da..2268f58b4 100644
+--- a/include/uapi/linux/netfilter/xt_TCPMSS.h
++++ b/include/uapi/linux/netfilter/xt_TCPMSS.h
+@@ -1,13 +1,12 @@
+ /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+-#ifndef _XT_TCPMSS_H
+-#define _XT_TCPMSS_H
++#ifndef _XT_TCPMSS_MATCH_H
++#define _XT_TCPMSS_MATCH_H
+ 
+ #include <linux/types.h>
+ 
+-struct xt_tcpmss_info {
+-	__u16 mss;
++struct xt_tcpmss_match_info {
++    __u16 mss_min, mss_max;
++    __u8 invert;
+ };
+ 
+-#define XT_TCPMSS_CLAMP_PMTU 0xffff
+-
+-#endif /* _XT_TCPMSS_H */
++#endif /*_XT_TCPMSS_MATCH_H*/
+diff --git a/include/uapi/linux/netfilter_ipv4/ipt_ECN.h b/include/uapi/linux/netfilter_ipv4/ipt_ECN.h
+index e3630fd04..8121bec47 100644
+--- a/include/uapi/linux/netfilter_ipv4/ipt_ECN.h
++++ b/include/uapi/linux/netfilter_ipv4/ipt_ECN.h
+@@ -1,34 +1,16 @@
+ /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+-/* Header file for iptables ipt_ECN target
+- *
+- * (C) 2002 by Harald Welte <laforge@gnumonks.org>
+- *
+- * This software is distributed under GNU GPL v2, 1991
+- * 
+- * ipt_ECN.h,v 1.3 2002/05/29 12:17:40 laforge Exp
+-*/
+-#ifndef _IPT_ECN_TARGET_H
+-#define _IPT_ECN_TARGET_H
++#ifndef _IPT_ECN_H
++#define _IPT_ECN_H
+ 
+-#include <linux/types.h>
+-#include <linux/netfilter/xt_DSCP.h>
++#include <linux/netfilter/xt_ecn.h>
++#define ipt_ecn_info xt_ecn_info
+ 
+-#define IPT_ECN_IP_MASK	(~XT_DSCP_MASK)
+-
+-#define IPT_ECN_OP_SET_IP	0x01	/* set ECN bits of IPv4 header */
+-#define IPT_ECN_OP_SET_ECE	0x10	/* set ECE bit of TCP header */
+-#define IPT_ECN_OP_SET_CWR	0x20	/* set CWR bit of TCP header */
+-
+-#define IPT_ECN_OP_MASK		0xce
+-
+-struct ipt_ECN_info {
+-	__u8 operation;	/* bitset of operations */
+-	__u8 ip_ect;	/* ECT codepoint of IPv4 header, pre-shifted */
+-	union {
+-		struct {
+-			__u8 ece:1, cwr:1; /* TCP ECT bits */
+-		} tcp;
+-	} proto;
++enum {
++	IPT_ECN_IP_MASK       = XT_ECN_IP_MASK,
++	IPT_ECN_OP_MATCH_IP   = XT_ECN_OP_MATCH_IP,
++	IPT_ECN_OP_MATCH_ECE  = XT_ECN_OP_MATCH_ECE,
++	IPT_ECN_OP_MATCH_CWR  = XT_ECN_OP_MATCH_CWR,
++	IPT_ECN_OP_MATCH_MASK = XT_ECN_OP_MATCH_MASK,
+ };
+ 
+-#endif /* _IPT_ECN_TARGET_H */
++#endif /* IPT_ECN_H */
+diff --git a/include/uapi/linux/netfilter_ipv4/ipt_TTL.h b/include/uapi/linux/netfilter_ipv4/ipt_TTL.h
+index 57d2fc67a..ad0226a86 100644
+--- a/include/uapi/linux/netfilter_ipv4/ipt_TTL.h
++++ b/include/uapi/linux/netfilter_ipv4/ipt_TTL.h
+@@ -1,6 +1,6 @@
+ /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+-/* TTL modification module for IP tables
+- * (C) 2000 by Harald Welte <laforge@netfilter.org> */
++/* IP tables module for matching the value of the TTL
++ * (C) 2000 by Harald Welte <laforge@gnumonks.org> */
+ 
+ #ifndef _IPT_TTL_H
+ #define _IPT_TTL_H
+@@ -8,14 +8,14 @@
+ #include <linux/types.h>
+ 
+ enum {
+-	IPT_TTL_SET = 0,
+-	IPT_TTL_INC,
+-	IPT_TTL_DEC
++	IPT_TTL_EQ = 0,		/* equals */
++	IPT_TTL_NE,		/* not equals */
++	IPT_TTL_LT,		/* less than */
++	IPT_TTL_GT,		/* greater than */
+ };
+ 
+-#define IPT_TTL_MAXMODE	IPT_TTL_DEC
+ 
+-struct ipt_TTL_info {
++struct ipt_ttl_info {
+ 	__u8	mode;
+ 	__u8	ttl;
+ };
+diff --git a/include/uapi/linux/netfilter_ipv6/ip6t_HL.h b/include/uapi/linux/netfilter_ipv6/ip6t_HL.h
+index eaed56a28..6b62f9418 100644
+--- a/include/uapi/linux/netfilter_ipv6/ip6t_HL.h
++++ b/include/uapi/linux/netfilter_ipv6/ip6t_HL.h
+@@ -1,7 +1,7 @@
+ /* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+-/* Hop Limit modification module for ip6tables
++/* ip6tables module for matching the Hop Limit value
+  * Maciej Soltysiak <solt@dns.toxicfilms.tv>
+- * Based on HW's TTL module */
++ * Based on HW's ttl module */
+ 
+ #ifndef _IP6T_HL_H
+ #define _IP6T_HL_H
+@@ -9,14 +9,14 @@
+ #include <linux/types.h>
+ 
+ enum {
+-	IP6T_HL_SET = 0,
+-	IP6T_HL_INC,
+-	IP6T_HL_DEC
++	IP6T_HL_EQ = 0,		/* equals */
++	IP6T_HL_NE,		/* not equals */
++	IP6T_HL_LT,		/* less than */
++	IP6T_HL_GT,		/* greater than */
+ };
+ 
+-#define IP6T_HL_MAXMODE	IP6T_HL_DEC
+ 
+-struct ip6t_HL_info {
++struct ip6t_hl_info {
+ 	__u8	mode;
+ 	__u8	hop_limit;
+ };
+diff --git a/net/netfilter/xt_DSCP.c b/net/netfilter/xt_DSCP.c
+index cfa44515a..fb0169a8f 100644
+--- a/net/netfilter/xt_DSCP.c
++++ b/net/netfilter/xt_DSCP.c
+@@ -1,11 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+-/* x_tables module for setting the IPv4/IPv6 DSCP field, Version 1.8
++/* IP tables module for matching the value of the IPv4/IPv6 DSCP field
+  *
+  * (C) 2002 by Harald Welte <laforge@netfilter.org>
+- * based on ipt_FTOS.c (C) 2000 by Matthew G. Marsh <mgm@paktronix.com>
+- *
+- * See RFC2474 for a description of the DSCP field within the IP Header.
+-*/
++ */
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ #include <linux/module.h>
+ #include <linux/skbuff.h>
+@@ -14,148 +11,100 @@
+ #include <net/dsfield.h>
+ 
+ #include <linux/netfilter/x_tables.h>
+-#include <linux/netfilter/xt_DSCP.h>
++#include <linux/netfilter/xt_dscp.h>
+ 
+ MODULE_AUTHOR("Harald Welte <laforge@netfilter.org>");
+-MODULE_DESCRIPTION("Xtables: DSCP/TOS field modification");
++MODULE_DESCRIPTION("Xtables: DSCP/TOS field match");
+ MODULE_LICENSE("GPL");
+-MODULE_ALIAS("ipt_DSCP");
+-MODULE_ALIAS("ip6t_DSCP");
+-MODULE_ALIAS("ipt_TOS");
+-MODULE_ALIAS("ip6t_TOS");
+-
+-#define XT_DSCP_ECN_MASK	3u
++MODULE_ALIAS("ipt_dscp");
++MODULE_ALIAS("ip6t_dscp");
++MODULE_ALIAS("ipt_tos");
++MODULE_ALIAS("ip6t_tos");
+ 
+-static unsigned int
+-dscp_tg(struct sk_buff *skb, const struct xt_action_param *par)
++static bool
++dscp_mt(const struct sk_buff *skb, struct xt_action_param *par)
+ {
+-	const struct xt_DSCP_info *dinfo = par->targinfo;
++	const struct xt_dscp_info *info = par->matchinfo;
+ 	u_int8_t dscp = ipv4_get_dsfield(ip_hdr(skb)) >> XT_DSCP_SHIFT;
+ 
+-	if (dscp != dinfo->dscp) {
+-		if (skb_ensure_writable(skb, sizeof(struct iphdr)))
+-			return NF_DROP;
+-
+-		ipv4_change_dsfield(ip_hdr(skb), XT_DSCP_ECN_MASK,
+-				    dinfo->dscp << XT_DSCP_SHIFT);
+-
+-	}
+-	return XT_CONTINUE;
++	return (dscp == info->dscp) ^ !!info->invert;
+ }
+ 
+-static unsigned int
+-dscp_tg6(struct sk_buff *skb, const struct xt_action_param *par)
++static bool
++dscp_mt6(const struct sk_buff *skb, struct xt_action_param *par)
+ {
+-	const struct xt_DSCP_info *dinfo = par->targinfo;
++	const struct xt_dscp_info *info = par->matchinfo;
+ 	u_int8_t dscp = ipv6_get_dsfield(ipv6_hdr(skb)) >> XT_DSCP_SHIFT;
+ 
+-	if (dscp != dinfo->dscp) {
+-		if (skb_ensure_writable(skb, sizeof(struct ipv6hdr)))
+-			return NF_DROP;
+-
+-		ipv6_change_dsfield(ipv6_hdr(skb), XT_DSCP_ECN_MASK,
+-				    dinfo->dscp << XT_DSCP_SHIFT);
+-	}
+-	return XT_CONTINUE;
++	return (dscp == info->dscp) ^ !!info->invert;
+ }
+ 
+-static int dscp_tg_check(const struct xt_tgchk_param *par)
++static int dscp_mt_check(const struct xt_mtchk_param *par)
+ {
+-	const struct xt_DSCP_info *info = par->targinfo;
++	const struct xt_dscp_info *info = par->matchinfo;
+ 
+ 	if (info->dscp > XT_DSCP_MAX)
+ 		return -EDOM;
+-	return 0;
+-}
+ 
+-static unsigned int
+-tos_tg(struct sk_buff *skb, const struct xt_action_param *par)
+-{
+-	const struct xt_tos_target_info *info = par->targinfo;
+-	struct iphdr *iph = ip_hdr(skb);
+-	u_int8_t orig, nv;
+-
+-	orig = ipv4_get_dsfield(iph);
+-	nv   = (orig & ~info->tos_mask) ^ info->tos_value;
+-
+-	if (orig != nv) {
+-		if (skb_ensure_writable(skb, sizeof(struct iphdr)))
+-			return NF_DROP;
+-		iph = ip_hdr(skb);
+-		ipv4_change_dsfield(iph, 0, nv);
+-	}
+-
+-	return XT_CONTINUE;
++	return 0;
+ }
+ 
+-static unsigned int
+-tos_tg6(struct sk_buff *skb, const struct xt_action_param *par)
++static bool tos_mt(const struct sk_buff *skb, struct xt_action_param *par)
+ {
+-	const struct xt_tos_target_info *info = par->targinfo;
+-	struct ipv6hdr *iph = ipv6_hdr(skb);
+-	u_int8_t orig, nv;
+-
+-	orig = ipv6_get_dsfield(iph);
+-	nv   = (orig & ~info->tos_mask) ^ info->tos_value;
+-
+-	if (orig != nv) {
+-		if (skb_ensure_writable(skb, sizeof(struct iphdr)))
+-			return NF_DROP;
+-		iph = ipv6_hdr(skb);
+-		ipv6_change_dsfield(iph, 0, nv);
+-	}
+-
+-	return XT_CONTINUE;
++	const struct xt_tos_match_info *info = par->matchinfo;
++
++	if (xt_family(par) == NFPROTO_IPV4)
++		return ((ip_hdr(skb)->tos & info->tos_mask) ==
++		       info->tos_value) ^ !!info->invert;
++	else
++		return ((ipv6_get_dsfield(ipv6_hdr(skb)) & info->tos_mask) ==
++		       info->tos_value) ^ !!info->invert;
+ }
+ 
+-static struct xt_target dscp_tg_reg[] __read_mostly = {
++static struct xt_match dscp_mt_reg[] __read_mostly = {
+ 	{
+-		.name		= "DSCP",
++		.name		= "dscp",
+ 		.family		= NFPROTO_IPV4,
+-		.checkentry	= dscp_tg_check,
+-		.target		= dscp_tg,
+-		.targetsize	= sizeof(struct xt_DSCP_info),
+-		.table		= "mangle",
++		.checkentry	= dscp_mt_check,
++		.match		= dscp_mt,
++		.matchsize	= sizeof(struct xt_dscp_info),
+ 		.me		= THIS_MODULE,
+ 	},
+ 	{
+-		.name		= "DSCP",
++		.name		= "dscp",
+ 		.family		= NFPROTO_IPV6,
+-		.checkentry	= dscp_tg_check,
+-		.target		= dscp_tg6,
+-		.targetsize	= sizeof(struct xt_DSCP_info),
+-		.table		= "mangle",
++		.checkentry	= dscp_mt_check,
++		.match		= dscp_mt6,
++		.matchsize	= sizeof(struct xt_dscp_info),
+ 		.me		= THIS_MODULE,
+ 	},
+ 	{
+-		.name		= "TOS",
++		.name		= "tos",
+ 		.revision	= 1,
+ 		.family		= NFPROTO_IPV4,
+-		.table		= "mangle",
+-		.target		= tos_tg,
+-		.targetsize	= sizeof(struct xt_tos_target_info),
++		.match		= tos_mt,
++		.matchsize	= sizeof(struct xt_tos_match_info),
+ 		.me		= THIS_MODULE,
+ 	},
+ 	{
+-		.name		= "TOS",
++		.name		= "tos",
+ 		.revision	= 1,
+ 		.family		= NFPROTO_IPV6,
+-		.table		= "mangle",
+-		.target		= tos_tg6,
+-		.targetsize	= sizeof(struct xt_tos_target_info),
++		.match		= tos_mt,
++		.matchsize	= sizeof(struct xt_tos_match_info),
+ 		.me		= THIS_MODULE,
+ 	},
+ };
+ 
+-static int __init dscp_tg_init(void)
++static int __init dscp_mt_init(void)
+ {
+-	return xt_register_targets(dscp_tg_reg, ARRAY_SIZE(dscp_tg_reg));
++	return xt_register_matches(dscp_mt_reg, ARRAY_SIZE(dscp_mt_reg));
+ }
+ 
+-static void __exit dscp_tg_exit(void)
++static void __exit dscp_mt_exit(void)
+ {
+-	xt_unregister_targets(dscp_tg_reg, ARRAY_SIZE(dscp_tg_reg));
++	xt_unregister_matches(dscp_mt_reg, ARRAY_SIZE(dscp_mt_reg));
+ }
+ 
+-module_init(dscp_tg_init);
+-module_exit(dscp_tg_exit);
++module_init(dscp_mt_init);
++module_exit(dscp_mt_exit);
+diff --git a/net/netfilter/xt_HL.c b/net/netfilter/xt_HL.c
+index 7873b834c..59e93d97b 100644
+--- a/net/netfilter/xt_HL.c
++++ b/net/netfilter/xt_HL.c
+@@ -1,159 +1,120 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * TTL modification target for IP tables
+- * (C) 2000,2005 by Harald Welte <laforge@netfilter.org>
++ * IP tables module for matching the value of the TTL
++ * (C) 2000,2001 by Harald Welte <laforge@netfilter.org>
+  *
+- * Hop Limit modification target for ip6tables
+- * Maciej Soltysiak <solt@dns.toxicfilms.tv>
++ * Hop Limit matching module
++ * (C) 2001-2002 Maciej Soltysiak <solt@dns.toxicfilms.tv>
+  */
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+-#include <linux/module.h>
+-#include <linux/skbuff.h>
++
+ #include <linux/ip.h>
+ #include <linux/ipv6.h>
+-#include <net/checksum.h>
++#include <linux/module.h>
++#include <linux/skbuff.h>
+ 
+ #include <linux/netfilter/x_tables.h>
+-#include <linux/netfilter_ipv4/ipt_TTL.h>
+-#include <linux/netfilter_ipv6/ip6t_HL.h>
++#include <linux/netfilter_ipv4/ipt_ttl.h>
++#include <linux/netfilter_ipv6/ip6t_hl.h>
+ 
+-MODULE_AUTHOR("Harald Welte <laforge@netfilter.org>");
+ MODULE_AUTHOR("Maciej Soltysiak <solt@dns.toxicfilms.tv>");
+-MODULE_DESCRIPTION("Xtables: Hoplimit/TTL Limit field modification target");
++MODULE_DESCRIPTION("Xtables: Hoplimit/TTL field match");
+ MODULE_LICENSE("GPL");
++MODULE_ALIAS("ipt_ttl");
++MODULE_ALIAS("ip6t_hl");
+ 
+-static unsigned int
+-ttl_tg(struct sk_buff *skb, const struct xt_action_param *par)
++static int ttl_mt_check(const struct xt_mtchk_param *par)
+ {
+-	struct iphdr *iph;
+-	const struct ipt_TTL_info *info = par->targinfo;
+-	int new_ttl;
+-
+-	if (skb_ensure_writable(skb, sizeof(*iph)))
+-		return NF_DROP;
++	const struct ipt_ttl_info *info = par->matchinfo;
+ 
+-	iph = ip_hdr(skb);
+-
+-	switch (info->mode) {
+-	case IPT_TTL_SET:
+-		new_ttl = info->ttl;
+-		break;
+-	case IPT_TTL_INC:
+-		new_ttl = iph->ttl + info->ttl;
+-		if (new_ttl > 255)
+-			new_ttl = 255;
+-		break;
+-	case IPT_TTL_DEC:
+-		new_ttl = iph->ttl - info->ttl;
+-		if (new_ttl < 0)
+-			new_ttl = 0;
+-		break;
+-	default:
+-		new_ttl = iph->ttl;
+-		break;
+-	}
+-
+-	if (new_ttl != iph->ttl) {
+-		csum_replace2(&iph->check, htons(iph->ttl << 8),
+-					   htons(new_ttl << 8));
+-		iph->ttl = new_ttl;
++	if (info->mode > IPT_TTL_GT) {
++		pr_info_ratelimited("Unknown TTL match mode: %d\n", info->mode);
++		return -EINVAL;
+ 	}
+ 
+-	return XT_CONTINUE;
++	return 0;
+ }
+ 
+-static unsigned int
+-hl_tg6(struct sk_buff *skb, const struct xt_action_param *par)
++static bool ttl_mt(const struct sk_buff *skb, struct xt_action_param *par)
+ {
+-	struct ipv6hdr *ip6h;
+-	const struct ip6t_HL_info *info = par->targinfo;
+-	int new_hl;
+-
+-	if (skb_ensure_writable(skb, sizeof(*ip6h)))
+-		return NF_DROP;
+-
+-	ip6h = ipv6_hdr(skb);
++	const struct ipt_ttl_info *info = par->matchinfo;
++	const u8 ttl = ip_hdr(skb)->ttl;
+ 
+ 	switch (info->mode) {
+-	case IP6T_HL_SET:
+-		new_hl = info->hop_limit;
+-		break;
+-	case IP6T_HL_INC:
+-		new_hl = ip6h->hop_limit + info->hop_limit;
+-		if (new_hl > 255)
+-			new_hl = 255;
+-		break;
+-	case IP6T_HL_DEC:
+-		new_hl = ip6h->hop_limit - info->hop_limit;
+-		if (new_hl < 0)
+-			new_hl = 0;
+-		break;
+-	default:
+-		new_hl = ip6h->hop_limit;
+-		break;
++	case IPT_TTL_EQ:
++		return ttl == info->ttl;
++	case IPT_TTL_NE:
++		return ttl != info->ttl;
++	case IPT_TTL_LT:
++		return ttl < info->ttl;
++	case IPT_TTL_GT:
++		return ttl > info->ttl;
+ 	}
+ 
+-	ip6h->hop_limit = new_hl;
+-
+-	return XT_CONTINUE;
++	return false;
+ }
+ 
+-static int ttl_tg_check(const struct xt_tgchk_param *par)
++static int hl_mt6_check(const struct xt_mtchk_param *par)
+ {
+-	const struct ipt_TTL_info *info = par->targinfo;
++	const struct ip6t_hl_info *info = par->matchinfo;
+ 
+-	if (info->mode > IPT_TTL_MAXMODE)
+-		return -EINVAL;
+-	if (info->mode != IPT_TTL_SET && info->ttl == 0)
++	if (info->mode > IP6T_HL_GT) {
++		pr_info_ratelimited("Unknown Hop Limit match mode: %d\n", info->mode);
+ 		return -EINVAL;
++	}
++
+ 	return 0;
+ }
+ 
+-static int hl_tg6_check(const struct xt_tgchk_param *par)
++static bool hl_mt6(const struct sk_buff *skb, struct xt_action_param *par)
+ {
+-	const struct ip6t_HL_info *info = par->targinfo;
++	const struct ip6t_hl_info *info = par->matchinfo;
++	const struct ipv6hdr *ip6h = ipv6_hdr(skb);
+ 
+-	if (info->mode > IP6T_HL_MAXMODE)
+-		return -EINVAL;
+-	if (info->mode != IP6T_HL_SET && info->hop_limit == 0)
+-		return -EINVAL;
+-	return 0;
++	switch (info->mode) {
++	case IP6T_HL_EQ:
++		return ip6h->hop_limit == info->hop_limit;
++	case IP6T_HL_NE:
++		return ip6h->hop_limit != info->hop_limit;
++	case IP6T_HL_LT:
++		return ip6h->hop_limit < info->hop_limit;
++	case IP6T_HL_GT:
++		return ip6h->hop_limit > info->hop_limit;
++	}
++
++	return false;
+ }
+ 
+-static struct xt_target hl_tg_reg[] __read_mostly = {
++static struct xt_match hl_mt_reg[] __read_mostly = {
+ 	{
+-		.name       = "TTL",
++		.name       = "ttl",
+ 		.revision   = 0,
+ 		.family     = NFPROTO_IPV4,
+-		.target     = ttl_tg,
+-		.targetsize = sizeof(struct ipt_TTL_info),
+-		.table      = "mangle",
+-		.checkentry = ttl_tg_check,
++		.checkentry = ttl_mt_check,
++		.match      = ttl_mt,
++		.matchsize  = sizeof(struct ipt_ttl_info),
+ 		.me         = THIS_MODULE,
+ 	},
+ 	{
+-		.name       = "HL",
++		.name       = "hl",
+ 		.revision   = 0,
+ 		.family     = NFPROTO_IPV6,
+-		.target     = hl_tg6,
+-		.targetsize = sizeof(struct ip6t_HL_info),
+-		.table      = "mangle",
+-		.checkentry = hl_tg6_check,
++		.checkentry = hl_mt6_check,
++		.match      = hl_mt6,
++		.matchsize  = sizeof(struct ip6t_hl_info),
+ 		.me         = THIS_MODULE,
+ 	},
+ };
+ 
+-static int __init hl_tg_init(void)
++static int __init hl_mt_init(void)
+ {
+-	return xt_register_targets(hl_tg_reg, ARRAY_SIZE(hl_tg_reg));
++	return xt_register_matches(hl_mt_reg, ARRAY_SIZE(hl_mt_reg));
+ }
+ 
+-static void __exit hl_tg_exit(void)
++static void __exit hl_mt_exit(void)
+ {
+-	xt_unregister_targets(hl_tg_reg, ARRAY_SIZE(hl_tg_reg));
++	xt_unregister_matches(hl_mt_reg, ARRAY_SIZE(hl_mt_reg));
+ }
+ 
+-module_init(hl_tg_init);
+-module_exit(hl_tg_exit);
+-MODULE_ALIAS("ipt_TTL");
+-MODULE_ALIAS("ip6t_HL");
++module_init(hl_mt_init);
++module_exit(hl_mt_exit);
+diff --git a/net/netfilter/xt_RATEEST.c b/net/netfilter/xt_RATEEST.c
+index 91270d467..7c05b6342 100644
+--- a/net/netfilter/xt_RATEEST.c
++++ b/net/netfilter/xt_RATEEST.c
+@@ -5,244 +5,154 @@
+ #include <linux/module.h>
+ #include <linux/skbuff.h>
+ #include <linux/gen_stats.h>
+-#include <linux/jhash.h>
+-#include <linux/rtnetlink.h>
+-#include <linux/random.h>
+-#include <linux/slab.h>
+-#include <net/gen_stats.h>
+-#include <net/netlink.h>
+-#include <net/netns/generic.h>
+ 
+ #include <linux/netfilter/x_tables.h>
+-#include <linux/netfilter/xt_RATEEST.h>
++#include <linux/netfilter/xt_rateest.h>
+ #include <net/netfilter/xt_rateest.h>
+ 
+-#define RATEEST_HSIZE	16
+ 
+-struct xt_rateest_net {
+-	struct mutex hash_lock;
+-	struct hlist_head hash[RATEEST_HSIZE];
+-};
+-
+-static unsigned int xt_rateest_id;
+-
+-static unsigned int jhash_rnd __read_mostly;
+-
+-static unsigned int xt_rateest_hash(const char *name)
+-{
+-	return jhash(name, sizeof_field(struct xt_rateest, name), jhash_rnd) &
+-	       (RATEEST_HSIZE - 1);
+-}
+-
+-static void xt_rateest_hash_insert(struct xt_rateest_net *xn,
+-				   struct xt_rateest *est)
++static bool
++xt_rateest_mt(const struct sk_buff *skb, struct xt_action_param *par)
+ {
+-	unsigned int h;
+-
+-	h = xt_rateest_hash(est->name);
+-	hlist_add_head(&est->list, &xn->hash[h]);
+-}
++	const struct xt_rateest_match_info *info = par->matchinfo;
++	struct gnet_stats_rate_est64 sample = {0};
++	u64 bps1, bps2, pps1, pps2;
++	bool ret = true;
++
++	gen_estimator_read(&info->est1->rate_est, &sample);
++
++	if (info->flags & XT_RATEEST_MATCH_DELTA) {
++		bps1 = info->bps1 >= sample.bps ? info->bps1 - sample.bps : 0;
++		pps1 = info->pps1 >= sample.pps ? info->pps1 - sample.pps : 0;
++	} else {
++		bps1 = sample.bps;
++		pps1 = sample.pps;
++	}
+ 
+-static struct xt_rateest *__xt_rateest_lookup(struct xt_rateest_net *xn,
+-					      const char *name)
+-{
+-	struct xt_rateest *est;
+-	unsigned int h;
+-
+-	h = xt_rateest_hash(name);
+-	hlist_for_each_entry(est, &xn->hash[h], list) {
+-		if (strcmp(est->name, name) == 0) {
+-			est->refcnt++;
+-			return est;
++	if (info->flags & XT_RATEEST_MATCH_ABS) {
++		bps2 = info->bps2;
++		pps2 = info->pps2;
++	} else {
++		gen_estimator_read(&info->est2->rate_est, &sample);
++
++		if (info->flags & XT_RATEEST_MATCH_DELTA) {
++			bps2 = info->bps2 >= sample.bps ? info->bps2 - sample.bps : 0;
++			pps2 = info->pps2 >= sample.pps ? info->pps2 - sample.pps : 0;
++		} else {
++			bps2 = sample.bps;
++			pps2 = sample.pps;
+ 		}
+ 	}
+ 
+-	return NULL;
+-}
+-
+-struct xt_rateest *xt_rateest_lookup(struct net *net, const char *name)
+-{
+-	struct xt_rateest_net *xn = net_generic(net, xt_rateest_id);
+-	struct xt_rateest *est;
++	switch (info->mode) {
++	case XT_RATEEST_MATCH_LT:
++		if (info->flags & XT_RATEEST_MATCH_BPS)
++			ret &= bps1 < bps2;
++		if (info->flags & XT_RATEEST_MATCH_PPS)
++			ret &= pps1 < pps2;
++		break;
++	case XT_RATEEST_MATCH_GT:
++		if (info->flags & XT_RATEEST_MATCH_BPS)
++			ret &= bps1 > bps2;
++		if (info->flags & XT_RATEEST_MATCH_PPS)
++			ret &= pps1 > pps2;
++		break;
++	case XT_RATEEST_MATCH_EQ:
++		if (info->flags & XT_RATEEST_MATCH_BPS)
++			ret &= bps1 == bps2;
++		if (info->flags & XT_RATEEST_MATCH_PPS)
++			ret &= pps1 == pps2;
++		break;
++	}
+ 
+-	mutex_lock(&xn->hash_lock);
+-	est = __xt_rateest_lookup(xn, name);
+-	mutex_unlock(&xn->hash_lock);
+-	return est;
++	ret ^= info->flags & XT_RATEEST_MATCH_INVERT ? true : false;
++	return ret;
+ }
+-EXPORT_SYMBOL_GPL(xt_rateest_lookup);
+ 
+-void xt_rateest_put(struct net *net, struct xt_rateest *est)
++static int xt_rateest_mt_checkentry(const struct xt_mtchk_param *par)
+ {
+-	struct xt_rateest_net *xn = net_generic(net, xt_rateest_id);
+-
+-	mutex_lock(&xn->hash_lock);
+-	if (--est->refcnt == 0) {
+-		hlist_del(&est->list);
+-		gen_kill_estimator(&est->rate_est);
+-		/*
+-		 * gen_estimator est_timer() might access est->lock or bstats,
+-		 * wait a RCU grace period before freeing 'est'
+-		 */
+-		kfree_rcu(est, rcu);
+-	}
+-	mutex_unlock(&xn->hash_lock);
+-}
+-EXPORT_SYMBOL_GPL(xt_rateest_put);
++	struct xt_rateest_match_info *info = par->matchinfo;
++	struct xt_rateest *est1, *est2;
++	int ret = -EINVAL;
+ 
+-static unsigned int
+-xt_rateest_tg(struct sk_buff *skb, const struct xt_action_param *par)
+-{
+-	const struct xt_rateest_target_info *info = par->targinfo;
+-	struct gnet_stats_basic_sync *stats = &info->est->bstats;
++	if (hweight32(info->flags & (XT_RATEEST_MATCH_ABS |
++				     XT_RATEEST_MATCH_REL)) != 1)
++		goto err1;
+ 
+-	spin_lock_bh(&info->est->lock);
+-	u64_stats_add(&stats->bytes, skb->len);
+-	u64_stats_inc(&stats->packets);
+-	spin_unlock_bh(&info->est->lock);
++	if (!(info->flags & (XT_RATEEST_MATCH_BPS | XT_RATEEST_MATCH_PPS)))
++		goto err1;
+ 
+-	return XT_CONTINUE;
+-}
++	switch (info->mode) {
++	case XT_RATEEST_MATCH_EQ:
++	case XT_RATEEST_MATCH_LT:
++	case XT_RATEEST_MATCH_GT:
++		break;
++	default:
++		goto err1;
++	}
+ 
+-static int xt_rateest_tg_checkentry(const struct xt_tgchk_param *par)
+-{
+-	struct xt_rateest_net *xn = net_generic(par->net, xt_rateest_id);
+-	struct xt_rateest_target_info *info = par->targinfo;
+-	struct xt_rateest *est;
+-	struct {
+-		struct nlattr		opt;
+-		struct gnet_estimator	est;
+-	} cfg;
+-	int ret;
+-
+-	if (strnlen(info->name, sizeof(est->name)) >= sizeof(est->name))
++	if (strnlen(info->name1, sizeof(info->name1)) >= sizeof(info->name1))
++		return -ENAMETOOLONG;
++	if (strnlen(info->name2, sizeof(info->name2)) >= sizeof(info->name2))
+ 		return -ENAMETOOLONG;
+ 
+-	net_get_random_once(&jhash_rnd, sizeof(jhash_rnd));
+-
+-	mutex_lock(&xn->hash_lock);
+-	est = __xt_rateest_lookup(xn, info->name);
+-	if (est) {
+-		mutex_unlock(&xn->hash_lock);
+-		/*
+-		 * If estimator parameters are specified, they must match the
+-		 * existing estimator.
+-		 */
+-		if ((!info->interval && !info->ewma_log) ||
+-		    (info->interval != est->params.interval ||
+-		     info->ewma_log != est->params.ewma_log)) {
+-			xt_rateest_put(par->net, est);
+-			return -EINVAL;
+-		}
+-		info->est = est;
+-		return 0;
+-	}
+-
+-	ret = -ENOMEM;
+-	est = kzalloc_obj(*est);
+-	if (!est)
++	ret  = -ENOENT;
++	est1 = xt_rateest_lookup(par->net, info->name1);
++	if (!est1)
+ 		goto err1;
+ 
+-	gnet_stats_basic_sync_init(&est->bstats);
+-	strscpy(est->name, info->name, sizeof(est->name));
+-	spin_lock_init(&est->lock);
+-	est->refcnt		= 1;
+-	est->params.interval	= info->interval;
+-	est->params.ewma_log	= info->ewma_log;
+-
+-	cfg.opt.nla_len		= nla_attr_size(sizeof(cfg.est));
+-	cfg.opt.nla_type	= TCA_STATS_RATE_EST;
+-	cfg.est.interval	= info->interval;
+-	cfg.est.ewma_log	= info->ewma_log;
+-
+-	ret = gen_new_estimator(&est->bstats, NULL, &est->rate_est,
+-				&est->lock, NULL, &cfg.opt);
+-	if (ret < 0)
+-		goto err2;
+-
+-	info->est = est;
+-	xt_rateest_hash_insert(xn, est);
+-	mutex_unlock(&xn->hash_lock);
++	est2 = NULL;
++	if (info->flags & XT_RATEEST_MATCH_REL) {
++		est2 = xt_rateest_lookup(par->net, info->name2);
++		if (!est2)
++			goto err2;
++	}
++
++	info->est1 = est1;
++	info->est2 = est2;
+ 	return 0;
+ 
+ err2:
+-	kfree(est);
++	xt_rateest_put(par->net, est1);
+ err1:
+-	mutex_unlock(&xn->hash_lock);
+ 	return ret;
+ }
+ 
+-static void xt_rateest_tg_destroy(const struct xt_tgdtor_param *par)
+-{
+-	struct xt_rateest_target_info *info = par->targinfo;
+-
+-	xt_rateest_put(par->net, info->est);
+-}
+-
+-static struct xt_target xt_rateest_tg_reg[] __read_mostly = {
+-	{
+-		.name       = "RATEEST",
+-		.revision   = 0,
+-		.family     = NFPROTO_IPV4,
+-		.target     = xt_rateest_tg,
+-		.checkentry = xt_rateest_tg_checkentry,
+-		.destroy    = xt_rateest_tg_destroy,
+-		.targetsize = sizeof(struct xt_rateest_target_info),
+-		.usersize   = offsetof(struct xt_rateest_target_info, est),
+-		.me         = THIS_MODULE,
+-	},
+-#if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
+-	{
+-		.name       = "RATEEST",
+-		.revision   = 0,
+-		.family     = NFPROTO_IPV6,
+-		.target     = xt_rateest_tg,
+-		.checkentry = xt_rateest_tg_checkentry,
+-		.destroy    = xt_rateest_tg_destroy,
+-		.targetsize = sizeof(struct xt_rateest_target_info),
+-		.usersize   = offsetof(struct xt_rateest_target_info, est),
+-		.me         = THIS_MODULE,
+-	},
+-#endif
+-};
+-
+-static __net_init int xt_rateest_net_init(struct net *net)
++static void xt_rateest_mt_destroy(const struct xt_mtdtor_param *par)
+ {
+-	struct xt_rateest_net *xn = net_generic(net, xt_rateest_id);
+-	int i;
++	struct xt_rateest_match_info *info = par->matchinfo;
+ 
+-	mutex_init(&xn->hash_lock);
+-	for (i = 0; i < ARRAY_SIZE(xn->hash); i++)
+-		INIT_HLIST_HEAD(&xn->hash[i]);
+-	return 0;
++	xt_rateest_put(par->net, info->est1);
++	if (info->est2)
++		xt_rateest_put(par->net, info->est2);
+ }
+ 
+-static struct pernet_operations xt_rateest_net_ops = {
+-	.init = xt_rateest_net_init,
+-	.id   = &xt_rateest_id,
+-	.size = sizeof(struct xt_rateest_net),
++static struct xt_match xt_rateest_mt_reg __read_mostly = {
++	.name       = "rateest",
++	.revision   = 0,
++	.family     = NFPROTO_UNSPEC,
++	.match      = xt_rateest_mt,
++	.checkentry = xt_rateest_mt_checkentry,
++	.destroy    = xt_rateest_mt_destroy,
++	.matchsize  = sizeof(struct xt_rateest_match_info),
++	.usersize   = offsetof(struct xt_rateest_match_info, est1),
++	.me         = THIS_MODULE,
+ };
+ 
+-static int __init xt_rateest_tg_init(void)
++static int __init xt_rateest_mt_init(void)
+ {
+-	int err = register_pernet_subsys(&xt_rateest_net_ops);
+-
+-	if (err)
+-		return err;
+-	return xt_register_targets(xt_rateest_tg_reg, ARRAY_SIZE(xt_rateest_tg_reg));
++	return xt_register_match(&xt_rateest_mt_reg);
+ }
+ 
+-static void __exit xt_rateest_tg_fini(void)
++static void __exit xt_rateest_mt_fini(void)
+ {
+-	xt_unregister_targets(xt_rateest_tg_reg, ARRAY_SIZE(xt_rateest_tg_reg));
+-	unregister_pernet_subsys(&xt_rateest_net_ops);
++	xt_unregister_match(&xt_rateest_mt_reg);
+ }
+ 
+-
+ MODULE_AUTHOR("Patrick McHardy <kaber@trash.net>");
+ MODULE_LICENSE("GPL");
+-MODULE_DESCRIPTION("Xtables: packet rate estimator");
+-MODULE_ALIAS("ipt_RATEEST");
+-MODULE_ALIAS("ip6t_RATEEST");
+-module_init(xt_rateest_tg_init);
+-module_exit(xt_rateest_tg_fini);
++MODULE_DESCRIPTION("xtables rate estimator match");
++MODULE_ALIAS("ipt_rateest");
++MODULE_ALIAS("ip6t_rateest");
++module_init(xt_rateest_mt_init);
++module_exit(xt_rateest_mt_fini);
+diff --git a/net/netfilter/xt_TCPMSS.c b/net/netfilter/xt_TCPMSS.c
+index 80e1634bc..b9da82691 100644
+--- a/net/netfilter/xt_TCPMSS.c
++++ b/net/netfilter/xt_TCPMSS.c
+@@ -1,346 +1,111 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+-/*
+- * This is a module which is used for setting the MSS option in TCP packets.
+- *
+- * Copyright (C) 2000 Marc Boucher <marc@mbsi.ca>
+- * Copyright (C) 2007 Patrick McHardy <kaber@trash.net>
++/* Kernel module to match TCP MSS values. */
++
++/* Copyright (C) 2000 Marc Boucher <marc@mbsi.ca>
++ * Portions (C) 2005 by Harald Welte <laforge@netfilter.org>
+  */
+-#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
++
+ #include <linux/module.h>
+ #include <linux/skbuff.h>
+-#include <linux/ip.h>
+-#include <linux/gfp.h>
+-#include <linux/ipv6.h>
+-#include <linux/tcp.h>
+-#include <net/dst.h>
+-#include <net/flow.h>
+-#include <net/ipv6.h>
+-#include <net/route.h>
+ #include <net/tcp.h>
+ 
++#include <linux/netfilter/xt_tcpmss.h>
++#include <linux/netfilter/x_tables.h>
++
+ #include <linux/netfilter_ipv4/ip_tables.h>
+ #include <linux/netfilter_ipv6/ip6_tables.h>
+-#include <linux/netfilter/x_tables.h>
+-#include <linux/netfilter/xt_tcpudp.h>
+-#include <linux/netfilter/xt_TCPMSS.h>
+ 
+ MODULE_LICENSE("GPL");
+ MODULE_AUTHOR("Marc Boucher <marc@mbsi.ca>");
+-MODULE_DESCRIPTION("Xtables: TCP Maximum Segment Size (MSS) adjustment");
+-MODULE_ALIAS("ipt_TCPMSS");
+-MODULE_ALIAS("ip6t_TCPMSS");
+-
+-static inline unsigned int
+-optlen(const u_int8_t *opt, unsigned int offset)
+-{
+-	/* Beware zero-length options: make finite progress */
+-	if (opt[offset] <= TCPOPT_NOP || opt[offset+1] == 0)
+-		return 1;
+-	else
+-		return opt[offset+1];
+-}
+-
+-static u_int32_t tcpmss_reverse_mtu(struct net *net,
+-				    const struct sk_buff *skb,
+-				    unsigned int family)
+-{
+-	struct flowi fl;
+-	struct rtable *rt = NULL;
+-	u_int32_t mtu     = ~0U;
+-
+-	if (family == PF_INET) {
+-		struct flowi4 *fl4 = &fl.u.ip4;
+-		memset(fl4, 0, sizeof(*fl4));
+-		fl4->daddr = ip_hdr(skb)->saddr;
+-	} else {
+-		struct flowi6 *fl6 = &fl.u.ip6;
++MODULE_DESCRIPTION("Xtables: TCP MSS match");
++MODULE_ALIAS("ipt_tcpmss");
++MODULE_ALIAS("ip6t_tcpmss");
+ 
+-		memset(fl6, 0, sizeof(*fl6));
+-		fl6->daddr = ipv6_hdr(skb)->saddr;
+-	}
+-
+-	nf_route(net, (struct dst_entry **)&rt, &fl, false, family);
+-	if (rt != NULL) {
+-		mtu = dst_mtu(&rt->dst);
+-		dst_release(&rt->dst);
+-	}
+-	return mtu;
+-}
+-
+-static int
+-tcpmss_mangle_packet(struct sk_buff *skb,
+-		     const struct xt_action_param *par,
+-		     unsigned int family,
+-		     unsigned int tcphoff,
+-		     unsigned int minlen)
++static bool
++tcpmss_mt(const struct sk_buff *skb, struct xt_action_param *par)
+ {
+-	const struct xt_tcpmss_info *info = par->targinfo;
+-	struct tcphdr *tcph;
+-	int len, tcp_hdrlen;
+-	unsigned int i;
+-	__be16 oldval;
+-	u16 newmss;
+-	u8 *opt;
+-
+-	/* This is a fragment, no TCP header is available */
+-	if (par->fragoff != 0)
+-		return 0;
+-
+-	if (skb_ensure_writable(skb, skb->len))
+-		return -1;
+-
+-	len = skb->len - tcphoff;
+-	if (len < (int)sizeof(struct tcphdr))
+-		return -1;
+-
+-	tcph = (struct tcphdr *)(skb_network_header(skb) + tcphoff);
+-	tcp_hdrlen = tcph->doff * 4;
+-
+-	if (len < tcp_hdrlen || tcp_hdrlen < sizeof(struct tcphdr))
+-		return -1;
+-
+-	if (info->mss == XT_TCPMSS_CLAMP_PMTU) {
+-		struct net *net = xt_net(par);
+-		unsigned int in_mtu = tcpmss_reverse_mtu(net, skb, family);
+-		unsigned int min_mtu = min(dst_mtu(skb_dst(skb)), in_mtu);
+-
+-		if (min_mtu <= minlen) {
+-			net_err_ratelimited("unknown or invalid path-MTU (%u)\n",
+-					    min_mtu);
+-			return -1;
++	const struct xt_tcpmss_match_info *info = par->matchinfo;
++	const struct tcphdr *th;
++	struct tcphdr _tcph;
++	/* tcp.doff is only 4 bits, ie. max 15 * 4 bytes */
++	const u_int8_t *op;
++	u8 _opt[15 * 4 - sizeof(_tcph)];
++	unsigned int i, optlen;
++
++	/* this is fine for IPv6 as xt_tcpmss enforces -p tcp */
++	if (par->fragoff)
++		return false;
++
++	/* If we don't have the whole header, drop packet. */
++	th = skb_header_pointer(skb, par->thoff, sizeof(_tcph), &_tcph);
++	if (th == NULL)
++		goto dropit;
++
++	/* Malformed. */
++	if (th->doff*4 < sizeof(*th))
++		goto dropit;
++
++	optlen = th->doff*4 - sizeof(*th);
++	if (!optlen)
++		goto out;
++
++	/* Truncated options. */
++	op = skb_header_pointer(skb, par->thoff + sizeof(*th), optlen, _opt);
++	if (op == NULL)
++		goto dropit;
++
++	for (i = 0; i < optlen; ) {
++		if (op[i] == TCPOPT_MSS
++		    && (optlen - i) >= TCPOLEN_MSS
++		    && op[i+1] == TCPOLEN_MSS) {
++			u_int16_t mssval;
++
++			mssval = (op[i+2] << 8) | op[i+3];
++
++			return (mssval >= info->mss_min &&
++				mssval <= info->mss_max) ^ info->invert;
+ 		}
+-		newmss = min_mtu - minlen;
+-	} else
+-		newmss = info->mss;
+-
+-	opt = (u_int8_t *)tcph;
+-	for (i = sizeof(struct tcphdr); i <= tcp_hdrlen - TCPOLEN_MSS; i += optlen(opt, i)) {
+-		if (opt[i] == TCPOPT_MSS && opt[i+1] == TCPOLEN_MSS) {
+-			u_int16_t oldmss;
+-
+-			oldmss = (opt[i+2] << 8) | opt[i+3];
+-
+-			/* Never increase MSS, even when setting it, as
+-			 * doing so results in problems for hosts that rely
+-			 * on MSS being set correctly.
+-			 */
+-			if (oldmss <= newmss)
+-				return 0;
+-
+-			opt[i+2] = (newmss & 0xff00) >> 8;
+-			opt[i+3] = newmss & 0x00ff;
+-
+-			inet_proto_csum_replace2(&tcph->check, skb,
+-						 htons(oldmss), htons(newmss),
+-						 false);
+-			return 0;
+-		}
+-	}
+-
+-	/* There is data after the header so the option can't be added
+-	 * without moving it, and doing so may make the SYN packet
+-	 * itself too large. Accept the packet unmodified instead.
+-	 */
+-	if (len > tcp_hdrlen)
+-		return 0;
+-
+-	/* tcph->doff has 4 bits, do not wrap it to 0 */
+-	if (tcp_hdrlen >= 15 * 4)
+-		return 0;
+-
+-	/*
+-	 * MSS Option not found ?! add it..
+-	 */
+-	if (skb_tailroom(skb) < TCPOLEN_MSS) {
+-		if (pskb_expand_head(skb, 0,
+-				     TCPOLEN_MSS - skb_tailroom(skb),
+-				     GFP_ATOMIC))
+-			return -1;
+-		tcph = (struct tcphdr *)(skb_network_header(skb) + tcphoff);
++		if (op[i] < 2 || i == optlen - 1)
++			i++;
++		else
++			i += op[i+1] ? : 1;
+ 	}
++out:
++	return info->invert;
+ 
+-	skb_put(skb, TCPOLEN_MSS);
+-
+-	/*
+-	 * IPv4: RFC 1122 states "If an MSS option is not received at
+-	 * connection setup, TCP MUST assume a default send MSS of 536".
+-	 * IPv6: RFC 2460 states IPv6 has a minimum MTU of 1280 and a minimum
+-	 * length IPv6 header of 60, ergo the default MSS value is 1220
+-	 * Since no MSS was provided, we must use the default values
+-	 */
+-	if (xt_family(par) == NFPROTO_IPV4)
+-		newmss = min(newmss, (u16)536);
+-	else
+-		newmss = min(newmss, (u16)1220);
+-
+-	opt = (u_int8_t *)tcph + sizeof(struct tcphdr);
+-	memmove(opt + TCPOLEN_MSS, opt, len - sizeof(struct tcphdr));
+-
+-	inet_proto_csum_replace2(&tcph->check, skb,
+-				 htons(len), htons(len + TCPOLEN_MSS), true);
+-	opt[0] = TCPOPT_MSS;
+-	opt[1] = TCPOLEN_MSS;
+-	opt[2] = (newmss & 0xff00) >> 8;
+-	opt[3] = newmss & 0x00ff;
+-
+-	inet_proto_csum_replace4(&tcph->check, skb, 0, *((__be32 *)opt), false);
+-
+-	oldval = ((__be16 *)tcph)[6];
+-	tcph->doff += TCPOLEN_MSS/4;
+-	inet_proto_csum_replace2(&tcph->check, skb,
+-				 oldval, ((__be16 *)tcph)[6], false);
+-	return TCPOLEN_MSS;
+-}
+-
+-static unsigned int
+-tcpmss_tg4(struct sk_buff *skb, const struct xt_action_param *par)
+-{
+-	struct iphdr *iph = ip_hdr(skb);
+-	__be16 newlen;
+-	int ret;
+-
+-	ret = tcpmss_mangle_packet(skb, par,
+-				   PF_INET,
+-				   iph->ihl * 4,
+-				   sizeof(*iph) + sizeof(struct tcphdr));
+-	if (ret < 0)
+-		return NF_DROP;
+-	if (ret > 0) {
+-		iph = ip_hdr(skb);
+-		newlen = htons(ntohs(iph->tot_len) + ret);
+-		csum_replace2(&iph->check, iph->tot_len, newlen);
+-		iph->tot_len = newlen;
+-	}
+-	return XT_CONTINUE;
+-}
+-
+-#if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
+-static unsigned int
+-tcpmss_tg6(struct sk_buff *skb, const struct xt_action_param *par)
+-{
+-	struct ipv6hdr *ipv6h = ipv6_hdr(skb);
+-	u8 nexthdr;
+-	__be16 frag_off, oldlen, newlen;
+-	int tcphoff;
+-	int ret;
+-
+-	nexthdr = ipv6h->nexthdr;
+-	tcphoff = ipv6_skip_exthdr(skb, sizeof(*ipv6h), &nexthdr, &frag_off);
+-	if (tcphoff < 0)
+-		return NF_DROP;
+-	ret = tcpmss_mangle_packet(skb, par,
+-				   PF_INET6,
+-				   tcphoff,
+-				   sizeof(*ipv6h) + sizeof(struct tcphdr));
+-	if (ret < 0)
+-		return NF_DROP;
+-	if (ret > 0) {
+-		ipv6h = ipv6_hdr(skb);
+-		oldlen = ipv6h->payload_len;
+-		newlen = htons(ntohs(oldlen) + ret);
+-		if (skb->ip_summed == CHECKSUM_COMPLETE)
+-			skb->csum = csum_add(csum_sub(skb->csum, (__force __wsum)oldlen),
+-					     (__force __wsum)newlen);
+-		ipv6h->payload_len = newlen;
+-	}
+-	return XT_CONTINUE;
+-}
+-#endif
+-
+-static int tcpmss_tg4_check_hooks(const struct xt_tgchk_param *par)
+-{
+-	const struct xt_tcpmss_info *info = par->targinfo;
+-
+-	if (info->mss == XT_TCPMSS_CLAMP_PMTU &&
+-	    (par->hook_mask & ~((1 << NF_INET_FORWARD) |
+-			   (1 << NF_INET_LOCAL_OUT) |
+-			   (1 << NF_INET_POST_ROUTING))) != 0) {
+-		pr_info_ratelimited("path-MTU clamping only supported in FORWARD, OUTPUT and POSTROUTING hooks\n");
+-		return -EINVAL;
+-	}
+-
+-	return 0;
+-}
+-
+-/* Must specify -p tcp --syn */
+-static inline bool find_syn_match(const struct xt_entry_match *m)
+-{
+-	const struct xt_tcp *tcpinfo = (const struct xt_tcp *)m->data;
+-
+-	if (strcmp(m->u.kernel.match->name, "tcp") == 0 &&
+-	    tcpinfo->flg_cmp & TCPHDR_SYN &&
+-	    !(tcpinfo->invflags & XT_TCP_INV_FLAGS))
+-		return true;
+-
++dropit:
++	par->hotdrop = true;
+ 	return false;
+ }
+ 
+-static int tcpmss_tg4_check(const struct xt_tgchk_param *par)
+-{
+-	const struct ipt_entry *e = par->entryinfo;
+-	const struct xt_entry_match *ematch;
+-
+-	if (par->nft_compat)
+-		return 0;
+-
+-	xt_ematch_foreach(ematch, e)
+-		if (find_syn_match(ematch))
+-			return 0;
+-	pr_info_ratelimited("Only works on TCP SYN packets\n");
+-	return -EINVAL;
+-}
+-
+-#if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
+-static int tcpmss_tg6_check(const struct xt_tgchk_param *par)
+-{
+-	const struct ip6t_entry *e = par->entryinfo;
+-	const struct xt_entry_match *ematch;
+-
+-	if (par->nft_compat)
+-		return 0;
+-
+-	xt_ematch_foreach(ematch, e)
+-		if (find_syn_match(ematch))
+-			return 0;
+-	pr_info_ratelimited("Only works on TCP SYN packets\n");
+-	return -EINVAL;
+-}
+-#endif
+-
+-static struct xt_target tcpmss_tg_reg[] __read_mostly = {
++static struct xt_match tcpmss_mt_reg[] __read_mostly = {
+ 	{
++		.name		= "tcpmss",
+ 		.family		= NFPROTO_IPV4,
+-		.name		= "TCPMSS",
+-		.check_hooks	= tcpmss_tg4_check_hooks,
+-		.checkentry	= tcpmss_tg4_check,
+-		.target		= tcpmss_tg4,
+-		.targetsize	= sizeof(struct xt_tcpmss_info),
++		.match		= tcpmss_mt,
++		.matchsize	= sizeof(struct xt_tcpmss_match_info),
+ 		.proto		= IPPROTO_TCP,
+ 		.me		= THIS_MODULE,
+ 	},
+-#if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
+ 	{
++		.name		= "tcpmss",
+ 		.family		= NFPROTO_IPV6,
+-		.name		= "TCPMSS",
+-		.check_hooks	= tcpmss_tg4_check_hooks,
+-		.checkentry	= tcpmss_tg6_check,
+-		.target		= tcpmss_tg6,
+-		.targetsize	= sizeof(struct xt_tcpmss_info),
++		.match		= tcpmss_mt,
++		.matchsize	= sizeof(struct xt_tcpmss_match_info),
+ 		.proto		= IPPROTO_TCP,
+ 		.me		= THIS_MODULE,
+ 	},
+-#endif
+ };
+ 
+-static int __init tcpmss_tg_init(void)
++static int __init tcpmss_mt_init(void)
+ {
+-	return xt_register_targets(tcpmss_tg_reg, ARRAY_SIZE(tcpmss_tg_reg));
++	return xt_register_matches(tcpmss_mt_reg, ARRAY_SIZE(tcpmss_mt_reg));
+ }
+ 
+-static void __exit tcpmss_tg_exit(void)
++static void __exit tcpmss_mt_exit(void)
+ {
+-	xt_unregister_targets(tcpmss_tg_reg, ARRAY_SIZE(tcpmss_tg_reg));
++	xt_unregister_matches(tcpmss_mt_reg, ARRAY_SIZE(tcpmss_mt_reg));
+ }
+ 
+-module_init(tcpmss_tg_init);
+-module_exit(tcpmss_tg_exit);
++module_init(tcpmss_mt_init);
++module_exit(tcpmss_mt_exit);
+diff --git a/tools/memory-model/litmus-tests/Z6.0+pooncelock+poonceLock+pombonce.litmus b/tools/memory-model/litmus-tests/Z6.0+pooncelock+poonceLock+pombonce.litmus
+index 415248fb6..10a2aa04c 100644
+--- a/tools/memory-model/litmus-tests/Z6.0+pooncelock+poonceLock+pombonce.litmus
++++ b/tools/memory-model/litmus-tests/Z6.0+pooncelock+poonceLock+pombonce.litmus
+@@ -1,12 +1,11 @@
+-C Z6.0+pooncelock+poonceLock+pombonce
++C Z6.0+pooncelock+pooncelock+pombonce
+ 
+ (*
+- * Result: Never
++ * Result: Sometimes
+  *
+- * This litmus test demonstrates how smp_mb__after_spinlock() may be
+- * used to ensure that accesses in different critical sections for a
+- * given lock running on different CPUs are nevertheless seen in order
+- * by CPUs not holding that lock.
++ * This example demonstrates that a pair of accesses made by different
++ * processes each while holding a given lock will not necessarily be
++ * seen as ordered by a third process not holding that lock.
+  *)
+ 
+ {}
+@@ -24,7 +23,6 @@ P1(int *y, int *z, spinlock_t *mylock)
+ 	int r0;
+ 
+ 	spin_lock(mylock);
+-	smp_mb__after_spinlock();
+ 	r0 = READ_ONCE(*y);
+ 	WRITE_ONCE(*z, 1);
+ 	spin_unlock(mylock);

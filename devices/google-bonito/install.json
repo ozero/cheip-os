@@ -1,0 +1,23 @@
+{
+  "methods": {
+    "fastboot": {
+      "name": { "en": "Install to the internal memory (fastboot)" },
+      "summary": { "en": "Replaces Android: everything on the phone is erased. Cheip OS goes to the boot and userdata partitions." },
+      "requirements": { "en": [
+        "A Pixel 3a XL with the Samsung screen (sofef00): this build does not drive the Tianma one",
+        "The bootloader unlocked (phones sold by Verizon cannot be unlocked)",
+        "A USB data cable and fastboot on the computer",
+        "A backup of everything on the phone"
+      ] },
+      "steps": [
+        { "title": { "en": "Unlock the bootloader" }, "body": { "en": "In Android turn on Developer options, then OEM unlocking. In fastboot: `fastboot flashing unlock`. This erases the phone." } },
+        { "title": { "en": "Start fastboot" }, "body": { "en": "With the phone off, hold Volume Down + Power." } },
+        { "title": { "en": "Unpack the system" }, "body": { "en": "`xz -dk google-bonito.img.xz`" } },
+        { "title": { "en": "Write the boot image" }, "body": { "en": "`fastboot flash boot google-bonito-boot.img`" } },
+        { "title": { "en": "Write the system" }, "body": { "en": "`fastboot flash userdata google-bonito.img`" } },
+        { "title": { "en": "Start Cheip OS" }, "body": { "en": "`fastboot reboot`" } }
+      ],
+      "revert": { "en": "Flash Google's factory image for bonito (developers.google.com/android/images). Never write to the modem, persist or bootloader partitions." }
+    }
+  }
+}

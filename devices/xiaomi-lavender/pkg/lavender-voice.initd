@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="Redmi Note 7 CS-Voice call audio routing daemon"
+
+command=/usr/libexec/cheip/lavender-voice
+command_background=true
+pidfile=/run/lavender-voice.pid
+output_log=/var/log/lavender-voice.log
+error_log=/var/log/lavender-voice.log
+
+depend() {
+	need localmount
+	want dbus modemmanager
+	after modules dbus modemmanager
+}

@@ -1,0 +1,67 @@
+{
+  "_": "Install steps for the Samsung Galaxy J2 Pro 2018 (SM-J250F, j2y18lte). lk2nd goes to the boot partition once from TWRP; then lk2nd's fastboot writes the kernel files to cache and Cheip OS to userdata. Android is replaced.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Install to the internal memory (lk2nd fastboot)"
+      },
+      "summary": {
+        "en": "Replaces Android. lk2nd in the boot partition starts Cheip OS from the userdata partition. EFS, modem and IMEI are not touched."
+      },
+      "requirements": {
+        "en": [
+          "Galaxy J2 Pro 2018 SM-J250F (j2y18lte)",
+          "TWRP recovery installed with Odin",
+          "A USB data cable and fastboot on the computer (Android platform-tools)",
+          "The install images: CheipOS-J2Pro-*-fastboot.zip from github.com/Kyoto-v1/j2pro-port/releases",
+          "A backup: everything on the phone is erased"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Start TWRP and back up"
+          },
+          "body": {
+            "en": "With the phone off, hold Volume Up + Home + Power until TWRP appears. Back up the efs partition to the computer: it holds the IMEI."
+          }
+        },
+        {
+          "title": {
+            "en": "Put lk2nd on the boot partition"
+          },
+          "body": {
+            "en": "Unzip the install images and copy lk2nd.img to the phone. In TWRP: Install, Install Image, lk2nd.img, Boot, swipe."
+          }
+        },
+        {
+          "title": {
+            "en": "Start lk2nd fastboot"
+          },
+          "body": {
+            "en": "In TWRP: Reboot, System. With no Cheip OS on the phone yet, lk2nd stops at its fastboot screen by itself; connect the USB cable. Installing again over Cheip OS: first `adb shell \"mount /cache; mv /cache/extlinux /cache/extlinux.off\"` in TWRP. Volume Down + Power is a forced restart on Samsung, and adb reboot bootloader opens Download mode, not lk2nd."
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS"
+          },
+          "body": {
+            "en": "Windows: run install.bat from the unzipped folder. Linux or macOS: ./install.sh. By hand: `fastboot -S 100M flash cache cache.img`, `fastboot -S 100M flash userdata samsung-j2y18lte.img`, `fastboot reboot`. About five minutes."
+          }
+        },
+        {
+          "title": {
+            "en": "First start"
+          },
+          "body": {
+            "en": "About a minute, then the Cheip OS setup. Updates come in Settings, System update."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Flash a stock Samsung ROM for SM-J250F with Odin (Download mode: Volume Down + Home + Power)."
+      }
+    }
+  }
+}

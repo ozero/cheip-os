@@ -1,0 +1,59 @@
+#!/usr/bin/python3
+# Holds and triggers CS-Voice playback and capture PCMs on q6voice (hw:0,2)
+# during voice calls so ADSP MVM/CVS/CVP vocoder paths actually enter RUNNING.
+import ctypes
+import signal
+import sys
+import time
+
+dev = (sys.argv[1] if len(sys.argv) > 1 else "hw:0,2").encode()
+asound = ctypes.CDLL("libasound.so.2")
+SND_PCM_FORMAT_S16_LE = 2
+SND_PCM_ACCESS_RW_INTERLEAVED = 3
+held = []
+
+for stream in (0, 1):  # 0 = playback (downlink), 1 = capture (uplink)
+    h = ctypes.c_void_p()
+    err = -1
+    for _ in range(10):
+        err = asound.snd_pcm_open(ctypes.byref(h), dev, stream, 0)
+        if err == 0:
+            break
+        time.sleep(0.3)
+    if err:
+        print(f"voice-hold: open {dev.decode()} stream={stream} err={err}", file=sys.stderr, flush=True)
+        continue
+    configured = False
+    for rate in (8000, 16000, 48000):
+        err = asound.snd_pcm_set_params(h, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, rate, 0, 500000)
+        if err == 0:
+            configured = True
+            break
+    if not configured:
+        print(f"voice-hold: set_params stream={stream} err={err}", file=sys.stderr, flush=True)
+    perr = asound.snd_pcm_prepare(h)
+    if perr != 0:
+        print(f"voice-hold: prepare={perr} stream={stream}", file=sys.stderr, flush=True)
+    # q6voice-dai triggers MVM/CVP/CVS start on snd_pcm_open() once both
+    # streams are open (started == 3); host ring buffers carry no PCM frames, so
+    # snd_pcm_start(-EPIPE) only fails on an empty playback queue. Only start
+    # capture explicitly.
+    if stream == 1:
+        serr = asound.snd_pcm_start(h)
+        if serr != 0:
+            print(f"voice-hold: start={serr} stream={stream}", file=sys.stderr, flush=True)
+    held.append(h)
+
+if not held:
+    sys.exit(1)
+
+def bye(*_):
+    for h in held:
+        asound.snd_pcm_drop(h)
+        asound.snd_pcm_close(h)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, bye)
+signal.signal(signal.SIGINT, bye)
+while True:
+    signal.pause()

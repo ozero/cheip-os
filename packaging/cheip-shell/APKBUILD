@@ -6,7 +6,7 @@ pkgver=0.0.0
 pkgrel=0
 pkgdesc="Shell di Cheip OS: home, controlli, app di sistema, OTA"
 url="https://cheipstudio.org"
-arch="armv7 aarch64 x86_64"
+arch="armv7 aarch64 x86 x86_64"
 license="GPL-3.0-or-later"
 depends="dtc python3 postmarketos-bootsplash libstdc++ umtprd cloud-utils-growpart e2fsprogs-extra lsblk findmnt doas mesa-dri-gallium mesa-egl mesa-gbm mesa-utils busybox-extras wireless-regdb libcap-setcap dropbear networkmanager-cli iw gnome-keyring util-linux-misc modemmanager rmtfs rmtfs-openrc mobile-broadband-provider-info bluez alsa-utils bluez-alsa bluez-alsa-openrc bluez-alsa-utils alsa-ucm-conf
 	gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav mupdf-tools yt-dlp nodejs espeak-ng qmi-utils v4l-utils"
@@ -40,6 +40,8 @@ build() {
 	# Lumia 735: Cortex-A7 with NEON and VFPv4. Generic armv7 code leaves both unused
 	case "$CARCH" in
 	armv7) export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a7 -C target-feature=+neon,+vfp4" ;;
+	# Atom Z2560 (Saltwell, Bonnell core): SSSE3, no SSE4
+	x86) export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=bonnell" ;;
 	esac
 	cargo build --frozen --release --no-default-features --features device --bin cheip-shell
 	cd ..
@@ -53,6 +55,8 @@ check() {
 	cd shell
 	case "$CARCH" in
 	armv7) export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a7 -C target-feature=+neon,+vfp4" ;;
+	# Atom Z2560 (Saltwell, Bonnell core): SSSE3, no SSE4
+	x86) export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=bonnell" ;;
 	esac
 	cargo test --frozen --release --no-default-features --features device --lib
 }

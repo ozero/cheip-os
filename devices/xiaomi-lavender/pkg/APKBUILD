@@ -1,0 +1,54 @@
+# Maintainer: ariefwijaya <ariefwijaya@users.noreply.github.com>
+pkgname=cheip-device-xiaomi-lavender
+pkgver=0.1.0
+pkgrel=23
+pkgdesc="Cheip OS on the Xiaomi Redmi Note 7: screen, audio UCM, sleep, sensors, camera, modem, smart charging, OpenRC setup"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="openrc cheip-shell postmarketos-ui-cheip alsa-ucm-conf alsa-utils iio-sensor-proxy iio-sensor-proxy-openrc libcamera libcamera-gstreamer libcamera-ipa mobile-broadband-provider-info"
+install="$pkgname.post-install $pkgname.post-upgrade"
+source="shell.env cheip-shell.confd 91-cheip-lavender.rules 60-lavender-gpu.rules 61-lavender-flash.rules 62-lavender-charger.rules 78-lavender-modem.rules 70-lavender-no-bitmaps.conf lavender-perf.start 10-cheip-usb-ssh.conf lavender-usb-ssh.start 50-lavender.conf ucm2-HiFi.conf ucm2-lavender.conf lavender-audio.start lavender-jack lavender-jack.initd lavender-modem-watch lavender-modem.initd lavender-voice lavender-voice.initd lavender-voice-hold lavender-charge-limit lavender-charge-limit.initd cheip-sleep cheip-location lavender-rtc lavender-rtc.initd s5kgm1.yaml ov13855.yaml"
+options="!check"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/cheip-shell.confd "$pkgdir"/etc/conf.d/cheip-shell
+	install -Dm644 "$srcdir"/91-cheip-lavender.rules "$pkgdir"/usr/lib/udev/rules.d/91-cheip-lavender.rules
+	install -Dm644 "$srcdir"/70-lavender-no-bitmaps.conf "$pkgdir"/etc/fonts/conf.d/70-lavender-no-bitmaps.conf
+	install -Dm755 "$srcdir"/lavender-perf.start "$pkgdir"/etc/local.d/lavender-perf.start
+	install -Dm644 "$srcdir"/50-lavender.conf "$pkgdir"/etc/alsa/conf.d/50-lavender.conf
+	install -Dm644 "$srcdir"/ucm2-HiFi.conf "$pkgdir"/usr/share/cheip/ucm2/Xiaomi/lavender/HiFi.conf
+	install -Dm644 "$srcdir"/ucm2-lavender.conf "$pkgdir"/usr/share/cheip/ucm2/Xiaomi/lavender/lavender.conf
+	install -Dm755 "$srcdir"/lavender-audio.start "$pkgdir"/etc/local.d/lavender-audio.start
+	install -Dm755 "$srcdir"/lavender-jack "$pkgdir"/usr/libexec/cheip/lavender-jack
+	install -Dm755 "$srcdir"/lavender-jack.initd "$pkgdir"/etc/init.d/lavender-jack
+	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
+	install -Dm755 "$srcdir"/cheip-location "$pkgdir"/usr/libexec/cheip/cheip-location
+	install -Dm755 "$srcdir"/lavender-rtc "$pkgdir"/usr/libexec/cheip/lavender-rtc
+	install -Dm755 "$srcdir"/lavender-rtc.initd "$pkgdir"/etc/init.d/lavender-rtc
+	install -Dm644 "$srcdir"/s5kgm1.yaml "$pkgdir"/usr/share/libcamera/ipa/softisp/s5kgm1.yaml
+	install -Dm644 "$srcdir"/ov13855.yaml "$pkgdir"/usr/share/libcamera/ipa/softisp/ov13855.yaml
+	install -Dm644 "$srcdir"/60-lavender-gpu.rules "$pkgdir"/usr/lib/udev/rules.d/60-lavender-gpu.rules
+	install -Dm644 "$srcdir"/61-lavender-flash.rules "$pkgdir"/usr/lib/udev/rules.d/61-lavender-flash.rules
+	install -Dm644 "$srcdir"/62-lavender-charger.rules "$pkgdir"/usr/lib/udev/rules.d/62-lavender-charger.rules
+	install -Dm644 "$srcdir"/78-lavender-modem.rules "$pkgdir"/usr/lib/udev/rules.d/78-lavender-modem.rules
+	install -Dm755 "$srcdir"/lavender-modem-watch "$pkgdir"/usr/libexec/cheip/lavender-modem-watch
+	install -Dm755 "$srcdir"/lavender-modem.initd "$pkgdir"/etc/init.d/lavender-modem
+	install -Dm755 "$srcdir"/lavender-voice "$pkgdir"/usr/libexec/cheip/lavender-voice
+	install -Dm755 "$srcdir"/lavender-voice.initd "$pkgdir"/etc/init.d/lavender-voice
+	install -Dm755 "$srcdir"/lavender-voice-hold "$pkgdir"/usr/libexec/cheip/voice-hold
+	install -Dm755 "$srcdir"/lavender-charge-limit "$pkgdir"/usr/libexec/cheip/lavender-charge-limit
+	install -Dm755 "$srcdir"/lavender-charge-limit.initd "$pkgdir"/etc/init.d/lavender-charge-limit
+	install -Dm644 "$srcdir"/10-cheip-usb-ssh.conf "$pkgdir"/etc/ssh/sshd_config.d/10-cheip-usb-ssh.conf
+	install -Dm755 "$srcdir"/lavender-usb-ssh.start "$pkgdir"/etc/local.d/lavender-usb-ssh.start
+	mkdir -p "$pkgdir"/etc/runlevels/default
+	ln -sf /etc/init.d/lavender-modem "$pkgdir"/etc/runlevels/default/lavender-modem
+	ln -sf /etc/init.d/lavender-voice "$pkgdir"/etc/runlevels/default/lavender-voice
+	ln -sf /etc/init.d/lavender-charge-limit "$pkgdir"/etc/runlevels/default/lavender-charge-limit
+	# Keep sshd reachable over USB during porting/maintenance instead of
+	# replacing port 22 with pubkey-only dropbear via cheip-remote.
+	install -Dm644 /dev/null "$pkgdir"/var/lib/cheip/remote-off
+}
+
+sha512sums="SKIP"

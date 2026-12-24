@@ -1,0 +1,19 @@
+#!/bin/sh
+# Galaxy Tab 3 10.1: IPv4 by udhcpc on Wi-Fi up (see conf.d/50-santos10-network.conf)
+IFACE="$1" ACTION="$2"
+case "$IFACE" in wlan*) ;; *) exit 0 ;; esac
+PID=/run/udhcpc.$IFACE.pid
+case "$ACTION" in
+up)
+	[ -f "$PID" ] && kill "$(cat "$PID")" 2>/dev/null
+	# a round of 4 tries 2 s apart, then 3 s of pause (not 20): after a
+	# reconnection the first requests often get no answer
+	udhcpc -i "$IFACE" -b -t 4 -T 2 -A 3 -p "$PID" -s /usr/share/udhcpc/default.script -x hostname:"$(hostname)" >/dev/null 2>&1
+	;;
+down|pre-down)
+	[ -f "$PID" ] && kill "$(cat "$PID")" 2>/dev/null
+	rm -f "$PID"
+	ip addr flush dev "$IFACE" 2>/dev/null
+	;;
+esac
+exit 0

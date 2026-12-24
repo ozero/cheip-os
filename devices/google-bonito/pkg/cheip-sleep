@@ -1,0 +1,107 @@
+#!/bin/sh
+# Suspend-to-idle of the Pixel 3a XL, for the Cheip OS automatic sleep.
+#
+#   cheip-sleep SECONDS      sleep at most SECONDS (0: no limit), if nothing
+#                            below needs the phone awake. Run as root
+#
+# Wakes: the alarm clock chip (RTC); the power button and the cable are wake-up
+# sources too (not tried yet).
+# Not volume keys, not touch.
+#
+# Waking turns the panel back on at full brightness (the display driver's
+# resume sets bl_power to 0) while the shell still has the screen off: unless
+# the power button woke the phone, bl_power goes back to 4 here.
+#
+# The sensors of this phone live in the audio DSP (ADSP) and talk to
+# hexagonrpcd. Frozen in sleep it cannot answer: the ADSP crashes on waking
+# and the sound card is gone until a restart (seen 2026-12-15). So it stops
+# before sleeping and starts again after; nothing in Cheip OS reads these
+# sensors yet.
+#
+# /var/lib/cheip/no-sleep       never sleep
+# /var/lib/cheip/sleep-plugged  sleep even with a cable in (testing)
+LOG=/var/log/cheip-sleep.log
+RTC=/sys/class/rtc/rtc0
+SENSORS=hexagonrpcd-adsp-sensorspd
+secs=${1:-}
+case "$secs" in ""|*[!0-9]*) echo "usage: cheip-sleep SECONDS" >&2; exit 2 ;; esac
+
+note() {
+	[ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 200000 ] || : > "$LOG"
+	echo "$(date '+%F %T') $*" >> "$LOG"
+}
+# refused: said once, not every half minute
+no() {
+	echo "$*"
+	[ "$(cat /run/cheip-sleep-why 2>/dev/null)" = "$*" ] || { echo "$*" > /run/cheip-sleep-why; note "awake: $*"; }
+	exit 3
+}
+adsp_crashes() { dmesg | grep -c "crash detected in adsp"; }
+
+[ ! -e /var/lib/cheip/no-sleep ] || no "switched off (/var/lib/cheip/no-sleep)"
+
+# A wake-up event from here on makes the write further down fail
+count=$(timeout 5 cat /sys/power/wakeup_count) || no "a wake-up event is being handled"
+
+# Screen on again since the shell asked (power button just pressed)
+for f in /sys/class/backlight/*/bl_power; do
+	[ ! -e "$f" ] || [ "$(cat "$f")" != 0 ] || no "the screen is on"
+done
+
+# On a cable (charger or computer): nothing to save, and USB stays usable for
+# development (its traffic would wake the phone anyway)
+if [ ! -e /var/lib/cheip/sleep-plugged ]; then
+	for p in /sys/class/power_supply/*; do
+		[ "$(cat "$p/type" 2>/dev/null)" != Battery ] || continue
+		[ "$(cat "$p/online" 2>/dev/null)" != 1 ] || no "plugged in"
+	done
+fi
+
+# Anything playing or recording
+! grep -qs RUNNING /proc/asound/card*/pcm*/sub*/status || no "sound is playing or recording"
+
+# Flashlight on
+for f in /sys/class/leds/*flash*/brightness /sys/class/leds/*torch*/brightness; do
+	[ ! -e "$f" ] || [ "$(cat "$f")" = 0 ] || no "the flashlight is on"
+done
+
+# Installing or updating
+! pidof apk >/dev/null || no "packages are being installed"
+
+# Whether a call or a message can wake the phone was not tried: with a SIM
+# card in the modem it stays awake
+if command -v mmcli >/dev/null; then
+	sim=$(timeout 5 mmcli -m any -K 2>/dev/null | sed -n 's/^modem\.generic\.sim *: *//p')
+	[ -z "$sim" ] || [ "$sim" = "--" ] || no "a SIM card is in the modem, a call could not wake the phone"
+fi
+
+# The sensors' helper stops now and starts again on any way out
+sensors=
+if rc-service "$SENSORS" status >/dev/null 2>&1; then
+	trap 'rc-service "$SENSORS" start >/dev/null 2>&1' EXIT
+	rc-service "$SENSORS" stop >/dev/null 2>&1 && sensors=stopped
+fi
+
+# The alarm counts on the RTC itself, so its wrong date (1970) does not matter
+echo 0 > "$RTC/wakealarm" 2>/dev/null
+if [ "$secs" -gt 0 ]; then
+	echo "+$secs" > "$RTC/wakealarm" || no "cannot set the wake-up alarm"
+fi
+
+echo "$count" > /sys/power/wakeup_count 2>/dev/null || { echo 0 > "$RTC/wakealarm"; no "a wake-up event just came"; }
+rm -f /run/cheip-sleep-why
+crashes=$(adsp_crashes)
+key=$(grep pwrkey /proc/interrupts)
+before=$(cat "$RTC/since_epoch")
+note "sleeping (at most ${secs} s, sensors ${sensors:-not running})"
+sync
+echo freeze > /sys/power/state
+status=$?
+if [ "$(grep pwrkey /proc/interrupts)" = "$key" ]; then
+	for f in /sys/class/backlight/*/bl_power; do echo 4 > "$f"; done
+fi
+slept=$(($(cat "$RTC/since_epoch") - before))
+echo 0 > "$RTC/wakealarm" 2>/dev/null
+note "awake after ${slept} s (status $status), battery $(cat /sys/class/power_supply/qcom-battery/capacity 2>/dev/null)%"
+[ "$(adsp_crashes)" = "$crashes" ] || note "the audio DSP crashed: no sound until a restart"
+exit $status

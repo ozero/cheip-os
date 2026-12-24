@@ -1,0 +1,27 @@
+#!/bin/sh
+(
+  exec >/var/log/falcon-wifi-audio.txt 2>&1
+  sleep 2
+  modprobe -r wcn36xx 2>/dev/null || true
+  echo stop > /sys/class/remoteproc/remoteproc0/state 2>/dev/null || true
+  sleep 2
+  echo start > /sys/class/remoteproc/remoteproc0/state 2>/dev/null || true
+  sleep 3
+  modprobe wcn36xx
+  sleep 3
+  ip link set wlan0 up 2>/dev/null || true
+  sleep 4
+  nmcli dev wifi rescan 2>/dev/null || true
+  modprobe qcom_q6v5_pas 2>/dev/null || true
+  sleep 2
+  echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null || true
+  sleep 3
+  modprobe q6asm_dai q6afe_dai q6adm q6routing snd_soc_msm8996 2>/dev/null || true
+  sleep 2
+modprobe -r snd_soc_apq8096 >/dev/null 2>&1 || true
+sleep 1
+modprobe snd_soc_apq8096 >/dev/null 2>&1 || true
+sleep 1
+  alsaucm -c hw:0 set _verb HiFi set _enadev Speaker >/dev/null 2>&1 || true
+  echo "DONE: $(ip addr show wlan0 | grep inet)"
+) &

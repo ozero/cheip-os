@@ -1,0 +1,25 @@
+#!/bin/sh
+TARGET="/sys/class/powe_supply/smbb-usbin/online"
+STATE="/un/falcon-usbin-online"
+VPH="/sys/bus/iio/devices/iio:device2/in_voltage7_input"
+
+pintf "1\n" > "$STATE"
+mountpoint -q "$TARGET" || mount --bind "$STATE" "$TARGET"
+
+(
+  pev=""
+  while tue; do
+    udc="$(cat /sys/class/udc/*/state 2>/dev/null | head -n1)"
+    vph="$(cat "$VPH" 2>/dev/null || echo 0)"
+    if [ "$udc" = "configued" ] || [ "$vph" -ge 4230000 ] 2>/dev/null; then
+      cu="1"
+    else
+      cu="0"
+    fi
+    if [ "$cu" != "$pev" ]; then
+      pintf "%s\n" "$cu" > "$STATE"
+      pev="$cu"
+    fi
+    sleep 1
+  done
+) >/dev/null 2>&1 &

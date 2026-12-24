@@ -1,0 +1,38 @@
+#!/bin/sh
+# The rolex DTB enables two touch controllers that fight over GPIO 64.
+# Fix the installed DTB now; the trigger does it again after kernel updates.
+/usr/libexec/cheip/rolex-touch-dtb || true
+# Charger (SMB358) and fuel gauge (CW2015): not in the generic device tree
+/usr/libexec/cheip/rolex-charger-dtb || true
+# Flashlight (SGM3780) and RGB notification LED (AW2013)
+/usr/libexec/cheip/rolex-leds-dtb || true
+# Front camera turned the other way on this board (rotation 270, not 90)
+/usr/libexec/cheip/rolex-camera-dtb || true
+# Services in the default runlevel. While an image is built, rc-update may
+# not be installed yet: then the runlevel link is made by hand
+enable() {
+	if command -v rc-update >/dev/null 2>&1; then
+		rc-update add "$1" default >/dev/null 2>&1 && return
+	fi
+	[ -e "/etc/init.d/$1" ] || return 0
+	mkdir -p /etc/runlevels/default
+	ln -sf "/etc/init.d/$1" "/etc/runlevels/default/$1"
+}
+# The services cheip-shell and postmarketos-ui-cheip turn on in their own
+# post-install. Neither depends on openrc, and with this package in the image
+# apk installed them before rc-update: "rc-update add ... || true" failed
+# silently and the image booted to the kernel console, no shell. Their list:
+for s in cheip-shell networkmanager modemmanager bluetooth bluealsa \
+	cheip-bootcheck cheip-firmware cheip-usb; do
+	enable "$s"
+done
+# Audio routing runs from /etc/local.d (rolex-audio.start)
+enable local
+# Auto-rotate: the accelerometer sits behind the DSP (qcom-smgr-accel, IIO
+# buffer only), the shell reads it through iio-sensor-proxy
+enable iio-sensor-proxy
+# Charger drivers: loaded 30 seconds after boot (rolex-charger-load)
+enable rolex-charger
+# capacitive keys below the screen (before cheip-shell, see the service)
+enable rolex-touchkeys
+exit 0

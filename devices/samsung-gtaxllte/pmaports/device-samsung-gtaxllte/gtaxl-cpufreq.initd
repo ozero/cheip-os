@@ -1,0 +1,72 @@
+#!/sbin/openrc-run
+# Cheip OS, Galaxy Tab A 10.1 (2016): the 1690 MHz CPU overclock, with a way
+# back to stock by itself.
+#
+# Since Linux 7.3 the CPUs scale through cpufreq-dt, built in, from the
+# device tree's OPPs (343-1586 MHz); 1690 MHz is a turbo OPP there, used
+# only while /sys/devices/system/cpu/cpufreq/boost is 1. This service turns
+# it on.
+#
+# Each overclocked boot leaves /var/lib/gtaxl-oc.pending behind until it has
+# stayed up for three minutes. A boot that finds the file still there means
+# the previous one did not make it: that boot and every later one stay at
+# stock speeds until /var/lib/gtaxl-oc.disabled is removed.
+#
+# The GPU's 1146 MHz step (device tree) goes with it: the GPU is held at
+# 1001 MHz first, and raised only on a boot that is allowed to overclock.
+
+description="CPU overclock to 1690 MHz and GPU to 1146 MHz, with a fall back"
+
+PENDING=/var/lib/gtaxl-oc.pending
+DISABLED=/var/lib/gtaxl-oc.disabled
+BOOST=/sys/devices/system/cpu/cpufreq/boost
+GPU=/sys/class/devfreq/11400000.gpu
+
+gpu_max() {
+	[ -w "$GPU/max_freq" ] || return 0
+	# min first when going down: max may not drop under min
+	if [ "$1" -lt "$(cat "$GPU/min_freq")" ]; then echo "$1" > "$GPU/min_freq"; fi
+	echo "$1" > "$GPU/max_freq"
+}
+
+depend() {
+	after modules localmount
+}
+
+start() {
+	# panfrost is a module: wait for its devfreq node, then hold 1001 MHz
+	n=0
+	while [ $n -lt 30 ] && [ ! -w "$GPU/max_freq" ]; do sleep 0.5; n=$((n + 1)); done
+	gpu_max 1001000000
+	if [ -e "$PENDING" ]; then
+		ewarn "The last overclocked boot did not stay up: stock speeds from now on"
+		rm -f "$PENDING"
+		touch "$DISABLED"
+	fi
+	# cpufreq-dt may still be probing (it waits for the CPU rail)
+	n=0
+	while [ $n -lt 20 ] && [ ! -e "$BOOST" ]; do sleep 0.5; n=$((n + 1)); done
+	if [ -e "$DISABLED" ] || [ ! -w "$BOOST" ]; then
+		ebegin "CPU at stock speeds, up to 1586 MHz"
+		[ -w "$BOOST" ] && echo 0 > "$BOOST"
+		eend 0
+		return 0
+	fi
+	ebegin "CPU overclocked, up to 1690 MHz"
+	touch "$PENDING"
+	sync
+	if ! echo 1 > "$BOOST"; then
+		rm -f "$PENDING"
+		eend 0 "overclock refused, stock speeds"
+		return 0
+	fi
+	grep -q 1146000000 "$GPU/available_frequencies" 2>/dev/null && gpu_max 1146000000
+	( sleep 180; rm -f "$PENDING"; sync ) </dev/null >/dev/null 2>&1 &
+	eend 0
+}
+
+stop() {
+	gpu_max 1001000000
+	[ -w "$BOOST" ] && echo 0 > "$BOOST"
+	return 0
+}

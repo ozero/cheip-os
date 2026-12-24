@@ -16,16 +16,44 @@ fn name_or_number(st: &State, number: &str) -> String {
     st.store.contact_name(number).unwrap_or_else(|| number.to_string())
 }
 
+fn number_rows(c: &crate::store::Contact) -> Vec<NumberRow> {
+    c.numbers.iter().map(|n| NumberRow { number: n.number.clone().into(), label: n.label.clone().into() }).collect()
+}
+
+/// The row of a contact, on its first number
 pub fn contact_row(c: &crate::store::Contact) -> ContactRow {
+    contact_row_on(c, 0)
+}
+
+/// The row of a contact on its `i`th number: what a tap calls or writes to
+fn contact_row_on(c: &crate::store::Contact, i: usize) -> ContactRow {
+    let n = c.numbers.get(i).or(c.numbers.first());
     ContactRow {
         name: c.name.clone().into(),
-        number: c.number.clone().into(),
+        number: n.map(|n| n.number.clone()).unwrap_or_default().into(),
+        label: n.map(|n| n.label.clone()).unwrap_or_default().into(),
+        numbers: model(number_rows(c)),
         initial: initial(&c.name),
         favorite: c.favorite,
         section: "".into(),
         first: false,
         last: false,
     }
+}
+
+fn digits(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_digit()).collect()
+}
+
+/// The country code goes in front, unless the number already has one
+fn with_prefix(ui: &AppWindow, number: &str) -> String {
+    let n: String = number.chars().filter(|c| !c.is_whitespace()).collect();
+    if n.is_empty() || n.starts_with('+') || n.starts_with("00") { n } else { format!("{}{}", ui.global::<Phone>().get_prefix(), n) }
+}
+
+/// The numbers being typed in the contact form
+fn set_form(ui: &AppWindow, rows: Vec<NumberRow>) {
+    ui.global::<Phone>().set_form_nums(model(rows));
 }
 
 /// Sets the group header and the rounded ends of each group
@@ -68,11 +96,12 @@ fn day_label(ts: i64, today: chrono::NaiveDate) -> String {
 fn call_detail(dir: &str, secs: i64) -> String {
     let len = if secs >= 60 { format!("{} min", secs / 60) } else if secs > 0 { format!("{secs} s") } else { String::new() };
     let what = match dir {
-        "missed" => "Missed",
-        "in" => "Incoming",
-        _ => "Outgoing",
+        "missed" => crate::i18n::tr("Missed"),
+        "blocked" => crate::i18n::tr("Blocked"),
+        "in" => crate::i18n::tr("Incoming"),
+        _ => crate::i18n::tr("Outgoing"),
     };
-    if len.is_empty() || dir == "missed" { what.to_string() } else { format!("{what} \u{b7} {len}") }
+    if len.is_empty() || dir == "missed" || dir == "blocked" { what } else { format!("{what} \u{b7} {len}") }
 }
 
 /// Letters to keypad digits (T9): "Anna" is 2662
@@ -96,20 +125,21 @@ fn t9(name: &str) -> String {
 
 /// Contacts for the digits on the keypad: in the number, or a word of the name in T9
 pub fn dial_matches(st: &State, dial: &str) -> Vec<ContactRow> {
-    let digits: String = dial.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
+    let typed = digits(dial);
+    if typed.is_empty() {
         return vec![];
     }
+    // the row is on the number that matched (the first one for a name match)
     let mut v: Vec<ContactRow> = st
         .store
         .data
         .contacts
         .iter()
-        .filter(|c| {
-            let num: String = c.number.chars().filter(|d| d.is_ascii_digit()).collect();
-            num.contains(&digits) || t9(&c.name).split(' ').any(|w| w.starts_with(&digits))
+        .filter_map(|c| match c.numbers.iter().position(|n| digits(&n.number).contains(&typed)) {
+            Some(i) => Some(contact_row_on(c, i)),
+            None if t9(&c.name).split(' ').any(|w| w.starts_with(&typed)) => Some(contact_row(c)),
+            None => None,
         })
-        .map(contact_row)
         .collect();
     v.sort_by(|a, b| b.favorite.cmp(&a.favorite).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     v
@@ -177,13 +207,12 @@ pub fn push_threads(ui: &AppWindow, st: &State) {
             .filter(|(number, _, _)| hit(number))
             .map(|(number, last, unread)| {
                 let name = name_or_number(st, &number);
-                let text = one_line(&last.text);
                 let selected = st.msg_sel.iter().any(|n| crate::store::same_number(n, &number));
                 ThreadRow {
                     initial: initial(&name),
                     name: name.into(),
                     number: number.into(),
-                    last: (if last.state == "failed" { format!("Not sent: {text}") } else if last.outgoing { format!("You: {text}") } else { text }).into(),
+                    last: one_line(&if last.state == "failed" { format!("Not sent: {}", last.text) } else if last.outgoing { format!("You: {}", last.text) } else { last.text }).into(),
                     when: when(last.ts, now).into(),
                     unread: unread as i32,
                     selected,
@@ -192,6 +221,12 @@ pub fn push_threads(ui: &AppWindow, st: &State) {
             .collect(),
     ));
     push_sel(ui, st);
+}
+
+/// A text as one line for the list of conversations: operators send texts
+/// with line breaks, and the second line came out under its row
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// How many are ticked, and the name when it is one conversation
@@ -218,6 +253,7 @@ pub fn push_conversation(ui: &AppWindow, st: &State) {
     m.set_open_number(st.open_thread.clone().into());
     m.set_open_name(name_or_number(st, &st.open_thread).into());
     m.set_open_known(st.store.contact_name(&st.open_thread).is_some());
+    m.set_open_blocked(!st.open_thread.is_empty() && st.store.is_blocked(&st.open_thread));
     m.set_open_initial(initial(&name_or_number(st, &st.open_thread)));
     let msgs = conversation_sorted(st);
     let local = |ts: i64| chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&Local).naive_local());
@@ -352,24 +388,23 @@ fn end_call(ui: &AppWindow, st: &mut State) {
     push_phone(ui, st);
 }
 
-/// A message on one line, for the list and the notifications
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn store_incoming(ui: &AppWindow, st: &mut State, list: Vec<modem::Sms>) {
     let mut fresh = 0;
     for sms in list {
         let ts = modem::sms_time(&sms.timestamp).unwrap_or_else(now_ts);
         let is_open = crate::store::same_number(&sms.number, &st.open_thread);
+        let blocked = st.store.is_blocked(&sms.number);
         let added = st.store.add_message(Message { number: sms.number.clone(), text: sms.text.clone(), ts, outgoing: false, read: is_open, ..Default::default() });
-        if added {
+        if added && !blocked {
             fresh += 1;
             let who = name_or_number(st, &sms.number);
             crate::controller::post(ui, st, "messages", &who, &one_line(&sms.text), crate::feedback::Sound::Message);
         }
         // Salvato in locale: lo togliamo dalla SIM/modem che ha poco spazio
         modem::delete_sms(&sms.path);
+        if added && blocked {
+            st.store.save();
+        }
     }
     if fresh > 0 {
         st.store.save();
@@ -385,14 +420,28 @@ pub fn simulate_incoming(ui: &AppWindow, st: &mut State, number: &str) {
     if st.call.is_some() {
         return;
     }
+    if st.store.is_blocked(number) {
+        log_blocked(ui, st, number);
+        return;
+    }
     st.call = Some(CallState { number: number.into(), incoming: true, started_at: now_ts(), ..Default::default() });
     show_call(ui, st);
+}
+
+/// A call from a blocked number: never rings, only a line in Recents
+fn log_blocked(ui: &AppWindow, st: &mut State, number: &str) {
+    st.store.log_call(number, now_ts(), "blocked", 0);
+    st.store.save();
+    push_phone(ui, st);
 }
 
 /// Demo: SMS in arrivo finto
 pub fn simulate_message(ui: &AppWindow, st: &mut State, number: &str, text: &str) {
     let is_open = crate::store::same_number(number, &st.open_thread);
     st.store.add_message(Message { number: number.into(), text: text.into(), ts: now_ts(), outgoing: false, read: is_open, ..Default::default() });
+    if st.store.is_blocked(number) {
+        return;
+    }
     let who = name_or_number(st, number);
     push_threads(ui, st);
     push_conversation(ui, st);
@@ -442,26 +491,84 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         });
     }
     p.on_add_contact(with!(ui, st, |ui, s, name, number| {
-        // The country code goes in front, unless the number already has one
-        let n: String = number.chars().filter(|c| !c.is_whitespace()).collect();
-        let full = if n.starts_with('+') || n.starts_with("00") { n } else { format!("{}{}", ui.global::<Phone>().get_prefix(), n) };
+        let full = with_prefix(&ui, &number);
+        if full.is_empty() {
+            return;
+        }
         s.store.add_contact(name.trim(), &full);
         s.store.save();
         push_phone(&ui, &s);
         push_threads(&ui, &s);
     }));
-    p.on_save_contact(with!(ui, st, |ui, s, old, name, number| {
-        let n: String = number.chars().filter(|c| !c.is_whitespace()).collect();
-        if name.trim().is_empty() || n.is_empty() {
-            return;
+    // The contact that has this number, with all its numbers (an empty row
+    // when there is none)
+    {
+        let st = st.clone();
+        p.on_lookup(move |number| {
+            let Ok(s) = st.try_borrow() else { return ContactRow::default() };
+            s.store
+                .contact(&number)
+                .map(|c| {
+                    let i = c.numbers.iter().position(|n| crate::store::same_number(&n.number, &number)).unwrap_or(0);
+                    contact_row_on(c, i)
+                })
+                .unwrap_or_default()
+        });
+    }
+    // The form opens: the numbers of the contact being edited, or one row
+    // (empty, or the number it was opened from)
+    p.on_form_start(with!(ui, st, |ui, s, old, number| {
+        let rows = match s.store.contact(&old).filter(|_| !old.is_empty()) {
+            Some(c) => number_rows(c),
+            None => vec![NumberRow { number: number.clone(), label: "mobile".into() }],
+        };
+        set_form(&ui, rows);
+    }));
+    p.on_form_add(with!(ui, st, |ui, _s| {
+        let mut rows: Vec<NumberRow> = ui.global::<Phone>().get_form_nums().iter().collect();
+        // a new row gets the next kind not used yet: home after mobile, then work
+        let label = ["mobile", "home", "work", "other"].into_iter().find(|l| !rows.iter().any(|r| r.label == *l)).unwrap_or("other");
+        rows.push(NumberRow { number: "".into(), label: label.into() });
+        set_form(&ui, rows);
+    }));
+    p.on_form_set(with!(ui, st, |ui, _s, i, label, number| {
+        let m = ui.global::<Phone>().get_form_nums();
+        if i >= 0 && (i as usize) < m.row_count() {
+            m.set_row_data(i as usize, NumberRow { number, label });
         }
-        // the country code goes in front, unless the number already has one
-        let full = if n.starts_with('+') || n.starts_with("00") { n } else { format!("{}{}", ui.global::<Phone>().get_prefix(), n) };
-        s.store.save_contact(&old, name.trim(), &full);
+    }));
+    p.on_form_remove(with!(ui, st, |ui, _s, i| {
+        let mut rows: Vec<NumberRow> = ui.global::<Phone>().get_form_nums().iter().collect();
+        if i >= 0 && (i as usize) < rows.len() && rows.len() > 1 {
+            rows.remove(i as usize);
+            set_form(&ui, rows);
+        }
+    }));
+    let (w, shared) = (ui.as_weak(), st.clone());
+    p.on_save_contact(move |old, name| {
+        let Some(ui) = w.upgrade() else { return false };
+        let Ok(mut s) = shared.try_borrow_mut() else { return false };
+        let numbers: Vec<crate::store::PhoneNumber> = ui
+            .global::<Phone>()
+            .get_form_nums()
+            .iter()
+            .map(|r| crate::store::PhoneNumber::new(&with_prefix(&ui, &r.number), &r.label))
+            .filter(|n| !n.number.is_empty())
+            .collect();
+        if name.trim().is_empty() || numbers.is_empty() {
+            return false;
+        }
+        let gone = s.store.save_contact(&old, name.trim(), &numbers);
         s.store.save();
         push_phone(&ui, &s);
         push_threads(&ui, &s);
-    }));
+        // a contact whose only number moved here is gone: say so
+        if !gone.is_empty() {
+            let msg = crate::i18n::tr("Number moved from %1").replace("%1", &gone.join(", "));
+            crate::controller::toast(&ui, &msg);
+        }
+        true
+    });
     p.on_remove_contact(with!(ui, st, |ui, s, number| {
         s.store.remove_contact(&number);
         s.store.save();
@@ -472,6 +579,22 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         s.store.toggle_favorite(&number);
         s.store.save();
         push_phone(&ui, &s);
+    }));
+    let st2 = st.clone();
+    p.on_is_blocked(move |number| st2.try_borrow().map(|s| s.store.is_blocked(&number)).unwrap_or(false));
+    p.on_set_blocked(with!(ui, st, |ui, s, number, on| {
+        if on {
+            s.store.block(&number);
+        } else {
+            s.store.unblock(&number);
+        }
+        s.store.save();
+        push(&ui, &s);
+        if on {
+            crate::controller::toast(&ui, "Number blocked");
+        } else {
+            crate::controller::toast(&ui, "Number unblocked");
+        }
     }));
     p.on_backspace(with!(ui, st, |ui, s| {
         let p = ui.global::<Phone>();
@@ -598,15 +721,18 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     let m = ui.global::<Msg>();
     m.on_pick_search(with!(ui, st, |ui, s, q| {
         let q = q.trim().to_lowercase();
-        let digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
-        let mut v: Vec<ContactRow> = s
-            .store
-            .data
-            .contacts
-            .iter()
-            .filter(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || (!digits.is_empty() && c.number.chars().filter(|d| d.is_ascii_digit()).collect::<String>().contains(&digits)))
-            .map(contact_row)
-            .collect();
+        let typed = digits(&q);
+        // one row per number: a contact with a mobile and a work number can
+        // be written to on either
+        let mut v: Vec<ContactRow> = Vec::new();
+        for c in &s.store.data.contacts {
+            let by_name = q.is_empty() || c.name.to_lowercase().contains(&q);
+            for (i, n) in c.numbers.iter().enumerate() {
+                if by_name || (!typed.is_empty() && digits(&n.number).contains(&typed)) {
+                    v.push(contact_row_on(c, i));
+                }
+            }
+        }
         v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         ui.global::<Msg>().set_picks(model(v));
     }));
@@ -643,7 +769,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             let weak = ui.as_weak();
             let (n2, t2) = (number.clone(), text.clone());
             std::thread::spawn(move || {
-                let ok = modem::send_sms(&n2, &t2);
+                let ok = modem::send_sms_retry(&n2, &t2, 6, std::time::Duration::from_secs(12));
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak.upgrade() else { return };
                     let Some(st2) = crate::controller::shared() else { return };
@@ -804,6 +930,11 @@ pub fn wire_sim(ui: &AppWindow) {
     });
 }
 
+// the last call rejected because its number is blocked
+thread_local! {
+    static REJECTED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 /// Polling del modem: stato ogni 5 s, chiamate ogni secondo, SMS ogni 15 s
 pub fn timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
     if !st.borrow().live {
@@ -881,6 +1012,15 @@ pub fn timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
             let list = modem::calls();
             let active = list.into_iter().find(|c| c.state != "terminated" && c.state != "unknown");
             match (s.call.is_some(), active) {
+                (false, Some(c)) if c.incoming && c.state == "ringing-in" && s.store.is_blocked(&c.number) => {
+                    // rejected once: the modem may still list it for a second
+                    if REJECTED.with(|r| r.replace(c.path.clone())) != c.path {
+                        let path = c.path.clone();
+                        std::thread::spawn(move || modem::hangup(&path));
+                        log_blocked(&ui, &mut s, &c.number);
+                    }
+                    return;
+                }
                 (false, Some(c)) if c.incoming && c.state == "ringing-in" => {
                     s.call = Some(CallState { path: c.path, number: c.number, incoming: true, answered_at: None, started_at: now_ts() });
                 }

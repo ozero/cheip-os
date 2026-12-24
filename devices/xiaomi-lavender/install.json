@@ -1,0 +1,85 @@
+{
+  "_": "Install steps for the Xiaomi Redmi Note 7 (lavender). The stock bootloader starts the boot image directly; Cheip OS goes to userdata. Android is replaced.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Install to the internal memory (fastboot)"
+      },
+      "summary": {
+        "en": "Replaces Android. The boot image goes to boot, Android dtbo is erased, and Cheip OS goes to userdata."
+      },
+      "requirements": {
+        "en": [
+          "Xiaomi Redmi Note 7 (lavender). Not Redmi Note 7 Pro (violet)",
+          "The bootloader unlocked",
+          "A USB data cable and fastboot on the computer",
+          "Battery charged to at least 50%",
+          "A backup: everything on the phone is erased"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Start fastboot"
+          },
+          "body": {
+            "en": "With the phone off, hold Volume Down + Power until the FASTBOOT screen appears. Connect the cable."
+          }
+        },
+        {
+          "title": {
+            "en": "Disable vbmeta verification if needed"
+          },
+          "body": {
+            "en": "If the build includes `vbmeta.img` (or if boot fails verification), run `fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img`."
+          }
+        },
+        {
+          "title": {
+            "en": "Write the boot image"
+          },
+          "body": {
+            "en": "Pick the boot image for your display panel (`tianma`, `shenchao`, or `boe`) and run `fastboot flash boot boot.img`."
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS to userdata"
+          },
+          "body": {
+            "en": "Run `fastboot flash userdata xiaomi-lavender.img`. Wait a few minutes and do not write to any other partition."
+          }
+        },
+        {
+          "title": {
+            "en": "Erase Android dtbo"
+          },
+          "body": {
+            "en": "Run `fastboot erase dtbo` (mandatory: Qualcomm ABL otherwise fails `ufdt apply overlay failed` against the mainline DTB and falls back to fastboot)."
+          }
+        },
+        {
+          "title": {
+            "en": "Restart"
+          },
+          "body": {
+            "en": "Run `fastboot reboot`."
+          }
+        }
+      ],
+      "flash": [
+        {
+          "partition": "boot",
+          "file": "boot.img"
+        },
+        {
+          "partition": "userdata",
+          "file": "xiaomi-lavender.img"
+        }
+      ],
+      "revert": {
+        "en": "Start fastboot (Volume Down + Power) and flash a stock MIUI fastboot ROM with Xiaomi MiFlash or fastboot."
+      }
+    }
+  }
+}

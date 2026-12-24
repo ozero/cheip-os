@@ -1,0 +1,30 @@
+# Maintainer: manjuu08 <manjuu08@users.noreply.github.com>
+pkgname=firmware-xiaomi-sky
+pkgver=20261212
+pkgrel=1
+_commit="5f3ca1fa159b852c7d346d452492cc40ad445075"
+pkgdesc="Firmware for Xiaomi Redmi 12 5G (from stock OS2.0.210.0)"
+url="https://github.com/manjuu08/firmware-xiaomi-sky"
+arch="aarch64"
+license="proprietary"
+depends="linux-firmware-qcom linux-firmware-qca linux-firmware-ath10k"
+options="!check !strip !archcheck !tracedeps pmb:cross-native"
+source="$pkgname-$_commit.tar.gz::https://github.com/manjuu08/firmware-xiaomi-sky/archive/$_commit.tar.gz"
+builddir="$srcdir/$pkgname-$_commit"
+
+package() {
+	cd "$builddir"
+	find qcom novatek aw87389_acf.bin -type f -exec \
+		install -Dm644 {} "$pkgdir"/usr/lib/firmware/{} \;
+	# Xiaomi's Bluetooth files differ from linux-firmware's: they go first
+	for _f in qca/*; do
+		install -Dm644 "$_f" "$pkgdir"/usr/lib/firmware/updates/"$_f"
+	done
+	# this chip asks for the 0b names; XIG03 is the Japanese model
+	ln -s cmbtfw13.tlv "$pkgdir"/usr/lib/firmware/updates/qca/apbtfw0b.tlv
+	ln -s cmnv13_jp.bin "$pkgdir"/usr/lib/firmware/updates/qca/apnv0b.bin
+	# the kernel asks for qcom/<driver>/<card name>-tplg.bin
+	mkdir -p "$pkgdir"/usr/lib/firmware/qcom/qcm6490
+	ln -s QCM6490-IDP-tplg.bin.zst \
+		"$pkgdir"/usr/lib/firmware/qcom/qcm6490/Xiaomi-Sky-tplg.bin.zst
+}

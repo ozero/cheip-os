@@ -3,3 +3,10 @@ CONFIG_DRM_PANEL_TIANMA_ILI7807D=m
 CONFIG_I2C_QCOM_CCI=m
 CONFIG_IR_SPI=m
 CONFIG_VIDEO_NITROGEN_SENSOR=m
+# CPU clock (OSM) driver: built in, on by default (sdm660_cpu_osm.enable=0 on the kernel command line turns it off)
+CONFIG_SDM_CPU_OSM_660=y
+# IPA 2.6L driver (patches 0042-0046): without an IPA driver the modem firmware stops with an IPA assertion
+# minutes after it registers. A module (loaded by udev from the device tree alias, ipa2_lite.enable=0 turns it off).
+CONFIG_QCOM_IPA2_LITE=m
+# A module of another build of the same source loads in a test boot (RAM boot with the installed system)
+CONFIG_MODULE_ALLOW_BTF_MISMATCH=y

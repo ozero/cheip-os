@@ -64,7 +64,10 @@ jobs:
               im = Image.open(f); im.thumbnail((640, 640)); im.convert('RGB').save(f[:-4] + '.jpg', quality=80)
           " 2>/dev/null || true
           zip -q ../screens-apps.zip *.jpg 2>/dev/null || zip -q ../screens-apps.zip *.png
-          cd .. && gh release upload shell-dev screens-apps.zip --clobber
+          # several merges in a row upload at the same time and one --clobber
+          # can delete the asset under another (HTTP 404): try again, and only
+          # warn, the build and the tests are what this job checks
+          cd .. && for t in 1 2 3; do gh release upload shell-dev screens-apps.zip --clobber && exit 0; sleep $((t * 20)); done; echo "::warning::screens-apps.zip not uploaded"
       - uses: actions/upload-artifact@v4
         with:
           name: screens

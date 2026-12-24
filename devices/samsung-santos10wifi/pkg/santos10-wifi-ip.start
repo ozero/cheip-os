@@ -1,0 +1,27 @@
+#!/bin/sh
+# Galaxy Tab 3 10.1 (kernel 3.4): NetworkManager cannot set addresses here,
+# so udhcpc does it (dispatcher 50-cheip-udhcpc). That needs every Wi-Fi
+# profile at ipv4.method=disabled, which the [connection] defaults of
+# conf.d do not apply. Fix the profiles now and each one saved later.
+fix() {
+	nmcli -t -f UUID,TYPE con show 2>/dev/null | while IFS=: read -r uuid type; do
+		[ "$type" = 802-11-wireless ] || continue
+		[ "$(nmcli -g ipv4.method con show "$uuid" 2>/dev/null)" = disabled ] && continue
+		nmcli con modify "$uuid" ipv4.method disabled ipv6.method disabled || continue
+		# the first try got stuck at "getting IP configuration" and may have
+		# failed already: join again unless the Wi-Fi is up on another network
+		nmcli -t -f TYPE,STATE dev 2>/dev/null | grep -qx 'wifi:connected' ||
+			nmcli con up "$uuid" >/dev/null 2>&1 &
+	done
+}
+(
+	# NetworkManager starts in the same runlevel
+	i=0; until nmcli -t general status >/dev/null 2>&1 || [ $i -ge 60 ]; do sleep 1; i=$((i + 1)); done
+	fix
+	# w: written in place, y: moved in (NetworkManager saves by rename)
+	inotifyd - /etc/NetworkManager/system-connections:wy | while read -r _; do
+		sleep 1
+		fix
+	done
+) >/dev/null 2>&1 &
+exit 0

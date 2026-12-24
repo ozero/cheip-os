@@ -1,0 +1,116 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: Debug: periodic read-only health line, quieter log for responses
+
+What: two debug-only changes (both behind ipa2_lite.debug, default 1):
+ 1. When the modem handshake is complete (data device attached), a delayed
+    work prints one line 100 ms later and then every 10 s, 19 lines in all
+    (about 3 minutes): "health N/19: IPA version reg, IPA irq status and
+    enable, BAM irq sources and status, uC response". Registers are only
+    READ (reading the status registers does not clear them). Cancelled when
+    the driver goes away. Purpose: see whether the IPA hardware still
+    answers and raises no interrupt during the time the modem leaves LTE.
+ 2. A QMI message of type response or indication that reaches the AP server
+    socket (for example id 0x22 type 2) is now logged as "no answer
+    expected" at debug level instead of "NOT ANSWERED" at info level.
+
+Why: the phone test of 0048/0049 showed no log line at all between the
+INSTALL_FILTER_RULE answer and the modem leaving the network; the lines
+tell if the IPA is alive in that window.
+
+Test: compiled in the quick loop with W=1. Not run on the phone.
+
+---
+--- a/drivers/net/ipa2-lite/ipa-qmi.c
++++ b/drivers/net/ipa2-lite/ipa-qmi.c
+@@ -1330,6 +1330,12 @@ static void ipa_server_message(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
+ 		}
+ 	}
+ 
++	if (hdr->type != QMI_REQUEST) {
++		ipa_dbg(ipa_qmi->dev, "QMI rx: id %#x type %u is a response or indication, no answer expected\n",
++			msg_id, hdr->type);
++		return;
++	}
++
+ 	dev_info(ipa_qmi->dev,
+ 		 "QMI rx: id %#x type %u is NOT ANSWERED (no handler in this driver or qmi_answer=0); the modem waits for a reply\n",
+ 		 msg_id, hdr->type);
+--- a/drivers/net/ipa2-lite/ipa.c
++++ b/drivers/net/ipa2-lite/ipa.c
+@@ -108,6 +108,8 @@ struct ipa {
+ 	void __iomem *mmio;
+ 	struct ipa_dma_obj system_hdr;
+ 	struct icc_bulk_data icc[IPA_ICC_COUNT];
++	struct delayed_work health_work;
++	u32 health_count;
+ };
+ 
+ struct ipa_ndev {
+@@ -1184,10 +1186,47 @@ ipa_create_netdev(struct device *dev, const char *name,
+ 	return ndev;
+ }
+ 
++/* Debug: read only summary of the IPA / BAM interrupt state, 100 ms after the
++ * modem handshake and then every 10 s for 3 minutes, to see if the hardware
++ * is alive during the time the modem leaves the network.
++ */
++#define IPA_HEALTH_LINES	19
++
++static void ipa_health_work(struct work_struct *work)
++{
++	struct ipa *ipa = container_of(to_delayed_work(work), struct ipa, health_work);
++
++	if (!ipa_debug)
++		return;
++
++	ipa_dbg(ipa->dev,
++		"health %u/%u: IPA version reg %#x, irq status %#x enable %#x, BAM irq sources %#x status %#x, uC response %#x\n",
++		ipa->health_count + 1, IPA_HEALTH_LINES,
++		ioread32(ipa->mmio + REG_IPA_VERSION_OFST),
++		ioread32(ipa->mmio + REG_IPA_IRQ_STTS_EE0),
++		ioread32(ipa->mmio + REG_IPA_IRQ_EN_EE0),
++		ioread32(ipa->mmio + REG_BAM_IRQ_SRCS_EE0),
++		ioread32(ipa->mmio + REG_BAM_IRQ_STTS),
++		ioread32(ipa->mmio + REG_IPA_UC_RESP));
++
++	if (++ipa->health_count < IPA_HEALTH_LINES)
++		schedule_delayed_work(&ipa->health_work, 10 * HZ);
++}
++
++static void ipa_cancel_health(void *data)
++{
++	cancel_delayed_work_sync(&((struct ipa *)data)->health_work);
++}
++
+ void ipa_modem_set_present(struct device *dev, bool present)
+ {
+ 	struct ipa *ipa = dev_get_drvdata(dev);
+ 
++	if (present && ipa_debug) {
++		ipa->health_count = 0;
++		mod_delayed_work(system_wq, &ipa->health_work, msecs_to_jiffies(100));
++	}
++
+ 	ipa_dbg(dev, "modem data device %s\n", present ? "ATTACHED (QMI handshake complete)" : "detached");
+ 
+ 	(present ? netif_device_attach : netif_device_detach) (ipa->modem);
+@@ -1221,6 +1260,7 @@ static int ipa_probe_hw(struct platform_device *pdev)
+ 
+ 	atomic_set(&ipa->uc_cmd_busy, 0);
+ 	init_waitqueue_head(&ipa->uc_cmd_wq);
++	INIT_DELAYED_WORK(&ipa->health_work, ipa_health_work);
+ 	platform_set_drvdata(pdev, ipa);
+ 
+ 	/* A missing bus vote must not keep the modem from getting its IPA:
+@@ -1236,6 +1276,11 @@ static int ipa_probe_hw(struct platform_device *pdev)
+ 	if (IS_ERR_OR_NULL(ipa->mmio))
+ 		return PTR_ERR(ipa->mmio) ?: -ENOMEM;
+ 
++	/* After the mapping: devres releases it before the mapping goes away */
++	ret = devm_add_action_or_reset(dev, ipa_cancel_health, ipa);
++	if (ret)
++		return ret;
++
+ 	ipa->clk = devm_clk_get_enabled(dev, NULL);
+ 	if (IS_ERR(ipa->clk))
+ 		return dev_err_probe(dev, PTR_ERR(ipa->clk),

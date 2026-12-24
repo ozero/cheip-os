@@ -1,0 +1,4 @@
+# Xiaomi Redmi Note 7: the shell runs as the phone user, not as root.
+# The init script takes the first member of wheel, which is root on a
+# pmbootstrap image (wheel:x:10:root,cheip).
+cheip_user="cheip"

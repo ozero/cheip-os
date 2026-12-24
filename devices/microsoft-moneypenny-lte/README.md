@@ -94,9 +94,10 @@ default" on the install page.
     and closes call audio capture before playback so SLIMbus teardown does not
     race.
 
-## Building the full 636 stack (`rm1027-all`)
+## Building the full 636 stack (`rm1027-all-0646`)
 
-The branch `rm1027-all` holds everything the test phone runs: sleep, XTRA and
+The branch `rm1027-all-0646` is `rm1027-all` (what the test phone runs) on
+upstream 0.6.46: sleep, XTRA and
 userspace VoLTE on top of the shared 636 fixes, and:
 
 - Headphone jack switching (`cheip-jack` OpenRC daemon, kernel patches `0018`
@@ -324,7 +325,7 @@ python3 -W error devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
 
 ## Known issues
 
-The shared changes named in the first three are all in `rm1027-all`.
+The shared changes named in the first two are in this branch.
 
 - The 480x854 panel needs the shared screen-size change (branch
   `lumia-panel-size`: the MDP pipe backend reads the panel size from DRM,
@@ -333,11 +334,6 @@ The shared changes named in the first three are all in `rm1027-all`.
 - Auto-rotate needs the shared rotate change (branch `kionix-accel-matrix`:
   the shell reads the Kionix's `in_accel_mount_matrix`). Without it
   landscape comes out upside down.
-- Connecting to a protected Wi-Fi network from Settings needs the shared
-  Wi-Fi change (branch `wifi-connect-as-user`): the shell runs as `cheip`
-  and cannot write the NetworkManager profile itself, `cheip-helper
-  wifi-add` writes it. Without it the connection fails with the right
-  password.
 - The sound card ("Lumia 735") registers about two minutes after boot;
   sounds before that are silent. The volume slider plays no sample; the
   ringtone list does.

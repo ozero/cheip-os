@@ -1,0 +1,242 @@
+diff --git a/shell/src/system.rs b/shell/src/system.rs
+index ee6e279..0318b44 100644
+--- a/shell/src/system.rs
++++ b/shell/src/system.rs
+@@ -686,10 +686,20 @@ pub fn brightness() -> Option<f32> {
+     Some(if max > 0.0 { cur / max } else { 1.0 })
+ }
+ 
+-/// Spegne o riaccende il pannello (bl_power: 0 acceso, 4 spento)
++/// Spegne o riaccende il pannello (DPMS + bl_power: 0 acceso, 4 spento)
+ pub fn set_screen(on: bool) {
+-    if let Some(d) = backlight_dir() {
+-        let _ = fs::write(d.join("bl_power"), if on { "0" } else { "4" });
++    if on {
++        #[cfg(feature = "device")]
++        i_slint_backend_linuxkms::set_drm_power(true);
++        if let Some(d) = backlight_dir() {
++            let _ = fs::write(d.join("bl_power"), "0");
++        }
++    } else {
++        if let Some(d) = backlight_dir() {
++            let _ = fs::write(d.join("bl_power"), "4");
++        }
++        #[cfg(feature = "device")]
++        i_slint_backend_linuxkms::set_drm_power(false);
+     }
+ }
+ 
+diff --git a/shell/vendor/i-slint-backend-linuxkms-1.19.1/drmoutput.rs b/shell/vendor/i-slint-backend-linuxkms-1.19.1/drmoutput.rs
+index 398c93c..7f3f11e 100644
+--- a/shell/vendor/i-slint-backend-linuxkms-1.19.1/drmoutput.rs
++++ b/shell/vendor/i-slint-backend-linuxkms-1.19.1/drmoutput.rs
+@@ -5,6 +5,8 @@
+ use std::cell::{Cell, RefCell};
+ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+ use std::rc::Rc;
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicBool, Ordering};
+ 
+ use crate::DeviceOpener;
+ use drm::Device as DrmDevice;
+@@ -38,6 +40,83 @@ impl Drop for OwnedFramebufferHandle {
+ 
+ impl drm::control::Device for SharedFd {}
+ 
++struct DrmFd(OwnedFd);
++impl AsFd for DrmFd {
++    fn as_fd(&self) -> BorrowedFd<'_> {
++        self.0.as_fd()
++    }
++}
++impl DrmDevice for DrmFd {}
++impl drm::control::Device for DrmFd {}
++
++struct DrmPowerTarget {
++    fd: DrmFd,
++    connector: drm::control::connector::Handle,
++    crtc: drm::control::crtc::Handle,
++    mode: drm::control::Mode,
++    dpms_prop: Option<drm::control::property::Handle>,
++}
++
++static DRM_POWER: Mutex<Option<DrmPowerTarget>> = Mutex::new(None);
++static DRM_POWER_OFF: AtomicBool = AtomicBool::new(false);
++static RESET_ON_WAKE: AtomicBool = AtomicBool::new(false);
++static FLIP_PENDING: AtomicBool = AtomicBool::new(false);
++
++fn find_dpms_prop(
++    dev: &impl Device,
++    connector: drm::control::connector::Handle,
++) -> Option<drm::control::property::Handle> {
++    let props = dev.get_properties(connector).ok()?;
++    for (prop_id, _) in &props {
++        if let Ok(info) = dev.get_property(*prop_id)
++            && info.name().to_str() == Ok("DPMS")
++        {
++            return Some(*prop_id);
++        }
++    }
++    None
++}
++
++pub(crate) fn set_power(on: bool) {
++    let Ok(guard) = DRM_POWER.lock() else { return };
++    let Some(target) = guard.as_ref() else { return };
++    if on {
++        if let Some(dpms) = target.dpms_prop
++            && let Err(e) = target.fd.set_property(target.connector, dpms, 0)
++        {
++            eprintln!("drm: DPMS on failed: {e}");
++        }
++        RESET_ON_WAKE.store(true, Ordering::Release);
++        DRM_POWER_OFF.store(false, Ordering::Release);
++    } else {
++        DRM_POWER_OFF.store(true, Ordering::Release);
++        RESET_ON_WAKE.store(true, Ordering::Release);
++        if FLIP_PENDING.swap(false, Ordering::AcqRel) {
++            // Drain the in-flight page-flip event before disabling the CRTC/panel.
++            loop {
++                let Ok(mut event_it) = target.fd.receive_events() else {
++                    break;
++                };
++                if event_it.any(|ev| matches!(ev, drm::control::Event::PageFlip(..))) {
++                    break;
++                }
++            }
++        }
++        let mut off_ok = false;
++        if let Some(dpms) = target.dpms_prop {
++            match target.fd.set_property(target.connector, dpms, 3) {
++                Ok(()) => off_ok = true,
++                Err(e) => eprintln!("drm: DPMS off failed: {e}"),
++            }
++        }
++        if !off_ok
++            && let Err(e) = target.fd.set_crtc(target.crtc, None, (0, 0), &[], None)
++        {
++            eprintln!("drm: crtc off failed: {e}");
++        }
++    }
++}
++
+ #[derive(Default)]
+ enum PageFlipState {
+     #[default]
+@@ -238,6 +317,20 @@ impl DrmOutput {
+ 
+         //eprintln!("mode {}/{}", width, height);
+ 
++        if let Ok(fd) = drm_device.as_fd().try_clone_to_owned() {
++            let drm_fd = DrmFd(fd);
++            let dpms_prop = find_dpms_prop(&drm_fd, connector.handle());
++            if let Ok(mut guard) = DRM_POWER.lock() {
++                *guard = Some(DrmPowerTarget {
++                    fd: drm_fd,
++                    connector: connector.handle(),
++                    crtc,
++                    mode,
++                    dpms_prop,
++                });
++            }
++        }
++
+         Ok(Self {
+             drm_device,
+             connector,
+@@ -288,6 +381,9 @@ impl DrmOutput {
+         sync_file: &OwnedFd,
+     ) -> bool {
+         use std::os::fd::AsRawFd;
++        if DRM_POWER_OFF.load(Ordering::Acquire) || RESET_ON_WAKE.load(Ordering::Acquire) {
++            return false;
++        }
+         if matches!(*self.page_flip_state.borrow(), PageFlipState::NoFrameBufferPosted) {
+             return false;
+         }
+@@ -325,6 +421,7 @@ impl DrmOutput {
+             return false;
+         }
+         self.fenced_flips.set(FencedFlips::Supported { flip, failures_in_a_row: 0 });
++        FLIP_PENDING.store(true, Ordering::Release);
+         *self.page_flip_state.borrow_mut() =
+             PageFlipState::WaitingForPageFlip { _buffer_to_keep_alive_until_flip: None };
+         true
+@@ -332,6 +429,9 @@ impl DrmOutput {
+ 
+     #[cfg(skia_wgpu_30)]
+     pub fn takes_sync_files(&self) -> bool {
++        if DRM_POWER_OFF.load(Ordering::Acquire) || RESET_ON_WAKE.load(Ordering::Acquire) {
++            return false;
++        }
+         // The first frame sets the mode, see `post`.
+         !matches!(*self.page_flip_state.borrow(), PageFlipState::NoFrameBufferPosted)
+             && matches!(self.fenced_flips(), FencedFlips::Supported { .. })
+@@ -387,11 +487,20 @@ impl DrmOutput {
+         framebuffer_handle: drm::control::framebuffer::Handle,
+         buffer_to_keep_alive: Option<Box<dyn Buffer>>,
+     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
++        if DRM_POWER_OFF.load(Ordering::Acquire) {
++            *self.page_flip_state.borrow_mut() = PageFlipState::NoFrameBufferPosted;
++            return Ok(());
++        }
++        if RESET_ON_WAKE.swap(false, Ordering::AcqRel) {
++            *self.page_flip_state.borrow_mut() = PageFlipState::NoFrameBufferPosted;
++        }
++
+         if !matches!(*self.page_flip_state.borrow(), PageFlipState::NoFrameBufferPosted) {
+             self.drm_device
+                 .page_flip(self.crtc, framebuffer_handle, drm::control::PageFlipFlags::EVENT, None)
+                 .map_err(|e| format!("Error presenting framebuffer on screen: {e}"))?;
+ 
++            FLIP_PENDING.store(true, Ordering::Release);
+             *self.page_flip_state.borrow_mut() = PageFlipState::WaitingForPageFlip {
+                 _buffer_to_keep_alive_until_flip: buffer_to_keep_alive,
+             };
+@@ -412,6 +521,11 @@ impl DrmOutput {
+     }
+ 
+     pub fn wait_for_page_flip(&self) {
++        if DRM_POWER_OFF.load(Ordering::Acquire) || RESET_ON_WAKE.load(Ordering::Acquire) {
++            *self.page_flip_state.borrow_mut() = PageFlipState::NoFrameBufferPosted;
++            FLIP_PENDING.store(false, Ordering::Release);
++            return;
++        }
+         if matches!(
+             *self.page_flip_state.borrow(),
+             PageFlipState::NoFrameBufferPosted
+@@ -423,6 +537,7 @@ impl DrmOutput {
+ 
+         loop {
+             let Ok(mut event_it) = self.drm_device.receive_events() else {
++                FLIP_PENDING.store(false, Ordering::Release);
+                 return;
+             };
+ 
+@@ -430,6 +545,7 @@ impl DrmOutput {
+                 && let PageFlipState::WaitingForPageFlip { .. } =
+                     self.page_flip_state.replace(PageFlipState::ReadyForNextBuffer)
+             {
++                FLIP_PENDING.store(false, Ordering::Release);
+                 return;
+             }
+         }
+diff --git a/shell/vendor/i-slint-backend-linuxkms-1.19.1/lib.rs b/shell/vendor/i-slint-backend-linuxkms-1.19.1/lib.rs
+index 5539ef2..ea1e16b 100644
+--- a/shell/vendor/i-slint-backend-linuxkms-1.19.1/lib.rs
++++ b/shell/vendor/i-slint-backend-linuxkms-1.19.1/lib.rs
+@@ -70,6 +70,14 @@ pub use display::{frame_rate, hold_full_rate, note_input, panel_refresh_hz, set_
+ #[cfg(target_os = "linux")]
+ pub use calloop_backend::{set_clipboard_hook, set_touch_hook};
+ 
++/// Cheip OS: turn the DRM panel on or off (DPMS / CRTC power)
++#[cfg(all(target_os = "linux", feature = "drm"))]
++pub fn set_drm_power(on: bool) {
++    drmoutput::set_power(on);
++}
++#[cfg(all(target_os = "linux", not(feature = "drm")))]
++pub fn set_drm_power(_on: bool) {}
++
+ #[cfg(target_os = "linux")]
+ mod renderer {
+     use i_slint_core::platform::PlatformError;

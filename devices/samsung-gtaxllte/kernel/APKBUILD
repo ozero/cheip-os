@@ -1,0 +1,100 @@
+# Cheip OS: Linux 7.3 from the LineageOS port for the Galaxy Tab A 10.1
+# (2016) Wi-Fi, SM-T580 (github.com/alessandro-fontana/linux-exynos7870,
+# branch gtaxlwifi/7.3, Linux 7.3.8): the display (DECON, DSI, HX8279D
+# panel), touch and touch keys, GPU, eMMC in HS400 with enhanced strobe,
+# Wi-Fi, Bluetooth, sound, both cameras, the hardware video codec (MFC),
+# battery, charger, CPU frequency scaling (cpufreq-dt), the CPU and GPU
+# temperature sensor and CPU idle states. The SM-T585 is the same board
+# with an LTE modem: exynos7870-gtaxllte.dts includes the SM-T580's DECON
+# device tree, with the CPU voltages and the 1690 MHz overclock Cheip OS
+# runs on this tablet, and one patch lets the CPU clock reach 1690 MHz.
+# Kernel config: the 7.1 one of this port, with every option of the
+# SM-T580's gtaxlwifi_defconfig it lacked (Android security ones aside).
+maintainer="methanal <kauschluss+methanal@disroot.org>"
+pkgname=linux-postmarketos-exynos7870
+pkgver=7.3.8
+pkgrel=3
+pkgdesc="Exynos 7870 Linux 7.3 (LineageOS gtaxl tree) for the Galaxy Tab A 10.1 LTE (Cheip OS)"
+arch="aarch64"
+_carch="arm64"
+_flavor="postmarketos-exynos7870"
+url="https://github.com/alessandro-fontana/linux-exynos7870"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps pmb:cross-native"
+makedepends="
+	bc
+	bison
+	clang
+	elfutils-dev
+	flex
+	linux-headers
+	lld
+	llvm
+	openssl-dev
+	pahole
+	perl
+	postmarketos-installkernel
+	python3
+	zstd
+"
+
+# alessandro-fontana/linux-exynos7870, branch gtaxlwifi/7.3 (Linux 7.3.8)
+_commit="405038d55f42f9389d614bd2060851ac3561141e"
+_config="config-$_flavor.aarch64"
+
+source="
+	linux-exynos7870-$_commit.tar.gz::https://github.com/alessandro-fontana/linux-exynos7870/archive/$_commit.tar.gz
+	$_config
+	exynos7870-gtaxllte.dts
+	0001-clk-samsung-exynos7870-let-a-board-offer-1690-MHz-on.patch
+	0002-clk-samsung-exynos7870-offer-the-1146-MHz-G3D-PLL-ra.patch
+"
+builddir="$srcdir/linux-exynos7870-$_commit"
+
+prepare() {
+	default_prepare
+	cp "$srcdir/$_config" .config
+
+	# Cheip OS: the tablet's own device tree (devices/samsung-gtaxllte/kernel)
+	makefile="$builddir/arch/arm64/boot/dts/exynos/Makefile"
+	cp "$srcdir/exynos7870-gtaxllte.dts" arch/arm64/boot/dts/exynos/
+	if ! grep -q exynos7870-gtaxllte.dtb "$makefile"; then
+		echo "dtb-\$(CONFIG_ARCH_EXYNOS) += exynos7870-gtaxllte.dtb" >> "$makefile"
+	fi
+}
+
+build() {
+	unset LDFLAGS
+	# tuned for the eight Cortex-A53 cores of the Exynos 7870, as custom kernels are
+	make ARCH="$_carch" LLVM=1 HOSTLDFLAGS="-fuse-ld=lld" KCFLAGS="-mcpu=cortex-a53" \
+		KBUILD_BUILD_VERSION="$((pkgrel + 31))-madebyeyad" \
+		KBUILD_BUILD_USER="madebyeyad" KBUILD_BUILD_HOST="cheip-os"
+}
+
+package() {
+	mkdir -p "$pkgdir"/boot
+
+	# The bootloader does not support zipped kernels
+	make install dtbs_install modules_install \
+		ARCH="$_carch" \
+		LLVM=1 \
+		INSTALL_PATH="$pkgdir"/boot \
+		INSTALL_MOD_PATH="$pkgdir"/usr \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
+	rm -f "$pkgdir"/usr/lib/modules/*/build "$pkgdir"/usr/lib/modules/*/source
+
+	install -D "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/"$_flavor"/kernel.release
+
+	install -Dm644 "$builddir"/arch/"$_carch"/boot/Image \
+		"$pkgdir"/boot/vmlinuz
+}
+
+sha512sums="
+9b00ceb406671731b29a04e12c81ec6e931d5764b972b592bb4df39429369d1e02a515e7349ff6c35d9a36a849f5939b66f3f63aaf81440180adc09ec3f5d0ff  linux-exynos7870-405038d55f42f9389d614bd2060851ac3561141e.tar.gz
+db801ea7cebe85c0f7db18e049ba168a6818eb8856f8fe9b3c286c708fb412fbf1df00bcf54e92497c544ae9df5f3a209e4c02197e8793e7be70546e17d2c633  config-postmarketos-exynos7870.aarch64
+06f904153d6fe15eec5542e8ef3e690d3d668e3e9e46f31e13729026dde9b2b4917f6692916cb1b1ab835857e6cabb4298acd154f0944dfce6b65a8ad724e5ae  exynos7870-gtaxllte.dts
+bd3a7f2390f84c33e79828298bc287a14b3b03443a69d6317769df5a2d235e76c26c6cc64d6a13e4d124a3c504a24b6a4cecd6c70c9f2467698b67ceed27a8d7  0001-clk-samsung-exynos7870-let-a-board-offer-1690-MHz-on.patch
+9e10d71b67c3780e9a92b9541386a431512b1e1d8042d759be7513686be67564765ad930908be82ee05a2979b21b7b734abfb51ad3b52de740319dbd140d75e3  0002-clk-samsung-exynos7870-offer-the-1146-MHz-G3D-PLL-ra.patch
+"

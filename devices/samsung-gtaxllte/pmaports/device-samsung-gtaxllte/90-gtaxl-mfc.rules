@@ -1,0 +1,2 @@
+# the hardware video codec (s5p-mfc): for the browser and every app
+SUBSYSTEM=="video4linux", ATTR{name}=="s5p-mfc-*", MODE="0666"

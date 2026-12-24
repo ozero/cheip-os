@@ -1,0 +1,34 @@
+From: runaroundhome <adriel@users.noreply.github.com>
+Subject: [PATCH] translate: serve /readonly/vendor/mbn/ (modem carrier configs)
+
+What: map /readonly/vendor/mbn/X to <remoteproc firmware dir>/mbn/X.
+
+Why: the Pixel 4a (sunfish) modem asks for its MCFG carrier and hardware
+configs under /readonly/vendor/mbn/ (Android's
+/vendor/rfs/msm/mpss/readonly/vendor/mbn). tqftpserv 1.3 rejects that
+path ("invalid path ..., rejecting"), so the modem loads no PDC configs.
+
+How tested: Pixel 4a, Cheip OS, tqftpserv 1.3 with this patch. The modem
+then reads mbn_hw.dig, mbn_sw.dig and the configs; qmicli lists the two
+platform configs and 25 software configs.
+---
+--- a/translate.c
++++ b/translate.c
+@@ -26,6 +26,7 @@
+ #define READONLY_MODEM_PATH	READONLY_FW_BASE "modem_pr"
+ #define READONLY_VENDOR_PATH		"/readonly/vendor/firmware/"
+ #define READONLY_VENDOR_MNT_PATH	"/readonly/vendor/firmware_mnt/image/"
++#define READONLY_VENDOR_MBN_PATH	"/readonly/vendor/mbn/"
+ 
+ #ifndef ANDROID
+ #define FIRMWARE_BASE	"/lib/firmware/"
+@@ -269,6 +270,9 @@
+ 		return translate_readonly(path + strlen(READONLY_VENDOR_MNT_PATH));
+ 	else if (!strncmp(path, READONLY_VENDOR_PATH, strlen(READONLY_VENDOR_PATH)))
+ 		return translate_readonly(path + strlen(READONLY_VENDOR_PATH));
++	else if (!strncmp(path, READONLY_VENDOR_MBN_PATH, strlen(READONLY_VENDOR_MBN_PATH)))
++		/* Android's /vendor/rfs/msm/mpss/readonly/vendor/mbn (MCFG), served from <modem fw dir>/mbn/ */
++		return translate_readonly(path + strlen("/readonly/vendor/"));
+ 
+ 	fprintf(stderr, "invalid path %s, rejecting\n", path);
+ 	errno = ENOENT;

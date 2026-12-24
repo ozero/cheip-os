@@ -1,0 +1,63 @@
+#!/sbin/openrc-run
+# Cheip OS, Galaxy Tab A 10.1 (2016): give Wi-Fi and Bluetooth the
+# addresses Samsung stored for this tablet in its EFS partition, instead
+# of a random Wi-Fi address and the QCA9377 placeholder 00:00:00:00:5A:AD.
+# EFS is only read: mounted read-only with noload (no journal replay).
+
+description="Set the tablet's own Wi-Fi and Bluetooth addresses"
+
+depend() {
+	before bluetooth networkmanager wpa_supplicant iwd
+	after modules udev
+}
+
+efs_part() {
+	for p in /sys/class/block/mmcblk0p*; do
+		if grep -q '^PARTNAME=EFS$' "$p/uevent"; then
+			echo "/dev/${p##*/}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+valid_mac() {
+	echo "$1" | grep -q -i -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' &&
+		[ "$1" != "00:00:00:00:00:00" ]
+}
+
+start() {
+	ebegin "Reading Wi-Fi and Bluetooth addresses from EFS"
+	part=$(efs_part) || { eend 1 "no EFS partition"; return 0; }
+	dir=$(mktemp -d)
+	if ! mount -t ext4 -o ro,noload "$part" "$dir" 2>/dev/null; then
+		rmdir "$dir"
+		eend 1 "could not mount EFS read-only"
+		return 0
+	fi
+	wifi=$(head -c 17 "$dir/wifi/.mac.info" 2>/dev/null)
+	bt=$(head -c 17 "$dir/bluetooth/bt_addr" 2>/dev/null)
+	umount "$dir"
+	rmdir "$dir"
+
+	if valid_mac "$wifi"; then
+		for i in $(seq 1 50); do
+			[ -e /sys/class/net/wlan0 ] && break
+			sleep 0.2
+		done
+		if [ -e /sys/class/net/wlan0 ]; then
+			ip link set wlan0 down
+			ip link set wlan0 address "$wifi"
+		fi
+	fi
+
+	if valid_mac "$bt" && command -v btmgmt >/dev/null; then
+		for i in $(seq 1 50); do
+			btmgmt --index 0 info >/dev/null 2>&1 && break
+			sleep 0.2
+		done
+		btmgmt --index 0 power off >/dev/null 2>&1
+		btmgmt --index 0 public-addr "$bt" >/dev/null 2>&1
+	fi
+	eend 0
+}

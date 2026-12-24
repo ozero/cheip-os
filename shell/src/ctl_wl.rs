@@ -416,11 +416,12 @@ pub fn start(ui: &AppWindow) {
                 let first = FIRST.with(|f| f.get());
                 HOOK_OWNS.with(|h| h.set(true));
                 FINGERS.with(|f| f.set(1 << first));
-                send_shown(|id| ToWl::Touch { id, kind: 0, slot: first, x: x as f64, y: y as f64 });
+                send_shown(|id| ToWl::Touch { id, kind: 0, slot: first, x: x as f64, y: y as f64, time: TOUCH_TIME.with(|t| t.get()) });
             }
             return;
         }
-        send_shown(|id| ToWl::Touch { id, kind: kind as u8, slot, x: x as f64, y: y as f64 });
+        send_shown(|id| ToWl::Touch { id, kind: kind as u8, slot, x: x as f64, y: y as f64, time: crate::wl::now_ms() });
+        send(ToWl::TouchFrame);
     });
     g.on_wl_back(|| {
         // Android: its own back key; a browser: Alt+Left
@@ -958,8 +959,9 @@ fn gpu_free_mb() -> Option<u64> {
                 .find_map(|a| a.strip_prefix("msm.vram="))
                 .and_then(|v| v.trim_end_matches(['m', 'M']).parse::<u64>().ok())
         })
-        .or_else(|| std::fs::read_to_string("/run/cheip-vram").ok().and_then(|v| v.trim().parse::<u64>().ok()))
-        .unwrap_or(64);
+        .or_else(|| std::fs::read_to_string("/run/cheip-vram").ok().and_then(|v| v.trim().parse::<u64>().ok()))?;
+    // no carveout (an IOMMU GPU, such as the Adreno 613 in the Redmi 12 5G):
+    // nothing to run out of, and the old 64 MB guess stopped Android at boot
     let used_mb = std::fs::read_dir("/sys/kernel/debug/dri")
         .ok()
         .and_then(|rd| {
@@ -1015,6 +1017,36 @@ fn gpu_pressure_free(free_mb: u64) {
 
 /// Desktop apps started by the shell: (app, pid)
 static PIDS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// An app has ended. The system gives its process number to another program
+/// sooner or later, and what the shell went on sending there (pause, go on,
+/// close) would reach that one. What the app left running keeps the number
+/// taken, and the app in the list
+fn forget_ended(pid: u32) {
+    let left = unsafe { libc::kill(-(pid as i32), 0) } == 0;
+    if !left {
+        PIDS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, p)| *p != pid);
+    }
+}
+
+#[cfg(test)]
+mod ended_tests {
+    use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn an_app_that_ended_is_forgotten() {
+        let known = |pid: u32| super::app_pids().iter().any(|(_, p)| *p == pid);
+        let mut app = std::process::Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+        let pid = app.id();
+        super::PIDS.lock().unwrap().push(("linux.ended".into(), pid));
+        super::forget_ended(pid);
+        assert!(known(pid));
+        app.kill().unwrap();
+        app.wait().unwrap();
+        super::forget_ended(pid);
+        assert!(!known(pid));
+    }
+}
 
 fn mem_available_mb() -> u64 {
     std::fs::read_to_string("/proc/meminfo")
@@ -1144,9 +1176,7 @@ fn own_home(app: &str) -> Vec<String> {
 /// is not closed by this
 fn denied_devices(cam: bool, mic: bool) -> Vec<String> {
     let mut out = Vec::new();
-    let mut deny = |p: std::path::PathBuf| {
-        out.extend(["--dev-bind".to_string(), "/dev/null".to_string(), p.to_string_lossy().to_string()]);
-    };
+    let mut deny = |p: std::path::PathBuf| out.extend(hide_device(&p));
     if cam {
         for e in std::fs::read_dir("/dev").into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().to_string();
@@ -1164,6 +1194,28 @@ fn denied_devices(cam: bool, mic: bool) -> Vec<String> {
         }
     }
     out
+}
+
+/// One entry of /dev out of an app's sight: /dev/null over a device, an empty
+/// folder over a folder. On the Redmi 4A /dev/media is a folder: /dev/null
+/// does not go over it, bubblewrap stopped there ("Destination is not a file")
+/// and no Linux app opened
+fn hide_device(p: &std::path::Path) -> Vec<String> {
+    let at = p.to_string_lossy().to_string();
+    if p.is_dir() {
+        vec!["--tmpfs".to_string(), at]
+    } else {
+        vec!["--dev-bind".to_string(), "/dev/null".to_string(), at]
+    }
+}
+
+#[cfg(test)]
+mod sandbox_tests {
+    #[test]
+    fn a_folder_in_dev_is_not_a_device() {
+        assert_eq!(super::hide_device(std::path::Path::new("/dev")), ["--tmpfs", "/dev"]);
+        assert_eq!(super::hide_device(std::path::Path::new("/dev/zero")), ["--dev-bind", "/dev/null", "/dev/zero"]);
+    }
 }
 
 fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
@@ -1263,6 +1315,7 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
                     Ok(_) => t.elapsed() < std::time::Duration::from_secs(30),
                     Err(_) => false,
                 };
+                forget_ended(child.id());
                 if quick {
                     eprintln!("wayland: {app_s} closed at start");
                     let _ = slint::invoke_from_event_loop(move || {
@@ -1380,6 +1433,35 @@ pub fn stop_android_apps(pkgs: Vec<String>, sleep_android: bool) {
     });
 }
 
+/// The app on screen was left: paused, and closed three minutes later. An app
+/// kept awake in Settings > Battery (music, a download) goes on playing in the
+/// background
+fn pause_in_background(app: String) {
+    fn on_screen(app: &str) -> bool {
+        WL.with(|w| {
+            let w = w.borrow();
+            w.shown.is_some() && w.windows.get(app).copied() == w.shown
+        })
+    }
+    if on_screen(&app) || crate::controller::standby_kept().contains(&app) {
+        return;
+    }
+    pause_app(&app, true);
+    // three minutes in the background: closed, its memory back
+    let gen = BG_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(180));
+        let _ = slint::invoke_from_event_loop(move || {
+            if !on_screen(&app) && BG_GEN.load(std::sync::atomic::Ordering::Relaxed) == gen {
+                eprintln!("wayland: {app} closed after 3 minutes in the background");
+                pause_app(&app, false);
+                kill_app(&app);
+                crate::ctl_mem::mark_killed(&app);
+            }
+        });
+    });
+}
+
 /// The app window closed or went to the background
 pub fn hide(ui: &AppWindow) {
     let g = ui.global::<Shell>();
@@ -1433,28 +1515,11 @@ pub fn hide(ui: &AppWindow) {
             }
         });
     }
-    // an app kept awake in Settings > Battery (music, a download) goes on
-    // playing in the background
-    let gone = gone.filter(|a| !crate::controller::standby_kept().contains(a));
+    // The state is taken while an app opens or closes, which is when this
+    // runs: which apps are kept awake is asked right after. Asked here, the
+    // answer was none, and the music of a kept app stopped on leaving it
     if let Some(app) = gone {
-        pause_app(&app, true);
-        // three minutes in the background: closed, its memory back
-        let gen = BG_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(180));
-            let _ = slint::invoke_from_event_loop(move || {
-                let shown_now = WL.with(|w| {
-                    let w = w.borrow();
-                    w.shown.is_some() && w.windows.get(&app).copied() == w.shown
-                });
-                if !shown_now && BG_GEN.load(std::sync::atomic::Ordering::Relaxed) == gen {
-                    eprintln!("wayland: {app} closed after 3 minutes in the background");
-                    pause_app(&app, false);
-                    kill_app(&app);
-                    crate::ctl_mem::mark_killed(&app);
-                }
-            });
-        });
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || pause_in_background(app));
     }
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1903,6 +1968,7 @@ thread_local! {
     static HOOK_ALIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static HOOK_OWNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WIN0: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+    static TOUCH_TIME: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static FIRST: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     static OFFSET: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
     // fingers down on the app, one bit per slot
@@ -1910,8 +1976,14 @@ thread_local! {
 }
 
 #[cfg_attr(not(feature = "device"), allow(dead_code))]
-fn touch_hook(kind: i32, slot: i32, x: f32, y: f32) {
+fn touch_hook(kind: i32, slot: i32, x: f32, y: f32, time: u32) {
     HOOK_ALIVE.with(|h| h.set(true));
+    if kind == 3 {
+        // both fingers of a pinch go to the app in one step (the last finger
+        // up ends the ownership before this: always sent, it costs nothing)
+        send(ToWl::TouchFrame);
+        return;
+    }
     if !(0..32).contains(&slot) {
         return;
     }
@@ -1922,6 +1994,7 @@ fn touch_hook(kind: i32, slot: i32, x: f32, y: f32) {
         HOOK_OWNS.with(|h| h.set(false));
         WIN0.with(|w| w.set((x, y)));
         FIRST.with(|f| f.set(slot));
+        TOUCH_TIME.with(|t| t.set(time));
         return;
     }
     if !HOOK_OWNS.with(|h| h.get()) {
@@ -1933,14 +2006,14 @@ fn touch_hook(kind: i32, slot: i32, x: f32, y: f32) {
     match kind {
         0 => {
             FINGERS.with(|f| f.set(fingers | bit));
-            send_shown(|id| ToWl::Touch { id, kind: 0, slot, x: lx, y: ly });
+            send_shown(|id| ToWl::Touch { id, kind: 0, slot, x: lx, y: ly, time });
         }
         1 if fingers & bit != 0 => {
-            send_shown(|id| ToWl::Touch { id, kind: 1, slot, x: lx, y: ly });
+            send_shown(|id| ToWl::Touch { id, kind: 1, slot, x: lx, y: ly, time });
         }
         2 if fingers & bit != 0 => {
             FINGERS.with(|f| f.set(fingers & !bit));
-            send_shown(|id| ToWl::Touch { id, kind: 2, slot, x: lx, y: ly });
+            send_shown(|id| ToWl::Touch { id, kind: 2, slot, x: lx, y: ly, time });
             if fingers & !bit == 0 {
                 HOOK_OWNS.with(|h| h.set(false));
             }

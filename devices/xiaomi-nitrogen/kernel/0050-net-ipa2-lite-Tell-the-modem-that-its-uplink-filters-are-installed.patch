@@ -1,0 +1,282 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: Tell the modem that its uplink filters are installed
+
+What: after the driver answered the modem's INSTALL_FILTER_RULE request
+(patch 0049), it now also sends the modem a FILTER_INSTALLED_NOTIF request
+(QMI id 0x24, AP -> modem): source pipe 4 (APPS_LAN_WAN_PROD, the modem's
+uplink producer), install status success, and for each rule the pair
+(handle 69+i, filter index inside the table of its IP family; first IPv4
+rule 0, second IPv4 rule 1, ... same for IPv6). Both the legacy zero based ip
+types of this modem firmware (0 = IPv4, 1 = IPv6, seen on SDM660 by the
+1DKT8H lavender work) and the newer ones (1, 2) are understood. The request is
+sent from a work item (never from the QMI receive thread), the modem's answer
+is logged ("FILTER_INSTALLED_NOTIF response ... result"), 10 s time-out.
+Module parameter ipa2_lite.qmi_notify (default 1, run-time changeable in
+/sys/module/ipa2_lite/parameters/qmi_notify; it takes effect at the next
+INSTALL_FILTER_RULE of the modem). No hardware write: no rule is put into
+the IPA filter tables.
+
+Why: in the downstream driver (ipa_v2 rmnet_ipa.c, wwan_add_ul_flt_rule_to_ipa)
+the AP installs the modem's uplink rules and then sends this notification;
+the modem waits for it. The phone test of 0049 showed the modem still leaves
+LTE about 76 s after registering although every request is answered, so the
+missing notification is the next candidate.
+
+Caveat (read before trusting it): the stock device tree of this phone has
+"qcom,modem-cfg-emb-pipe-flt". With it the downstream driver does NOT install
+the rules itself and does NOT send this notification (the check is
+"modem_cfg_emb_pipe_flt == false" in wwan_update_mux_channel_prop and in the
+rmnet egress set-up); the modem is meant to program the embedded filters.
+1DKT8H found on lavender that this ownership does not work with mainline and
+installed the rules from the AP, followed by this notification. So this patch is
+an experiment: it is what 1DKT8H sends, not necessarily what stock Android sends.
+If it makes no difference or makes things worse: ipa2_lite.qmi_notify=0.
+
+Test: compiled in the quick loop with W=1. Not run on the phone.
+
+---
+--- a/drivers/net/ipa2-lite/ipa-qmi-filter.h
++++ b/drivers/net/ipa2-lite/ipa-qmi-filter.h
+@@ -459,3 +459,53 @@ static const struct qmi_elem_info ipa_qmi_install_filter_rsp_ei[] = {
+ 
+ #undef IPA_QMI_EI
+ #undef IPA_QMI_EOTI
++
++/* FILTER_INSTALLED_NOTIF (0x24), AP -> modem request (mandatory fields only,
++ * as the downstream driver sends it for rules it installed itself).
++ */
++static const struct qmi_elem_info ipa_qmi_filter_handle_index_map_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE, .elem_len = 1, .elem_size = sizeof(u32),
++		.array_type = NO_ARRAY, .tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_handle_index_map, handle),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE, .elem_len = 1, .elem_size = sizeof(u32),
++		.array_type = NO_ARRAY, .tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_handle_index_map, index),
++	},
++	{ .data_type = QMI_EOTI },
++};
++
++struct ipa_qmi_filter_installed_notify_req {
++	u32 source_pipe_index;
++	u16 install_status;
++	u32 handles_len;
++	struct ipa_qmi_filter_handle_index_map handles[IPA_QMI_WIRE_MAX_FILTERS];
++};
++
++static const struct qmi_elem_info ipa_qmi_filter_installed_notify_req_ei[] = {
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE, .elem_len = 1, .elem_size = sizeof(u32),
++		.array_type = NO_ARRAY, .tlv_type = 0x01,
++		.offset = offsetof(struct ipa_qmi_filter_installed_notify_req, source_pipe_index),
++	},
++	{
++		.data_type = QMI_UNSIGNED_2_BYTE, .elem_len = 1, .elem_size = sizeof(u16),
++		.array_type = NO_ARRAY, .tlv_type = 0x02,
++		.offset = offsetof(struct ipa_qmi_filter_installed_notify_req, install_status),
++	},
++	{
++		.data_type = QMI_DATA_LEN, .elem_len = 1, .elem_size = sizeof(u8),
++		.array_type = NO_ARRAY, .tlv_type = 0x03,
++		.offset = offsetof(struct ipa_qmi_filter_installed_notify_req, handles_len),
++	},
++	{
++		.data_type = QMI_STRUCT, .elem_len = IPA_QMI_WIRE_MAX_FILTERS,
++		.elem_size = sizeof(struct ipa_qmi_filter_handle_index_map),
++		.array_type = VAR_LEN_ARRAY, .tlv_type = 0x03,
++		.offset = offsetof(struct ipa_qmi_filter_installed_notify_req, handles),
++		.ei_array = ipa_qmi_filter_handle_index_map_ei,
++	},
++	{ .data_type = QMI_EOTI },
++};
+--- a/drivers/net/ipa2-lite/ipa-qmi.c
++++ b/drivers/net/ipa2-lite/ipa-qmi.c
+@@ -5,6 +5,8 @@
+ 
+ #include <linux/device.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/workqueue.h>
+ #include <linux/qrtr.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/qmi.h>
+@@ -37,6 +39,10 @@
+ #define IPA_QMI_INIT_DRIVER_RSP_SZ		25	/* client handle <- */
+ #define IPA_QMI_INIT_COMPLETE_IND_SZ		7	/* <- server handle */
+ #define IPA_QMI_INSTALL_FILTER_RULE_RSP_SZ	783
++#define IPA_QMI_FILTER_INSTALLED_NOTIFY_REQ_SZ	1899
++#define IPA_QMI_NOTIFY_TIMEOUT			10000	/* ms */
++/* Pipe of the modem's uplink producer, APPS_LAN_WAN_PROD (EP_TX of this driver) */
++#define IPA_QMI_UL_SOURCE_PIPE			4
+ /* First handle the downstream driver gives to a modem filter rule */
+ #define IPA_QMI_UL_FILTER_HANDLE_START		69
+ 
+@@ -932,6 +938,12 @@ struct ipa_qmi {
+ 	bool indication_requested :1;
+ 	bool indication_sent :1;
+ 
++	/* Filters of the last INSTALL_FILTER_RULE, to tell the modem (0x24) */
++	struct work_struct notify_work;
++	struct mutex notify_lock;
++	struct ipa_qmi_filter_handle_index_map notify_map[IPA_QMI_MAX_FILTERS];
++	u32 notify_len;
++
+ 	/* Debug only: boot time (ms) when the modem IPA service appeared */
+ 	u64 server_seen_ms;
+ };
+@@ -1114,6 +1126,10 @@ static void ipa_server_indication_register(struct qmi_handle *qmi,
+ 	}
+ }
+ 
++static bool qmi_notify = true;
++module_param(qmi_notify, bool, 0644);
++MODULE_PARM_DESC(qmi_notify, "After answering INSTALL_FILTER_RULE, send the modem a FILTER_INSTALLED_NOTIF request (default 1)");
++
+ static bool qmi_answer = true;
+ module_param(qmi_answer, bool, 0644);
+ MODULE_PARM_DESC(qmi_answer, "Answer the modem's INSTALL_FILTER_RULE, FILTER_INSTALLED_NOTIF, CONFIG and unknown IPA QMI requests (default 1)");
+@@ -1195,6 +1211,32 @@ static void ipa_server_install_filter(struct qmi_handle *qmi, struct sockaddr_qr
+ 	ipa_dbg(ipa_qmi->dev, "QMI tx: INSTALL_FILTER_RULE response, %u handles (send %d)\n", n, ret);
+ 	if (ret)
+ 		dev_err(ipa_qmi->dev, "error %d replying to INSTALL_FILTER_RULE\n", ret);
++
++	if (!ret && n && qmi_notify) {
++		u32 v4 = 0, v6 = 0;
++		bool legacy = false;
++
++		/* This modem firmware may use the old zero based ip types
++		 * (0 = IPv4, 1 = IPv6); the newer IDL has 1 = IPv4, 2 = IPv6.
++		 */
++		for (i = 0; i < n; i++)
++			if (req->rules[i].ip_type == 0)
++				legacy = true;
++
++		mutex_lock(&ipa_qmi->notify_lock);
++		for (i = 0; i < n; i++) {
++			u32 ip = req->rules[i].ip_type;
++			bool is_v6 = legacy ? ip == 1 : ip == 2;
++
++			ipa_qmi->notify_map[i].handle = IPA_QMI_UL_FILTER_HANDLE_START + i;
++			ipa_qmi->notify_map[i].index = is_v6 ? v6++ : v4++;
++		}
++		ipa_qmi->notify_len = n;
++		mutex_unlock(&ipa_qmi->notify_lock);
++		ipa_dbg(ipa_qmi->dev, "QMI   notify planned: %u rules (v4 %u, v6 %u, %s ip types)\n",
++			n, v4, v6, legacy ? "legacy zero based" : "new");
++		schedule_work(&ipa_qmi->notify_work);
++	}
+ out:
+ 	kfree(req);
+ 	kfree(rsp);
+@@ -1316,7 +1358,20 @@ static void ipa_client_init_driver(struct qmi_handle *qmi,
+ 	complete(&txn->completion);
+ }
+ 
+-/* The client handles one response message type sent by the modem. */
++/* Handle the modem's answer to our FILTER_INSTALLED_NOTIF request. */
++static void ipa_client_filter_installed(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
++					struct qmi_txn *txn, const void *decoded)
++{
++	const struct ipa_indication_register_rsp *rsp = decoded;
++	struct ipa_qmi *ipa_qmi = container_of(qmi, struct ipa_qmi, client_handle);
++
++	ipa_dbg(ipa_qmi->dev, "QMI rx: FILTER_INSTALLED_NOTIF response (0x24) result %u error %u\n",
++		rsp->rsp.result, rsp->rsp.error);
++	txn->result = rsp->rsp.result == QMI_RESULT_SUCCESS_V01 ? 0 : -EIO;
++	complete(&txn->completion);
++}
++
++/* The client handles two response message types sent by the modem. */
+ static const struct qmi_msg_handler ipa_client_msg_handlers[] = {
+ 	{
+ 		.type		= QMI_RESPONSE,
+@@ -1325,6 +1380,13 @@ static const struct qmi_msg_handler ipa_client_msg_handlers[] = {
+ 		.decoded_size	= IPA_QMI_INIT_DRIVER_RSP_SZ,
+ 		.fn		= ipa_client_init_driver,
+ 	},
++	{
++		.type		= QMI_RESPONSE,
++		.msg_id		= IPA_QMI_FILTER_INSTALLED_NOTIFY,
++		.ei		= ipa_indication_register_rsp_ei,
++		.decoded_size	= sizeof(struct ipa_indication_register_rsp),
++		.fn		= ipa_client_filter_installed,
++	},
+ 	{ },
+ };
+ 
+@@ -1431,6 +1493,56 @@ static void ipa_client_init_driver_work(struct work_struct *work)
+ 	}
+ }
+ 
++/* Tell the modem which filters "are installed": the downstream driver sends
++ * this request to the modem for the rules it put into the hardware. Here no
++ * rule is put into the hardware (see patch text): the notification only gives
++ * the modem the answer it may be waiting for.
++ */
++static void ipa_notify_work(struct work_struct *work)
++{
++	struct ipa_qmi *ipa_qmi = container_of(work, struct ipa_qmi, notify_work);
++	struct ipa_qmi_filter_installed_notify_req *req;
++	struct qmi_handle *qmi = &ipa_qmi->client_handle;
++	struct qmi_txn txn;
++	int ret;
++
++	req = kzalloc(sizeof(*req), GFP_KERNEL);
++	if (!req)
++		return;
++
++	if (!ipa_qmi->modem_ready || !ipa_qmi->modem_sq.sq_port) {
++		ipa_dbg(ipa_qmi->dev, "QMI: FILTER_INSTALLED_NOTIF not sent, modem not ready\n");
++		goto out;
++	}
++
++	mutex_lock(&ipa_qmi->notify_lock);
++	req->handles_len = ipa_qmi->notify_len;
++	memcpy(req->handles, ipa_qmi->notify_map, sizeof(req->handles[0]) * req->handles_len);
++	mutex_unlock(&ipa_qmi->notify_lock);
++	req->source_pipe_index = IPA_QMI_UL_SOURCE_PIPE;
++	req->install_status = QMI_RESULT_SUCCESS_V01;
++
++	ret = qmi_txn_init(qmi, &txn, NULL, NULL);
++	if (ret < 0) {
++		dev_err(ipa_qmi->dev, "error %d preparing filter notification\n", ret);
++		goto out;
++	}
++
++	ipa_dbg(ipa_qmi->dev, "QMI tx: FILTER_INSTALLED_NOTIF request (0x24) pipe %u status %u handles %u\n",
++		req->source_pipe_index, req->install_status, req->handles_len);
++	ret = qmi_send_request(qmi, &ipa_qmi->modem_sq, &txn, IPA_QMI_FILTER_INSTALLED_NOTIFY,
++			       IPA_QMI_FILTER_INSTALLED_NOTIFY_REQ_SZ,
++			       ipa_qmi_filter_installed_notify_req_ei, req);
++	if (!ret)
++		ret = qmi_txn_wait(&txn, msecs_to_jiffies(IPA_QMI_NOTIFY_TIMEOUT));
++	if (ret)
++		qmi_txn_cancel(&txn);
++	ipa_dbg(ipa_qmi->dev, "QMI: FILTER_INSTALLED_NOTIF exchange finished with %d (0 = modem answered success)\n",
++		ret);
++out:
++	kfree(req);
++}
++
+ /* The modem server is now available.  We will send an INIT_DRIVER request
+  * to the modem, but can't wait for it to complete in this callback thread.
+  * Schedule a worker on the global workqueue to do that for us.
+@@ -1471,6 +1583,8 @@ struct ipa_qmi *ipa_qmi_setup(struct device *dev, const struct ipa_partition *la
+ 	ipa_qmi->dev = dev;
+ 	ipa_qmi->initial_boot = true;
+ 	ipa_qmi->mem_layout = layout;
++	mutex_init(&ipa_qmi->notify_lock);
++	INIT_WORK(&ipa_qmi->notify_work, ipa_notify_work);
+ 
+ 	/* The server handle is used to handle the DRIVER_INIT_COMPLETE
+ 	 * request on the first modem boot.  It also receives the
+@@ -1541,6 +1655,7 @@ bool ipa_qmi_is_modem_ready(struct ipa_qmi *ipa_qmi)
+ void ipa_qmi_teardown(struct ipa_qmi *ipa_qmi)
+ {
+ 	cancel_work_sync(&ipa_qmi->init_driver_work);
++	cancel_work_sync(&ipa_qmi->notify_work);
+ 
+ 	qmi_handle_release(&ipa_qmi->client_handle);
+ 	memset(&ipa_qmi->client_handle, 0, sizeof(ipa_qmi->client_handle));

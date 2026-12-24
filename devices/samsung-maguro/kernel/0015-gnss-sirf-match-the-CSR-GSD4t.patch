@@ -1,0 +1,28 @@
+From f8c72570a5003b0f6b8eebfa2e2b2f38b3361e56 Mon Sep 17 00:00:00 2001
+From: yeyeto2788 <yeyeto2788@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 23:01:02 +0100
+Subject: [PATCH] gnss: sirf: match the CSR GSD4t receivers
+
+---
+ drivers/gnss/sirf.c | 2 ++
+ 1 file changed, 2 insertions(+)
+ mode change 100755 => 100644 drivers/gnss/sirf.c
+
+diff --git a/drivers/gnss/sirf.c b/drivers/gnss/sirf.c
+old mode 100755
+new mode 100644
+index 79375d1..3d707b6
+--- a/drivers/gnss/sirf.c
++++ b/drivers/gnss/sirf.c
+@@ -555,6 +555,8 @@ static void sirf_remove(struct serdev_device *serdev)
+ 
+ #ifdef CONFIG_OF
+ static const struct of_device_id sirf_of_match[] = {
++	{ .compatible = "csr,gsd4t" },
++	{ .compatible = "csr,csrg05ta03-icje-r" },
+ 	{ .compatible = "fastrax,uc430" },
+ 	{ .compatible = "linx,r4" },
+ 	{ .compatible = "wi2wi,w2sg0004" },
+-- 
+2.43.0
+

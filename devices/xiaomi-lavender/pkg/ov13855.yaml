@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: CC0-1.0
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Ccm:
+      # Warm/neutral/daylight calibrated CCMs (row-sum=1.00) for OV13855 4-cell BGGR.
+      ccms:
+        - ct: 3000
+          ccm: [ 1.48, -0.34, -0.14,
+                -0.22,  1.38, -0.16,
+                 0.04, -0.46,  1.42 ]
+        - ct: 4500
+          ccm: [ 1.56, -0.40, -0.16,
+                -0.25,  1.44, -0.19,
+                 0.02, -0.52,  1.50 ]
+        - ct: 6500
+          ccm: [ 1.62, -0.44, -0.18,
+                -0.26,  1.46, -0.20,
+                -0.01, -0.48,  1.49 ]
+  - Adjust:
+      contrast: 1.08
+      saturation: 1.05
+  - Agc:
+...

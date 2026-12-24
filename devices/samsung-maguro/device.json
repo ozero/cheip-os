@@ -1,0 +1,25 @@
+{
+  "name": "Samsung Galaxy Nexus (GT-I9250)",
+  "codename": "samsung-maguro",
+  "arch": "armv7",
+  "pmos_device": "samsung-maguro",
+  "status": "port",
+  "maintainer": "yeyeto2788",
+  "works": [],
+  "missing": [
+    "display",
+    "touch",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "battery",
+    "charging",
+    "usb",
+    "gpu",
+    "modem",
+    "camera",
+    "suspend"
+  ],
+  "install": "fastboot",
+  "notes": "TI OMAP4460 (2x Cortex-A9), 1 GB RAM, 16/32 GB eMMC, 720x1280. Mainline kernel via linux-postmarketos-omap plus the patches in kernel/: the Galaxy Nexus DTS and MMS144 touch support. Display uses the LK simple-framebuffer through simpledrm, so the shell runs with linuxkms-software (no GPU driver for the SGX540). Boot partition is only 8 MiB. Modem (XMM6260), camera and GPU have no mainline driver. Port in progress; nothing tested on hardware yet."
+}

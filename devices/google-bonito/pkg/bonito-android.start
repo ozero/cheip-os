@@ -1,0 +1,23 @@
+#!/bin/sh
+# Pixel 3a XL: what Android apps (Waydroid) need on this phone.
+#
+# The GPU has no memory of its own, it shares the RAM. Without this file the
+# shell takes the Lumia 735's 64 MB, finds its own 300 MB of GPU buffers
+# "full" and shuts Android down whenever no Android app is on screen.
+awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo > /run/cheip-vram
+# Android draws with software graphics (SwiftShader): its GPU buffers never
+# show up in the shell (with CHEIP_RENDERER=gpu, see shell.env), and Android
+# starts fine on the GPU, so the helper would never fall back by itself.
+touch /var/lib/cheip/android-soft
+# Switched on by its charger, the phone starts with androidboot.mode=charger,
+# and Android, which reads the host's start-up line, then shows only a
+# charging screen. The container gets a copy that says normal, mounted over
+# its /proc/cmdline ("optional": Android starts without the copy too).
+# config_base is the template of the LXC config (a Waydroid update puts it
+# back), config the one in use since the last "waydroid init" or "upgrade".
+sed 's/androidboot\.mode=[a-z]*/androidboot.mode=normal/' /proc/cmdline > /run/waydroid-cmdline
+for c in /usr/lib/waydroid/data/configs/config_base /var/lib/waydroid/lxc/waydroid/config; do
+	if [ -f "$c" ] && ! grep -q waydroid-cmdline "$c"; then
+		echo "lxc.mount.entry = /run/waydroid-cmdline proc/cmdline none bind,optional 0 0" >> "$c"
+	fi
+done

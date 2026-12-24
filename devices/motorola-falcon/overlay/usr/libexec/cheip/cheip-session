@@ -1,0 +1,113 @@
+#!/bin/sh
+# Avvio della shell Cheip OS direttamente su DRM/KMS, senza compositor.
+# Con la GPU attiva (freedreno crea /dev/dri/renderD128) si usa GLES,
+# altrimenti il renderer software su simpledrm.
+
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+# A D-Bus session bus for everything the shell starts: without one
+# "waydroid session start" stops at once ("Unable to autolaunch a
+# dbus-daemon without a $DISPLAY", 01/12: Android apps never installed)
+# and Firefox logs the same. One per boot, reused by shell restarts
+# Waydroid's container always bind-mounts $XDG_RUNTIME_DIR/pulse/native;
+# with no sound server the mount fails and Android never starts ("Failed to
+# mount /run/user/0/pulse/native", lxc-start on the phone 01/12). An empty
+# file is enough for the container to start (no Android sound yet)
+mkdir -p "$XDG_RUNTIME_DIR/pulse" 2>/dev/null
+[ -e "$XDG_RUNTIME_DIR/pulse/native" ] || : > "$XDG_RUNTIME_DIR/pulse/native" 2>/dev/null
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+# No accessibility bus: GTK apps started it (at-spi, three processes and a
+# second D-Bus) for nothing on a phone with no screen reader
+export NO_AT_BRIDGE=1 GTK_A11Y=none
+# the Cheip OS portal (system/portal): Linux apps pick files with the shell
+export XDG_CURRENT_DESKTOP=cheip
+if [ ! -S "$XDG_RUNTIME_DIR/bus" ] && command -v dbus-daemon >/dev/null; then
+	dbus-daemon --session --fork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS" >/dev/null 2>&1
+fi
+# Secret store for Linux apps (Flare, Fractal, Tuba keep their logins
+# there; without it Flare stops at start with "libsecret failed"). One
+# keyring with an empty password, unlocked here: no password prompt
+if command -v gnome-keyring-daemon >/dev/null; then
+	printf '' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
+	gnome-keyring-daemon --start --components=secrets >/dev/null 2>&1
+fi
+
+
+# GTK apps on a phone: no minimize, maximize and close buttons in their
+# bars (the shell closes apps), for GTK 3 and GTK 4 alike
+for v in 3.0 4.0; do
+	f="$HOME/.config/gtk-$v/settings.ini"
+	if ! grep -q '^gtk-decoration-layout=$' "$f" 2>/dev/null; then
+		mkdir -p "${f%/*}"
+		if grep -q '^\[Settings\]' "$f" 2>/dev/null; then
+			sed -i '/^gtk-decoration-layout/d; /^\[Settings\]/a gtk-decoration-layout=' "$f"
+		else
+			printf '[Settings]\ngtk-decoration-layout=\n' >> "$f"
+		fi
+	fi
+done
+
+if [ -z "$SLINT_BACKEND" ]; then
+	if [ ! -e /var/lib/cheip/gpu-ui-off ] && [ -e /dev/dri/renderD128 ]; then
+		# GPU (Adreno 305B) straight to the display pipe, see mdpdisplay.rs
+		# Skia when the binary has it (lower CPU per frame), FemtoVG otherwise.
+		# /var/lib/cheip/renderer can force one: "femtovg" or "skia"
+		# Starts in a row that ended in a crash: a shell that ran more than two
+		# minutes counts as fine (a restart, not a crash). 1st try Skia, then
+		# FemtoVG, only then the CPU. 0.4.86 dropped to the CPU after any
+		# second start and stayed at 15 fps until a reboot
+		F="$XDG_RUNTIME_DIR/gpu-ui-fails"; T="$XDG_RUNTIME_DIR/gpu-ui-started"
+		now=$(cut -d. -f1 /proc/uptime)
+		last=$(cat "$T" 2>/dev/null || echo 0)
+		n=$(cat "$F" 2>/dev/null || echo 0)
+		if [ -e "$T" ] && [ $((now - last)) -lt 120 ]; then n=$((n + 1)); else n=0; fi
+		echo "$n" > "$F"; echo "$now" > "$T"
+		R=$(cat /var/lib/cheip/renderer 2>/dev/null)
+		if [ "$n" -ge 2 ]; then
+			export CHEIP_FORCE_SW=1
+			export SLINT_BACKEND=linuxkms-femtovg-mdp
+		elif [ "$n" -ge 1 ] || [ "$R" = femtovg ] || ! grep -qa skia-mdp /usr/bin/cheip-shell 2>/dev/null; then
+			export SLINT_BACKEND=linuxkms-femtovg-mdp
+		else
+			export SLINT_BACKEND=linuxkms-skia-mdp
+		fi
+	else
+		export SLINT_BACKEND=linuxkms-software
+	fi
+fi
+
+# Nessun seatd/logind sul telefono: la shell apre schermo e input da sola
+# (permessi dati da cheip-shell start_pre). Senza questo libseat fallisce con ENOSYS.
+export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-noop}"
+
+# 720x1280 a densità 2x: 360x640 punti logici come nel design
+export SLINT_SCALE_FACTOR="${SLINT_SCALE_FACTOR:-2}"
+
+# App Android preinstallate, appena Waydroid è pronto
+/usr/libexec/cheip/cheip-preinstall >/dev/null 2>&1 &
+
+# Settings for measurements (env lines), read only if present
+[ -r /var/lib/cheip/shell.env ] && . /var/lib/cheip/shell.env
+
+# Test binary (shell.env: CHEIP_SHELL_BIN=/var/lib/cheip/...): one try per
+# boot; if it dies, the next start is the installed shell again
+BIN=/usr/bin/cheip-shell
+if [ -n "$CHEIP_SHELL_BIN" ] && [ -x "$CHEIP_SHELL_BIN" ] && [ ! -e "$XDG_RUNTIME_DIR/test-shell-tried" ]; then
+	touch "$XDG_RUNTIME_DIR/test-shell-tried"
+	unset CHEIP_FORCE_SW
+	case "$SLINT_BACKEND" in *femtovg-mdp*) grep -qa skia-mdp "$CHEIP_SHELL_BIN" && export SLINT_BACKEND=linuxkms-skia-mdp ;; esac
+	BIN=$CHEIP_SHELL_BIN
+fi
+# Motorola falcon: ensure MDP5 RGB_0 is 32-bpp XRGB8888 before cheip-shell starts
+python3 -c '
+import mmap, struct
+f = open("/dev/mem", "r+b", buffering=0)
+m = mmap.mmap(f.fileno(), 0x3000, offset=0xfd900000)
+if struct.unpack("<I", m[0x1e30:0x1e34])[0] == 0x0002243f:
+    m[0x1e30:0x1e34] = struct.pack("<I", 0x000236ff)
+    m[0x1e34:0x1e38] = struct.pack("<I", 0x03020001)
+    m[0x0618:0x061c] = struct.pack("<I", 0x00000008)
+' 2>/dev/null || true
+
+exec "$BIN"

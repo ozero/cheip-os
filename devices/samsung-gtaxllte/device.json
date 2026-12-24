@@ -1,0 +1,32 @@
+{
+  "name": "Samsung Galaxy Tab A 10.1 (2016) LTE (SM-T585)",
+  "codename": "samsung-gtaxllte",
+  "arch": "aarch64",
+  "pmos_device": "samsung-gtaxllte",
+  "status": "port",
+  "maintainer": "Eyad-Ayman",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "audio",
+    "charging",
+    "battery",
+    "usb",
+    "sensors"
+  ],
+  "missing": [
+    "modem",
+    "calls",
+    "sms",
+    "camera-rear",
+    "camera-front",
+    "rotation",
+    "vibration",
+    "bluetooth",
+    "suspend"
+  ],
+  "install": "emmc",
+  "notes": "Exynos 7870 (8x Cortex-A53, up to 1.69 GHz), 2 GB RAM, Mali-T830 MP1, 1200x1920 HX8279D DSI panel. Kernel: linux-exynos7870 7.3 (github.com/alessandro-fontana, the SM-T580 tree) with this tablet's device tree (kernel/exynos7870-gtaxllte.dts), booted straight from Samsung S-Boot (dtbTool-exynos DT image), flashed from TWRP. Works: native display through DECON/DSI, STM FTS touch, panfrost GPU (Skia GL shell), QCA9377 Wi-Fi on SDIO, RT5659 speaker, SM5703 charger and fuel gauge, USB networking, LIS2HH12 accelerometer and CM3323 light sensor. Partial: the S5K4H5YC and SR259 cameras give frames through libcamera's soft ISP, but colors are off and the picture is turned; auto-rotate turns to the wrong side until the shell reads CHEIP_ROTATE_SWAP (a separate shared pull request); the vibration motor (GPIO, gpd1-1) is in the device tree but untested; Bluetooth loads, untested. Missing: the Shannon SS310AP modem (no mainline driver; CP memory reserved for a driver in progress), suspend. Plugged in while off, a charge screen shows the battery (gtaxl-offcharge)."
+}

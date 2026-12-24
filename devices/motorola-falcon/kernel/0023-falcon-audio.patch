@@ -1,0 +1,180 @@
+--- a/arch/arm/boot/dts/qcom/msm8226-motorola-falcon.dts
++++ b/arch/arm/boot/dts/qcom/msm8226-motorola-falcon.dts
+@@ -424,3 +424,177 @@
+ 	v1p8-supply = <&pm8226_l10>;
+ 	v3p3-supply = <&pm8226_l20>;
+ };
++
++&pm8226_gpios {
++	cdc_mclk_state: cdc-mclk-state {
++		pins = "gpio1";
++		function = "func1";
++		output-high;
++		power-source = <3>;
++		bias-disable;
++	};
++};
++
++&adsp {
++	status = "okay";
++	firmware-name = "adsp.mdt";
++
++	smd-edge {
++		apr {
++			compatible = "qcom,apr-v2";
++			qcom,smd-channels = "apr_audio_svc";
++			qcom,domain = <4>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			service@3 {
++				reg = <3>;
++				compatible = "qcom,q6core";
++			};
++
++			service@4 {
++				reg = <4>;
++				compatible = "qcom,q6afe";
++
++				q6afedai: dais {
++					compatible = "qcom,q6afe-dais";
++					#address-cells = <1>;
++					#size-cells = <0>;
++					#sound-dai-cells = <1>;
++				};
++			};
++
++			service@7 {
++				reg = <7>;
++				compatible = "qcom,q6asm";
++
++				q6asmdai: dais {
++					compatible = "qcom,q6asm-dais";
++					#address-cells = <1>;
++					#size-cells = <0>;
++					#sound-dai-cells = <1>;
++
++					dai@0 {
++						reg = <0>;
++						direction = <2>;
++					};
++
++					dai@1 {
++						reg = <1>;
++						direction = <1>;
++					};
++				};
++			};
++
++			service@8 {
++				reg = <8>;
++				compatible = "qcom,q6adm";
++
++				q6routing: routing {
++					compatible = "qcom,q6adm-routing";
++					#sound-dai-cells = <0>;
++				};
++			};
++		};
++	};
++};
++
++&soc {
++	adsp_bam: dma-controller@fe104000 {
++		compatible = "qcom,bam-v1.4.0";
++		reg = <0xfe104000 0x20000>;
++		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
++		#dma-cells = <1>;
++		qcom,ee = <1>;
++		qcom,num-ees = <2>;
++		num-channels = <31>;
++		qcom,controlled-remotely;
++	};
++
++	slim-ngd@fe12f000 {
++		compatible = "qcom,slim-ngd-v1.5.0";
++		reg = <0xfe12f000 0x35000>;
++		interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
++		dmas = <&adsp_bam 3>, <&adsp_bam 4>;
++		dma-names = "rx", "tx";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		ngd@1 {
++			reg = <1>;
++			#address-cells = <2>;
++			#size-cells = <0>;
++
++			wcd_ifd: ifd@0,0 {
++				compatible = "slim217,e0";
++				reg = <0 0>;
++			};
++
++			wcd9306: codec@1,0 {
++				compatible = "slim217,e0";
++				reg = <1 0>;
++				slim-ifc-dev = <&wcd_ifd>;
++				reset-gpios = <&tlmm 72 GPIO_ACTIVE_LOW>;
++				interrupts-extended = <&tlmm 68 IRQ_TYPE_EDGE_RISING>;
++				clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
++				clock-names = "mclk";
++				vdd-buck-supply = <&pm8226_s4>;
++				vdd-buck-helper-supply = <&pm8226_l25>;
++				vdd-h-supply = <&pm8226_l6>;
++				vdd-px-supply = <&pm8226_l6>;
++				vdd-cx-supply = <&pm8226_l4>;
++				vdd-spkdrv-supply = <&pm8226_s4>;
++				pinctrl-names = "default";
++				pinctrl-0 = <&cdc_mclk_state>;
++				#sound-dai-cells = <1>;
++			};
++		};
++	};
++};
++
++/ {
++	sound {
++		compatible = "qcom,apq8096-sndcard";
++		model = "Moto G";
++
++		mm1-dai-link {
++			link-name = "MultiMedia1";
++			cpu {
++				sound-dai = <&q6asmdai 0>;
++			};
++		};
++
++		mm2-dai-link {
++			link-name = "MultiMedia2";
++			cpu {
++				sound-dai = <&q6asmdai 1>;
++			};
++		};
++
++		slim-dai-link {
++			link-name = "SLIM Playback";
++			cpu {
++				sound-dai = <&q6afedai 2>;
++			};
++			platform {
++				sound-dai = <&q6routing>;
++			};
++			codec {
++				sound-dai = <&wcd9306 0>;
++			};
++		};
++
++		slimcap-dai-link {
++			link-name = "SLIM Capture";
++			cpu {
++				sound-dai = <&q6afedai 3>;
++			};
++			platform {
++				sound-dai = <&q6routing>;
++			};
++			codec {
++				sound-dai = <&wcd9306 1>;
++			};
++		};
++	};
++};

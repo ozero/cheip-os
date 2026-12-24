@@ -1,0 +1,40 @@
+# Device fixes for Cheip OS on Pantech Vega Pop-Up Note (IM-A920S / ef65s)
+pkgname=cheip-device-pantech-ef65s
+pkgver=0.1
+pkgrel=0
+pkgdesc="Cheip OS: Pantech Vega Pop-Up Note (pantech-ef65s) device fixes"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell"
+options="!check"
+install="$pkgname.post-install"
+source="
+	60-cheip-ef65s.conf
+	cheip-sleep
+	ef65s-audio.start
+	ef65s-backlight.start
+	ef65s-charger.start
+	ef65s-jack-watch
+	shell.env
+"
+
+package() {
+	install -Dm755 "$srcdir"/ef65s-audio.start "$pkgdir"/etc/local.d/ef65s-audio.start
+	install -Dm755 "$srcdir"/ef65s-backlight.start "$pkgdir"/etc/local.d/ef65s-backlight.start
+	install -Dm755 "$srcdir"/ef65s-charger.start "$pkgdir"/etc/local.d/ef65s-charger.start
+	install -Dm755 "$srcdir"/ef65s-jack-watch "$pkgdir"/usr/bin/ef65s-jack-watch
+	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/60-cheip-ef65s.conf "$pkgdir"/usr/lib/kernel-cmdline.d/60-cheip-ef65s.conf
+}
+
+sha512sums="
+1c2ada88424b89670aa1d2d1449302c75710740bbaf90d32d9ed1ae592eab8155796fa626c2fc28e9a23c77919253ab29e5d97e4f5a9e5451a099eacae1cb482  60-cheip-ef65s.conf
+7685ef78fca51960b58a2ad5be0ac8ed371135942990090c5a58022325c028896f5e302eaa3f46b770b544279854878652f84ddcee1642410b01ceda2cc37613  cheip-sleep
+46b13f957f274f6bb410a6309aa5850ef7504f1b38f7499b2f87c496f32752c723bafb9fd871259de357afa3c89a7545feb7006315233f07f11950cfb2337c15  ef65s-audio.start
+5ddc4f614d359b34db42b3611f9a9f3a025ebd8a562bdfbe558dcd9a65a19bf9fc2bc41ceb3073190507ca84a9563b840b85ce430ace7497842c6c7c5ceebf4d  ef65s-backlight.start
+fbdfa6bbde0a5d7dceb0fdec20175538650b286c1d29894256d0547d589221471c69a4ba808ed881614bab8ef287ba8af04f645f448658e26ccb13b6ccd8c51c  ef65s-charger.start
+f5e9e14249756cf66cafce87282ff8e4ba08b8cdedeea0d88278a3d64dbe6098ed133dca95558cdc272d6bf449b46a840481e5be7d7feba89c44bdaf2b504e27  ef65s-jack-watch
+848d7b0ea3c3a5b2a2f5a57d7971dd99ea1091a7e76eaa9d40437c2d4c5072b42b043a5136c2201c5b7dc757615f2543ef72d5ea2bbcf4448a674002106b1559  shell.env
+"

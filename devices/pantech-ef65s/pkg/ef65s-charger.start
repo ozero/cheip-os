@@ -1,0 +1,27 @@
+#!/bin/sh
+# Enable SMB349 charging on Sky A920S (i2c-gpio at 0x06, USB 500mA mode)
+modprobe i2c-gpio 2>/dev/null || true
+python3 - <<'PY'
+import ctypes, fcntl, os, glob
+
+class i2c_msg(ctypes.Structure):
+    _fields_ = [("addr", ctypes.c_uint16), ("flags", ctypes.c_uint16), ("len", ctypes.c_uint16), ("buf", ctypes.POINTER(ctypes.c_uint8))]
+
+class i2c_rdwr_ioctl_data(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(i2c_msg)), ("nmsgs", ctypes.c_uint32)]
+
+bus = None
+for p in sorted(glob.glob("/sys/bus/i2c/devices/i2c-*")):
+    if os.path.exists(p + "/name") and "i2c-charger" in open(p + "/name").read():
+        bus = "/dev/" + os.path.basename(p)
+        break
+if bus and os.path.exists(bus):
+    fd = os.open(bus, os.O_RDWR)
+    def w(reg, val):
+        b = (ctypes.c_uint8 * 2)(reg, val)
+        m = (i2c_msg * 1)(i2c_msg(0x06, 0, 2, b))
+        fcntl.ioctl(fd, 0x0707, i2c_rdwr_ioctl_data(m, 1))
+    w(0x30, 0x83)
+    w(0x31, 0x02)
+    os.close(fd)
+PY

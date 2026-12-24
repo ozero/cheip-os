@@ -1,0 +1,33 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: Do not trust the "microcontroller loaded" mark after a reset
+
+What: right after the hardware reset and the SRAM layout in probe, the mark
+word that says the IPA microcontroller is loaded (0x10ADEDFF in the SRAM) is
+cleared. The pull request kept it if it was found.
+
+Why: the mark is kept so that a modem restart (SSR, no hardware reset) does
+not load the microcontroller again. But the probe does reset the block (also
+in the case of "modprobe -r ipa2-lite; modprobe ipa2-lite", and when the
+driver restarts a running modem, patch 0043), so a mark left by an earlier
+driver instance would tell the modem "skip the microcontroller load" while
+the microcontroller may not run. A cold boot has random SRAM, so nothing
+changes there.
+
+Test: compiled in the quick loop with W=1. Not run on the phone.
+
+---
+--- a/drivers/net/ipa2-lite/ipa.c
++++ b/drivers/net/ipa2-lite/ipa.c
+@@ -1223,6 +1223,12 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* The block was just reset: the microcontroller is not known to run,
++	 * whatever mark an earlier driver instance left in the SRAM. Without
++	 * the mark the modem is told to load it again.
++	 */
++	ipa->smem_uc_loaded[0] = 0;
++
+ 	for (ep = 0; ep < EP_NUM; ep++) {
+ 		ret = ipa_setup_ep(ipa, ep);
+ 		if (ret)

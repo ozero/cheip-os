@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Samsung Galaxy Tab A 10.1 (2016) LTE, SM-T585 (gtaxllte), for Cheip OS
+ *
+ * The SM-T585 is the SM-T580 (gtaxlwifi) with an LTE modem, which Linux
+ * does not drive: same board, panel, touch, Wi-Fi (QCA9377 on SDIO, same
+ * lines), eMMC, sound and cameras. So this is the LineageOS device tree of
+ * the SM-T580, with the native display (DECON + DSI + HX8279D panel), from
+ * github.com/alessandro-fontana/linux-exynos7870 (gtaxlwifi/7.3), with:
+ *
+ *  - the names and the model_info properties the Samsung bootloader picks a
+ *    DTB by (dtbTool-exynos), as Cheip OS boots it from S-BOOT directly;
+ *  - the CPU voltages Cheip OS has run on this tablet since Linux 7.1: the
+ *    highest of every ASV table and group, not the lower ones of one fused
+ *    group, which the LineageOS tree uses for its own tablet's chip;
+ *  - 1690 MHz as a boost level, tested on this tablet (1794 MHz froze).
+ */
+
+#include "exynos7870-gtaxlwifi-decon.dts"
+
+/ {
+	model = "Samsung Galaxy Tab A 10.1 (2016) LTE";
+	compatible = "samsung,gtaxllte", "samsung,exynos7870";
+
+	/* dtbTool-exynos: 0..255 matches every revision of this tablet */
+	model_info-chip = <7870>;
+	model_info-hw_rev = <0>;
+	model_info-hw_rev_end = <255>;
+};
+
+&cpucl0_opp_table {
+	/* overclock, off until /sys/devices/system/cpu/cpufreq/boost is 1 (gtaxl-cpufreq) */
+	opp-1690000000 {
+		opp-hz = /bits/ 64 <1690000000>;
+		opp-microvolt = <1237500 1237500 1300000>;
+		clock-latency-ns = <140000>;
+		turbo-mode;
+	};
+
+	opp-1586000000 {
+		opp-microvolt = <1175000 1175000 1300000>;
+	};
+
+	opp-1482000000 {
+		opp-microvolt = <1112500 1112500 1300000>;
+	};
+
+	opp-1352000000 {
+		opp-microvolt = <1050000 1050000 1300000>;
+	};
+
+	opp-1248000000 {
+		opp-microvolt = <1000000 1000000 1300000>;
+	};
+
+	opp-1144000000 {
+		opp-microvolt = <950000 950000 1300000>;
+	};
+
+	opp-1014000000 {
+		opp-microvolt = <900000 900000 1300000>;
+	};
+
+	opp-902200000 {
+		opp-microvolt = <875000 875000 1300000>;
+	};
+
+	opp-838500000 {
+		opp-microvolt = <837500 837500 1300000>;
+	};
+
+	opp-756600000 {
+		opp-microvolt = <806250 806250 1300000>;
+	};
+
+	opp-676000000 {
+		opp-microvolt = <775000 775000 1300000>;
+	};
+
+	opp-546000000 {
+		opp-microvolt = <743750 743750 1300000>;
+	};
+
+	opp-448500000 {
+		opp-microvolt = <712500 712500 1300000>;
+	};
+
+	opp-342875000 {
+		opp-microvolt = <687500 687500 1300000>;
+	};
+};
+
+&cpucl1_opp_table {
+	/* overclock, off until /sys/devices/system/cpu/cpufreq/boost is 1 (gtaxl-cpufreq) */
+	opp-1690000000 {
+		opp-hz = /bits/ 64 <1690000000>;
+		opp-microvolt = <1237500 1237500 1300000>;
+		clock-latency-ns = <140000>;
+		turbo-mode;
+	};
+
+	opp-1586000000 {
+		opp-microvolt = <1175000 1175000 1300000>;
+	};
+
+	opp-1482000000 {
+		opp-microvolt = <1112500 1112500 1300000>;
+	};
+
+	opp-1352000000 {
+		opp-microvolt = <1050000 1050000 1300000>;
+	};
+
+	opp-1248000000 {
+		opp-microvolt = <1000000 1000000 1300000>;
+	};
+
+	opp-1144000000 {
+		opp-microvolt = <950000 950000 1300000>;
+	};
+
+	opp-1014000000 {
+		opp-microvolt = <900000 900000 1300000>;
+	};
+
+	opp-902200000 {
+		opp-microvolt = <875000 875000 1300000>;
+	};
+
+	opp-838500000 {
+		opp-microvolt = <837500 837500 1300000>;
+	};
+
+	opp-756600000 {
+		opp-microvolt = <806250 806250 1300000>;
+	};
+
+	opp-676000000 {
+		opp-microvolt = <775000 775000 1300000>;
+	};
+
+	opp-546000000 {
+		opp-microvolt = <743750 743750 1300000>;
+	};
+
+	opp-448500000 {
+		opp-microvolt = <712500 712500 1300000>;
+	};
+
+	opp-342875000 {
+		opp-microvolt = <687500 687500 1300000>;
+	};
+};
+
+/*
+ * GPU at 1146 MHz, the step Samsung's own Mali table and Vortex Kernel use
+ * as the top. The ECT of this tablet (read from RAM at 0x90000000) has the
+ * G3D_PLL rate (P 13, M 573, S 0) and voltages for it in ASV table 5:
+ * 1118750 uV in group 0, the worst chips, down to 868750 uV in group 15.
+ * Here: group 0 plus the vendor Mali driver's 20 mV margin, rounded to the
+ * 6.25 mV PMIC step, so it holds whatever group this chip is in.
+ * gtaxl-cpufreq keeps the GPU at 1001 MHz until the boot has been checked,
+ * and for good after a boot that did not stay up.
+ */
+&gpu_opp_table {
+	opp-1146000000 {
+		opp-hz = /bits/ 64 <1146000000>;
+		opp-microvolt = <1137500>;
+	};
+};
+
+/*
+ * LTE modem (Shannon SS310AP), for the Cheip OS modem driver (a module,
+ * work in progress). From the stock device tree: the CP runs out of 120 MiB
+ * at 0xb0000000 (exynos7870-rmem-2000MB.dtsi, modem_if), the AP leaves the
+ * DRAM parameters for it in the page below (deliver_cp), and AP and CP
+ * signal each other through the mailbox at 0x10500000, SPI 369.
+ *
+ * The CP area is a reusable CMA pool: Linux keeps using it for movable
+ * pages until the modem driver takes it, so a tablet without the modem
+ * running loses no RAM. Nothing here starts the modem.
+ */
+/ {
+	reserved-memory {
+		cp_dram_info: cp-dram-info@affff000 {
+			reg = <0x0 0xaffff000 0x1000>;
+			no-map;
+		};
+
+		cp_mem: cp-memory@b0000000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xb0000000 0x7800000>;
+			reusable;
+		};
+	};
+
+	modem {
+		compatible = "cheip,exynos7870-ss310ap";
+		reg = <0x0 0x10500000 0x200>,
+		      <0x0 0xaffff000 0x1000>;
+		reg-names = "mailbox", "dram-info";
+		interrupts = <GIC_SPI 369 IRQ_TYPE_LEVEL_HIGH>;
+		memory-region = <&cp_mem>;
+	};
+};
+
+/*
+ * The vibration motor: Samsung's sec_vib switched it with an external LDO
+ * whose enable is gpd1-1 (exynos7870-gtaxl_common.dtsi), so a plain GPIO
+ * vibrator. Without it the tablet had no motor at all (12/12).
+ */
+/ {
+	vibrator {
+		compatible = "gpio-vibrator";
+		enable-gpios = <&gpd1 1 GPIO_ACTIVE_HIGH>;
+	};
+};

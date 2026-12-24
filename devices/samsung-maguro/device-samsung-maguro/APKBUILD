@@ -1,0 +1,31 @@
+# Reference: <https://postmarketos.org/devicepkg>
+pkgname=device-samsung-maguro
+pkgver=1
+pkgrel=0
+pkgdesc="Samsung Galaxy Nexus (GSM) - mainline"
+url="https://postmarketos.org"
+arch="armv7"
+license="MIT"
+depends="postmarketos-base linux-postmarketos-omap mkbootimg"
+makedepends="devicepkg-dev"
+subpackages="$pkgname-nonfree-firmware:nonfree_firmware"
+source="deviceinfo"
+options="!check !archcheck"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+}
+
+nonfree_firmware() {
+	pkgdesc="Wi-Fi firmware"
+	depends="firmware-samsung-maguro"
+	mkdir "$subpkgdir"
+}
+
+sha512sums="
+10ce29ac52203a2c1fdfebe3c413d89e01add71fa4884eb09f7850c030a9d974b52b0a19fd88828c5801173b51f13629c064956017644f1c8f2f5bc7c203374b  deviceinfo
+"

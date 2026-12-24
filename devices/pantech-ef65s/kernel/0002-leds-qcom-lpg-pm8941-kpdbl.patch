@@ -1,0 +1,148 @@
+--- a/drivers/leds/rgb/leds-qcom-lpg.c
++++ b/drivers/leds/rgb/leds-qcom-lpg.c
+@@ -50,6 +50,12 @@
+ #define TRI_LED_EN_CTL		0x46
+ #define TRI_LED_ATC_CTL		0x47
+ 
++#define KPDBL_ROW_SRC_SEL	0x40
++#define KPDBL_ENABLE		0x46
++#define KPDBL_ROW_SRC		0xe5
++#define KPDBL_ROW_SCAN_EN	BIT(7)
++#define KPDBL_MODULE_EN		BIT(7)
++
+ #define LPG_LUT_REG(x)		(0x40 + (x) * 2)
+ #define RAMP_CONTROL_REG	0xc8
+ 
+@@ -128,6 +134,8 @@
+ 	bool triled_has_atc_ctl;
+ 	bool triled_has_src_sel;
+ 
++	u32 kpdbl_state;
++
+ 	struct lpg_channel *channels;
+ 	unsigned int num_channels;
+ };
+@@ -166,6 +174,7 @@
+ 
+ 	u32 base;
+ 	unsigned int triled_mask;
++	unsigned int kpdbl_mask;
+ 	unsigned int lut_mask;
+ 	unsigned int subtype;
+ 	u32 sdam_offset;
+@@ -226,6 +235,7 @@
+ 	unsigned int sdam_offset;
+ 	unsigned int base;
+ 	u8 triled_mask;
++	u8 kpdbl_mask;
+ };
+ 
+ /**
+@@ -242,6 +252,7 @@
+ 	unsigned int lut_base;
+ 	unsigned int lut_size;
+ 	unsigned int triled_base;
++	unsigned int kpdbl_base;
+ 	bool triled_has_atc_ctl;
+ 	bool triled_has_src_sel;
+ 	int num_channels;
+@@ -323,6 +334,29 @@
+ 				  mask, enable);
+ }
+ 
++static int kpdbl_set(struct lpg *lpg, unsigned int mask, unsigned int enable)
++{
++	unsigned int val;
++	int ret;
++
++	if (!lpg->data->kpdbl_base)
++		return 0;
++
++	lpg->kpdbl_state = (lpg->kpdbl_state & ~mask) | (enable & mask);
++
++	ret = regmap_write(lpg->map, lpg->data->kpdbl_base + KPDBL_ROW_SRC_SEL, 0);
++	if (ret)
++		return ret;
++
++	val = lpg->kpdbl_state ? (KPDBL_ROW_SCAN_EN | lpg->kpdbl_state) : 0;
++	ret = regmap_write(lpg->map, lpg->data->kpdbl_base + KPDBL_ROW_SRC, val);
++	if (ret)
++		return ret;
++
++	return regmap_write(lpg->map, lpg->data->kpdbl_base + KPDBL_ENABLE,
++			    lpg->kpdbl_state ? KPDBL_MODULE_EN : 0);
++}
++
+ static int lpg_lut_store_sdam(struct lpg *lpg, struct led_pattern *pattern,
+ 			 size_t len, unsigned int *lo_idx, unsigned int *hi_idx)
+ {
+@@ -804,6 +838,8 @@
+ 	struct lpg_channel *chan;
+ 	unsigned int triled_enabled = 0;
+ 	unsigned int triled_mask = 0;
++	unsigned int kpdbl_enabled = 0;
++	unsigned int kpdbl_mask = 0;
+ 	unsigned int lut_mask = 0;
+ 	unsigned int duty;
+ 	struct lpg *lpg = led->lpg;
+@@ -825,6 +861,7 @@
+ 
+ 			lut_mask |= chan->lut_mask;
+ 			triled_enabled |= chan->triled_mask;
++			kpdbl_enabled |= chan->kpdbl_mask;
+ 		} else {
+ 			lpg_calc_freq(chan, NSEC_PER_MSEC);
+ 
+@@ -834,9 +871,11 @@
+ 			chan->ramp_enabled = false;
+ 
+ 			triled_enabled |= chan->triled_mask;
++			kpdbl_enabled |= chan->kpdbl_mask;
+ 		}
+ 
+ 		triled_mask |= chan->triled_mask;
++		kpdbl_mask |= chan->kpdbl_mask;
+ 
+ 		lpg_apply(chan);
+ 	}
+@@ -845,6 +884,10 @@
+ 	if (triled_mask)
+ 		triled_set(lpg, triled_mask, triled_enabled);
+ 
++	/* Toggle kpdbl keypad backlight lines */
++	if (kpdbl_mask)
++		kpdbl_set(lpg, kpdbl_mask, kpdbl_enabled);
++
+ 	/* Trigger start of ramp generator(s) */
+ 	if (lut_mask) {
+ 		lpg_lut_sync(lpg, lut_mask);
+@@ -1482,6 +1525,7 @@
+ 		chan->lpg = lpg;
+ 		chan->base = data->channels[i].base;
+ 		chan->triled_mask = data->channels[i].triled_mask;
++		chan->kpdbl_mask = data->channels[i].kpdbl_mask;
+ 		chan->lut_mask = BIT(i);
+ 		chan->sdam_offset = data->channels[i].sdam_offset;
+ 
+@@ -1678,10 +1722,11 @@
+ 	.lut_size = 64,
+ 
+ 	.triled_base = 0xd000,
++	.kpdbl_base = 0xe200,
+ 	.triled_has_atc_ctl = true,
+ 	.triled_has_src_sel = true,
+ 
+-	.num_channels = 8,
++	.num_channels = 10,
+ 	.channels = (const struct lpg_channel_data[]) {
+ 		{ .base = 0xb100 },
+ 		{ .base = 0xb200 },
+@@ -1691,6 +1736,8 @@
+ 		{ .base = 0xb600, .triled_mask = BIT(6) },
+ 		{ .base = 0xb700, .triled_mask = BIT(7) },
+ 		{ .base = 0xb800 },
++		{ .base = 0xe400, .kpdbl_mask = BIT(0) },
++		{ .base = 0xe500, .kpdbl_mask = BIT(1) },
+ 	},
+ };
+ 

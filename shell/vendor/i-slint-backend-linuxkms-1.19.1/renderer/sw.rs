@@ -220,6 +220,14 @@ impl crate::fullscreenwindowadapter::FullscreenRenderer for SoftwareRendererAdap
                 }
             };
             let damage = render(&self.renderer, pixels, self.size);
+            // Cheip OS: the software renderer's take_snapshot() renders with
+            // the rotation left on the renderer into a buffer of the window
+            // size. At 90° and 270° that fails its buffer size assertion (at
+            // 180° the picture comes out upside down). Every frame sets the
+            // rotation again before rendering, so leave the renderer upright
+            // between frames and let a screenshot draw the window as it is.
+            self.renderer
+                .set_rendering_rotation(i_slint_renderer_software::RenderingRotation::NoRotation);
             self.display.set_damage(&damage);
 
             Ok(())

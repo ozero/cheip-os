@@ -1,0 +1,37 @@
+From git@z Thu Jan  1 00:00:00 1970
+Subject: [PATCH v4 7/11] dt-bindings: input: touchscreen: st,stmfts:
+ Introduce reset GPIO
+From: David Heidelberg <david@ixit.cz>
+Date: Thu, 09 Apr 2026 00:15:50 +0200
+Message-Id: <20260409-stmfts5-v4-7-64fe62027db5@ixit.cz>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+FTS has associated reset GPIO, document it.
+
+Signed-off-by: David Heidelberg <david@ixit.cz>
+Reviewed-by: Krzysztof Kozlowski <krzysztof.kozlowski@oss.qualcomm.com>
+---
+ Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml b/Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml
+index 12256ae7df90d..64c4f24ea3dd0 100644
+--- a/Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml
++++ b/Documentation/devicetree/bindings/input/touchscreen/st,stmfts.yaml
+@@ -40,6 +40,10 @@ properties:
+   vdd-supply:
+     description: Power supply
+ 
++  reset-gpios:
++    description: Reset GPIO (active-low)
++    maxItems: 1
++
+ required:
+   - compatible
+   - reg
+
+-- 
+2.53.0
+

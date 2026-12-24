@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Msg, Phone, Shell, ThreadRow } from "data.slint";
+import { Msg, Phone, Shell, ThreadRow, ContactLabel } from "data.slint";
 import { Kbd } from "kbd.slint";
 import { Icon, Icons, StatusBar, RoundButton, Title, Avatar, Field, Fab, EmptyState, AppGear, PillButton } from "components.slint";
 
@@ -236,15 +236,19 @@ export component MessagesApp inherits Rectangle {
         }
         if !root.composing && !root.picking-msgs: Avatar { x: 56px; y: 32px; size: 40px; initial: Msg.open-initial; }
         if !root.composing && !root.picking-msgs: VerticalLayout {
-            x: 106px; y: 28px; height: 48px; width: th.width - 106px - 104px; alignment: center; spacing: 0px;
+            x: 106px; y: 28px; height: 48px; width: th.width - 106px - 150px; alignment: center; spacing: 0px;
             Text {
                 text: Msg.open-name; overflow: elide;
                 color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 20px;
             }
-            if Msg.open-known: Text {
-                text: Msg.open-number; overflow: elide;
-                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
+            if Msg.open-known || Msg.open-blocked: Text {
+                text: Msg.open-blocked ? @tr("Blocked") : Msg.open-number; overflow: elide;
+                color: Msg.open-blocked ? Theme.error : Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
             }
+        }
+        if !root.composing && !root.picking-msgs: RoundButton {
+            x: th.width - 146px; y: 30px; icon: Icons.block;
+            clicked => { Phone.set-blocked(Msg.open-number, !Msg.open-blocked); }
         }
         if !root.composing && !root.picking-msgs: RoundButton { x: th.width - 100px; y: 30px; icon: Icons.phone; clicked => { Phone.call(Msg.open-number); } }
         if !root.composing && !root.picking-msgs: RoundButton {
@@ -373,7 +377,10 @@ export component MessagesApp inherits Rectangle {
                     VerticalLayout {
                         x: 72px; width: pf.width - 88px; alignment: center; spacing: 2px;
                         Text { text: c.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; overflow: elide; }
-                        Text { text: c.number; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+                        Text {
+                            text: (c.numbers.length > 1 ? ContactLabel.text(c.label) + "  ·  " : "") + c.number;
+                            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide;
+                        }
                     }
                     pt := TouchArea { clicked => { Msg.open-thread(c.number); root.composing = false; } }
                 }

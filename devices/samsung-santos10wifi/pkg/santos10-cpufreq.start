@@ -1,0 +1,7 @@
+#!/bin/sh
+# Galaxy Tab 3 10.1 (Atom Z2560): the interactive governor went to full speed
+# only at 99% load, so the shell drew its frames at 800 MHz (a full-screen
+# frame took 56-70 ms instead of 30-47). At 60% it jumps on touch and
+# animation, and still rests at 800 MHz when idle.
+echo 60 > /sys/devices/system/cpu/cpufreq/interactive/go_hispeed_load 2>/dev/null
+exit 0

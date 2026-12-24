@@ -1,0 +1,34 @@
+# Maintainer: Ydnerr <Ydnerr@users.noreply.github.com>
+pkgname=cheip-device-xiaomi-rolex
+pkgver=0.1.0
+pkgrel=18
+pkgdesc="Cheip OS on the Redmi 4A (rolex): device tree fixes, screen backend, audio, auto-rotate, charger, LEDs, GPU firmware"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell postmarketos-ui-cheip openrc dtc python3 alsa-utils alsa-ucm-conf iio-sensor-proxy iio-sensor-proxy-openrc firmware-qcom-adreno-a300
+	libcamera libcamera-gstreamer libcamera-ipa"
+install="$pkgname.post-install $pkgname.post-upgrade"
+triggers="$pkgname.trigger=/boot:/boot/*:/usr/share/dtbs/*"
+source="rolex-touch-dtb rolex-charger-dtb rolex-leds-dtb rolex-camera-dtb rolex-charger-load rolex-charger.initd rolex-charger.modprobe shell.env rolex-audio.start rolex-asound.conf cheip-sleep rolex-charge-led rolex-charge-led.rules rolex-touchkeys rolex-touchkeys.initd"
+options="!check"
+
+package() {
+	install -Dm755 "$srcdir"/rolex-touch-dtb "$pkgdir"/usr/libexec/cheip/rolex-touch-dtb
+	install -Dm755 "$srcdir"/rolex-charger-dtb "$pkgdir"/usr/libexec/cheip/rolex-charger-dtb
+	install -Dm755 "$srcdir"/rolex-leds-dtb "$pkgdir"/usr/libexec/cheip/rolex-leds-dtb
+	install -Dm755 "$srcdir"/rolex-camera-dtb "$pkgdir"/usr/libexec/cheip/rolex-camera-dtb
+	install -Dm755 "$srcdir"/rolex-charger-load "$pkgdir"/usr/libexec/cheip/rolex-charger-load
+	install -Dm755 "$srcdir"/rolex-charger.initd "$pkgdir"/etc/init.d/rolex-charger
+	install -Dm644 "$srcdir"/rolex-charger.modprobe "$pkgdir"/etc/modprobe.d/rolex-charger.conf
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm755 "$srcdir"/rolex-audio.start "$pkgdir"/etc/local.d/rolex-audio.start
+	install -Dm644 "$srcdir"/rolex-asound.conf "$pkgdir"/etc/alsa/conf.d/50-rolex.conf
+	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
+	install -Dm755 "$srcdir"/rolex-charge-led "$pkgdir"/usr/libexec/cheip/rolex-charge-led
+	install -Dm644 "$srcdir"/rolex-charge-led.rules "$pkgdir"/usr/lib/udev/rules.d/90-rolex-charge-led.rules
+	install -Dm755 "$srcdir"/rolex-touchkeys "$pkgdir"/usr/libexec/cheip/rolex-touchkeys
+	install -Dm755 "$srcdir"/rolex-touchkeys.initd "$pkgdir"/etc/init.d/rolex-touchkeys
+}
+
+sha512sums="SKIP"

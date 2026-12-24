@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+description="Xiaomi Redmi Note 7: keep the date across restarts"
+
+command="/usr/libexec/cheip/lavender-rtc"
+command_args="watch"
+command_background=true
+pidfile="/run/lavender-rtc.pid"
+
+depend() {
+	need localmount
+	after hwclock swclock
+	before cheip-shell
+}
+
+start_pre() {
+	/usr/libexec/cheip/lavender-rtc restore
+}
+
+stop_post() {
+	/usr/libexec/cheip/lavender-rtc save
+}

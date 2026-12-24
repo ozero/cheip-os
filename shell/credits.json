@@ -1,19 +1,200 @@
 {
   "_": "Who helps make Cheip OS, shown at the bottom of each app's info page and in Settings > About. Add yourself in the pull request that adds your work: a GitHub name, and what you did in a few words. apps: the system apps (ids as in controller.rs SYSTEM_APPS) a person worked on.",
   "people": [
-    { "who": "XerlB", "did": "Xiaomi Mi MAX 3 port, Remote app, automatic sleep, 64-bit builds for older processors", "apps": ["remote"] },
-    { "who": "Pacuka", "did": "Samsung Galaxy S4 port, hardware Home, Back and Menu keys, YouTube in the Browser, website", "apps": ["browser"] },
-    { "who": "Mrrobi", "did": "LG G8X ThinQ port, 64-bit builds, camera on 64-bit phones", "apps": ["camera"] },
-    { "who": "adewaleafolabi", "did": "OnePlus 6T port, Messages", "apps": ["messages"] },
-    { "who": "manjuu08", "did": "Redmi 12 5G port", "apps": [] },
-    { "who": "Max028", "did": "Google Nexus 5 port", "apps": [] },
-    { "who": "sabbirbbs", "did": "Xiaomi Poco F1 port", "apps": [] },
-    { "who": "android-a5y7lte", "did": "Lenovo Yoga Tab 3 port", "apps": [] },
-    { "who": "gitmanbloggus", "did": "Motorola Backflip port", "apps": [] },
-    { "who": "Kerem4838", "did": "Samsung Galaxy Tab A7 port (in progress)", "apps": [] },
-    { "who": "fkaramaliyev", "did": "Samsung Galaxy A70 port (in progress)", "apps": [] },
-    { "who": "Eyad-Ayman", "did": "Samsung Galaxy Tab A 10.1 port (in progress)", "apps": [] },
-    { "who": "vigkrisztian", "did": "Hungarian translation", "apps": [] },
-    { "who": "ro2342", "did": "Lumia 830 testing and reports", "apps": [] }
+    {
+      "who": "XerlB",
+      "did": "Xiaomi Mi MAX 3 port, Remote app and Find my TV, automatic sleep, 64-bit builds for older processors, hooks for non-Lumia phones, SMS accents and resend, keyboard with the navigation bar",
+      "apps": [
+        "remote",
+        "messages"
+      ]
+    },
+    {
+      "who": "Pacuka",
+      "did": "Samsung Galaxy S4 port (keys, flashlight, rear camera, fast charging), hardware Home, Back and Menu keys, cameras with their own ISP, YouTube in the Browser, website",
+      "apps": [
+        "browser",
+        "camera"
+      ]
+    },
+    {
+      "who": "Mrrobi",
+      "did": "LG G8X ThinQ port, 64-bit builds, camera on 64-bit phones",
+      "apps": [
+        "camera"
+      ]
+    },
+    {
+      "who": "adewaleafolabi",
+      "did": "OnePlus 6T port, Messages multi-select, Phone: blocked numbers and contacts with many numbers, Calendar: .ics files and calendars by link",
+      "apps": [
+        "messages",
+        "phone",
+        "calendar"
+      ]
+    },
+    {
+      "who": "manjuu08",
+      "did": "Redmi 12 5G port, graphics memory check for GPUs without a carveout",
+      "apps": []
+    },
+    {
+      "who": "Kahtaf",
+      "did": "Power key first press, network time at boot, filesystem growing on first start, faster camera preview and video",
+      "apps": [
+        "camera",
+        "clock"
+      ]
+    },
+    {
+      "who": "ozero",
+      "did": "Lumia 636 work: panel at its real size, Kionix sensor rotation, alarms that turn the screen on, browser tabs at the right size, apps closed before the phone's services when memory runs out",
+      "apps": [
+        "clock",
+        "browser"
+      ]
+    },
+    {
+      "who": "yeyeto2788",
+      "did": "Samsung Galaxy Nexus port, quick settings buttons, screenshots with the screen turned, Maps status bar colours, video selection in Files, Wi-Fi passwords",
+      "apps": [
+        "files",
+        "maps"
+      ]
+    },
+    {
+      "who": "haos-dev",
+      "did": "Samsung Galaxy Tab 3 10.1 port (the first x86 one), 32-bit x86 builds, faster software drawing, Home key of older tablets, battery status on older Samsungs",
+      "apps": []
+    },
+    {
+      "who": "ro2342",
+      "did": "Lumia 830 testing and fixes: speaker, three keys under the screen, backlight, Wi-Fi research",
+      "apps": []
+    },
+    {
+      "who": "juanitoduran171",
+      "did": "Lumia 640 backlight",
+      "apps": []
+    },
+    {
+      "who": "jonnyka",
+      "did": "Auto-rotate on sensors with a mount matrix",
+      "apps": []
+    },
+    {
+      "who": "mas-ony",
+      "did": "Google Pixel 3a XL port, app windows drawn in the right order",
+      "apps": []
+    },
+    {
+      "who": "Max028",
+      "did": "Google Nexus 5 port",
+      "apps": []
+    },
+    {
+      "who": "sabbirbbs",
+      "did": "Xiaomi Poco F1 port",
+      "apps": []
+    },
+    {
+      "who": "android-a5y7lte",
+      "did": "Lenovo Yoga Tab 3 port",
+      "apps": []
+    },
+    {
+      "who": "gitmanbloggus",
+      "did": "Motorola Backflip port",
+      "apps": []
+    },
+    {
+      "who": "adriel",
+      "did": "Google Pixel 4a port",
+      "apps": []
+    },
+    {
+      "who": "ariefwijaya",
+      "did": "Xiaomi Redmi Note 7 port, camera zoom and faster recording, 3-finger screenshots, room for a notch in the status bar, sharper recent apps, automatic mobile data, processor speeds and call sound on more phones",
+      "apps": [
+        "camera"
+      ]
+    },
+    {
+      "who": "akhoa1410",
+      "did": "Pantech Vega Pop Up Note port",
+      "apps": []
+    },
+    {
+      "who": "ket0x4",
+      "did": "OnePlus 9 port",
+      "apps": []
+    },
+    {
+      "who": "apeelme",
+      "did": "Motorola Moto G (1st gen) port",
+      "apps": []
+    },
+    {
+      "who": "prashanthca",
+      "did": "Lenovo ZUK Z2 Plus port",
+      "apps": []
+    },
+    {
+      "who": "Ydnerr",
+      "did": "Xiaomi Redmi 4A port, navigation with the phone's own keys, Linux apps on more phones, touch keys below the screen, tidier recent apps, smooth quick settings, sound and background fixes",
+      "apps": []
+    },
+    {
+      "who": "pham-noah",
+      "did": "Samsung Galaxy S9 port",
+      "apps": []
+    },
+    {
+      "who": "Kyoto-v1",
+      "did": "Samsung Galaxy J2 Pro 2018 port",
+      "apps": []
+    },
+    {
+      "who": "Manoel26",
+      "did": "Samsung Galaxy Tab A 8.0 (2019) Wi-Fi port",
+      "apps": []
+    },
+    {
+      "who": "Kerem4838",
+      "did": "Samsung Galaxy Tab A7 port",
+      "apps": []
+    },
+    {
+      "who": "Eyad-Ayman",
+      "did": "Samsung Galaxy Tab A 10.1 port",
+      "apps": []
+    },
+    {
+      "who": "fkaramaliyev",
+      "did": "Samsung Galaxy A70 port (in progress)",
+      "apps": []
+    },
+    {
+      "who": "vigkrisztian",
+      "did": "Hungarian translation",
+      "apps": []
+    },
+    {
+      "who": "param0",
+      "did": "Russian translation, texts from senders in letters, icons in the quick settings",
+      "apps": [
+        "messages"
+      ]
+    },
+    {
+      "who": "mvnascimento",
+      "did": "Portuguese translation",
+      "apps": []
+    },
+    {
+      "who": "doanhxd",
+      "did": "Razer Phone 2 port (started)",
+      "apps": []
+    }
   ]
 }

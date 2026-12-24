@@ -1,0 +1,678 @@
+From: Cheip OS <noreply@example.invalid>
+Subject: [PATCH] net: ipa2-lite: Answer the modem's filter, config and unknown QMI requests
+
+What: the modem asks the AP side of the IPA QMI service (service 0x31,
+instance 1) for more than INDICATION_REGISTER. Until now every other request
+was dropped without a reply (and, with the old 8 byte receive buffer, even cut
+short). Now, like the downstream IPA 2.x driver (ipa_qmi_service.c):
+ - INSTALL_FILTER_RULE (0x23): decoded (structures and element tables from
+   the 1DKT8H lavender patch, same as downstream ipa_qmi_service_v01.c),
+   answered with success and one handle per rule (handles 69, 70, ... as
+   the downstream driver does, at most 35). The rules are NOT programmed
+   into the hardware; this driver has no data path.
+ - FILTER_INSTALLED_NOTIF (0x24) and CONFIG (0x27): answered with success.
+ - any other request: answered "not supported" (the modem gets an answer
+   instead of a time-out).
+Module parameter ipa2_lite.qmi_answer (default 1, changeable at run time in
+/sys/module/ipa2_lite/parameters/qmi_answer); 0 gives the behaviour of
+patch 0048: only INDICATION_REGISTER is answered, the rest is logged as
+"NOT ANSWERED". The receive buffer is 33705 bytes (the size 1DKT8H uses).
+
+Why: the modem leaves LTE (state registered -> searching) about 90 s after it
+registers, or asserts at 103 to 142 s. Both happen when the modem sets up its
+first data / IMS bearer; it then sends INSTALL_FILTER_RULE to the AP and waits
+for the answer. Without any answer the bearer set-up fails. Not proven; the
+debug log of patch 0048 shows what the modem asks.
+
+Risk: low. An answer can not be worse than silence. If the modem then routes
+uplink data to the AP, this driver has no hardware rules and drops it (there
+is no data path anyway). Turn off: ipa2_lite.qmi_answer=0.
+
+Test: compiled in the quick loop with W=1. Not run on the phone.
+
+---
+--- /dev/null
++++ b/drivers/net/ipa2-lite/ipa-qmi-filter.h
+@@ -0,0 +1,461 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* IPA QMI messages INSTALL_FILTER_RULE (0x23): structures and QMI element
++ * descriptions. Ported from the 1DKT8H/linux-sdm660-lavender-modem patch
++ * "ipa2-lite-mainline-data-port", which in turn follows the downstream
++ * ipa_qmi_service_v01.{h,c}. Included by ipa-qmi.c only.
++ */
++
++#include <linux/soc/qcom/qmi.h>
++#include <linux/stddef.h>
++#include <linux/types.h>
++
++/* The downstream driver keeps at most 35 rules of the modem (MAX_NUM_Q6_RULE) */
++#define IPA_QMI_MAX_FILTERS	35
++/* The IDL allows 64 entries in the message */
++#define IPA_QMI_WIRE_MAX_FILTERS	64
++
++
++/*
++ * IPA filter equations as sent by the modem in INSTALL_FILTER_RULE (0x23).
++ * These follow the IPA v2 QMI service definition used by the SDM660
++ * downstream driver.  Keeping the decoded representation here lets the QMI
++ * server and the IPA command code remain separate.
++ */
++struct ipa_qmi_eq_16 {
++	u8 offset;
++	u16 value;
++};
++
++/* This is an equality equation, not a masked equation. */
++struct ipa_qmi_eq_32 {
++	u8 offset;
++	u32 value;
++};
++
++struct ipa_qmi_range_eq_16 {
++	u8 offset;
++	u16 low;
++	u16 high;
++};
++
++struct ipa_qmi_mask_eq_32 {
++	u8 offset;
++	u32 mask;
++	u32 value;
++};
++
++struct ipa_qmi_mask_eq_128 {
++	u8 offset;
++	u8 mask[16];
++	u8 value[16];
++};
++
++struct ipa_qmi_filter_data {
++	u16 rule_eq_bitmap;
++	u8 tos_eq_present;
++	u8 tos_eq;
++	u8 protocol_eq_present;
++	u8 protocol_eq;
++	u8 num_ihl_offset_range_16;
++	struct ipa_qmi_range_eq_16 ihl_offset_range_16[2];
++	u8 num_offset_meq_32;
++	struct ipa_qmi_mask_eq_32 offset_meq_32[2];
++	u8 tc_eq_present;
++	u8 tc_eq;
++	u8 flow_eq_present;
++	u32 flow_eq;
++	u8 ihl_offset_eq_16_present;
++	struct ipa_qmi_eq_16 ihl_offset_eq_16;
++	u8 ihl_offset_eq_32_present;
++	struct ipa_qmi_eq_32 ihl_offset_eq_32;
++	u8 num_ihl_offset_meq_32;
++	struct ipa_qmi_mask_eq_32 ihl_offset_meq_32[2];
++	u8 num_offset_meq_128;
++	struct ipa_qmi_mask_eq_128 offset_meq_128[2];
++	u8 metadata_meq32_present;
++	struct ipa_qmi_mask_eq_32 metadata_meq32;
++	u8 ipv4_frag_eq_present;
++};
++
++struct ipa_qmi_filter_rule {
++	u32 identifier;
++	u32 ip_type;
++	struct ipa_qmi_filter_data filter_rule;
++	u32 action;
++	u8 route_table_index_valid;
++	u32 route_table_index;
++	u8 mux_id_valid;
++	u32 mux_id;
++};
++
++
++struct ipa_qmi_install_filter_req {
++	u8 rules_valid;
++	u32 rules_len;
++	struct ipa_qmi_filter_rule rules[IPA_QMI_WIRE_MAX_FILTERS];
++	u8 source_pipe_index_valid;
++	u32 source_pipe_index;
++	u8 num_ipv4_filters_valid;
++	u32 num_ipv4_filters;
++	u8 num_ipv6_filters_valid;
++	u32 num_ipv6_filters;
++	u8 xlat_filter_indices_valid;
++	u32 xlat_filter_indices_len;
++	u32 xlat_filter_indices[IPA_QMI_WIRE_MAX_FILTERS];
++};
++
++struct ipa_qmi_filter_handle_map {
++	u32 identifier;
++	u32 handle;
++};
++
++struct ipa_qmi_filter_handle_index_map {
++	u32 handle;
++	u32 index;
++};
++
++struct ipa_qmi_install_filter_rsp {
++	struct qmi_response_type_v01 rsp;
++	u8 handles_valid;
++	u32 handles_len;
++	struct ipa_qmi_filter_handle_map handles[IPA_QMI_WIRE_MAX_FILTERS];
++};
++
++
++#define IPA_QMI_EI(_type, _struct, _field) \
++	{ .data_type = _type, .elem_len = 1, \
++	  .elem_size = sizeof_field(_struct, _field), \
++	  .array_type = NO_ARRAY, .tlv_type = QMI_COMMON_TLV_TYPE, \
++	  .offset = offsetof(_struct, _field) }
++#define IPA_QMI_EOTI { .data_type = QMI_EOTI }
++
++static const struct qmi_elem_info ipa_qmi_eq16_ei[] = {
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_eq_16, offset),
++	IPA_QMI_EI(QMI_UNSIGNED_2_BYTE, struct ipa_qmi_eq_16, value),
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_eq32_ei[] = {
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_eq_32, offset),
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_eq_32, value),
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_range_eq16_ei[] = {
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_range_eq_16, offset),
++	IPA_QMI_EI(QMI_UNSIGNED_2_BYTE, struct ipa_qmi_range_eq_16, low),
++	IPA_QMI_EI(QMI_UNSIGNED_2_BYTE, struct ipa_qmi_range_eq_16, high),
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_mask_eq32_ei[] = {
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_mask_eq_32, offset),
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_mask_eq_32, mask),
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_mask_eq_32, value),
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_mask_eq128_ei[] = {
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_mask_eq_128, offset),
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 16,
++		.elem_size = sizeof(u8),
++		.array_type = STATIC_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_mask_eq_128, mask),
++	},
++	{
++		.data_type = QMI_UNSIGNED_1_BYTE,
++		.elem_len = 16,
++		.elem_size = sizeof(u8),
++		.array_type = STATIC_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_mask_eq_128, value),
++	},
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_filter_rule_ei[] = {
++	IPA_QMI_EI(QMI_UNSIGNED_2_BYTE, struct ipa_qmi_filter_data,
++		      rule_eq_bitmap),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      tos_eq_present),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data, tos_eq),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      protocol_eq_present),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      protocol_eq),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      num_ihl_offset_range_16),
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 2,
++		.elem_size = sizeof(struct ipa_qmi_range_eq_16),
++		.array_type = STATIC_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_data,
++				   ihl_offset_range_16),
++		.ei_array = ipa_qmi_range_eq16_ei,
++	},
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      num_offset_meq_32),
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 2,
++		.elem_size = sizeof(struct ipa_qmi_mask_eq_32),
++		.array_type = STATIC_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_data, offset_meq_32),
++		.ei_array = ipa_qmi_mask_eq32_ei,
++	},
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      tc_eq_present),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data, tc_eq),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      flow_eq_present),
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_filter_data, flow_eq),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      ihl_offset_eq_16_present),
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof(struct ipa_qmi_eq_16),
++		.array_type = NO_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_data, ihl_offset_eq_16),
++		.ei_array = ipa_qmi_eq16_ei,
++	},
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      ihl_offset_eq_32_present),
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof(struct ipa_qmi_eq_32),
++		.array_type = NO_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_data, ihl_offset_eq_32),
++		.ei_array = ipa_qmi_eq32_ei,
++	},
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      num_ihl_offset_meq_32),
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 2,
++		.elem_size = sizeof(struct ipa_qmi_mask_eq_32),
++		.array_type = STATIC_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_data,
++				   ihl_offset_meq_32),
++		.ei_array = ipa_qmi_mask_eq32_ei,
++	},
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      num_offset_meq_128),
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 2,
++		.elem_size = sizeof(struct ipa_qmi_mask_eq_128),
++		.array_type = STATIC_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_data, offset_meq_128),
++		.ei_array = ipa_qmi_mask_eq128_ei,
++	},
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      metadata_meq32_present),
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof(struct ipa_qmi_mask_eq_32),
++		.array_type = NO_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		.offset = offsetof(struct ipa_qmi_filter_data, metadata_meq32),
++		.ei_array = ipa_qmi_mask_eq32_ei,
++	},
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_data,
++		      ipv4_frag_eq_present),
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_filter_spec_ei[] = {
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_filter_rule, identifier),
++	IPA_QMI_EI(QMI_SIGNED_4_BYTE_ENUM, struct ipa_qmi_filter_rule, ip_type),
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof(struct ipa_qmi_filter_data),
++		.array_type = NO_ARRAY,
++		.tlv_type = QMI_COMMON_TLV_TYPE,
++		/* Matches ipa_filter_spec_type_v01::filter_rule downstream. */
++		.offset = offsetof(struct ipa_qmi_filter_rule, filter_rule),
++		.ei_array = ipa_qmi_filter_rule_ei,
++	},
++	IPA_QMI_EI(QMI_SIGNED_4_BYTE_ENUM, struct ipa_qmi_filter_rule, action),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_rule,
++		      route_table_index_valid),
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_filter_rule,
++		      route_table_index),
++	IPA_QMI_EI(QMI_UNSIGNED_1_BYTE, struct ipa_qmi_filter_rule,
++		      mux_id_valid),
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_filter_rule, mux_id),
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_install_filter_req_ei[] = {
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct ipa_qmi_install_filter_req, rules_valid),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct ipa_qmi_install_filter_req, rules_len),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = IPA_QMI_WIRE_MAX_FILTERS,
++		.elem_size = sizeof(struct ipa_qmi_filter_rule),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct ipa_qmi_install_filter_req, rules),
++		.ei_array = ipa_qmi_filter_spec_ei,
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x11,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   source_pipe_index_valid),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof(u32),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x11,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   source_pipe_index),
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x12,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   num_ipv4_filters_valid),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof(u32),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x12,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   num_ipv4_filters),
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x13,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   num_ipv6_filters_valid),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = 1,
++		.elem_size = sizeof(u32),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x13,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   num_ipv6_filters),
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x14,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   xlat_filter_indices_valid),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x14,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   xlat_filter_indices_len),
++	},
++	{
++		.data_type = QMI_UNSIGNED_4_BYTE,
++		.elem_len = IPA_QMI_WIRE_MAX_FILTERS,
++		.elem_size = sizeof(u32),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x14,
++		.offset = offsetof(struct ipa_qmi_install_filter_req,
++				   xlat_filter_indices),
++	},
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_filter_handle_map_ei[] = {
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_filter_handle_map,
++		      identifier),
++	IPA_QMI_EI(QMI_UNSIGNED_4_BYTE, struct ipa_qmi_filter_handle_map,
++		      handle),
++	IPA_QMI_EOTI,
++};
++
++static const struct qmi_elem_info ipa_qmi_install_filter_rsp_ei[] = {
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = 1,
++		.elem_size = sizeof(struct qmi_response_type_v01),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x02,
++		.offset = offsetof(struct ipa_qmi_install_filter_rsp, rsp),
++		.ei_array = qmi_response_type_v01_ei,
++	},
++	{
++		.data_type = QMI_OPT_FLAG,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct ipa_qmi_install_filter_rsp,
++				   handles_valid),
++	},
++	{
++		.data_type = QMI_DATA_LEN,
++		.elem_len = 1,
++		.elem_size = sizeof(u8),
++		.array_type = NO_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct ipa_qmi_install_filter_rsp, handles_len),
++	},
++	{
++		.data_type = QMI_STRUCT,
++		.elem_len = IPA_QMI_WIRE_MAX_FILTERS,
++		.elem_size = sizeof(struct ipa_qmi_filter_handle_map),
++		.array_type = VAR_LEN_ARRAY,
++		.tlv_type = 0x10,
++		.offset = offsetof(struct ipa_qmi_install_filter_rsp, handles),
++		.ei_array = ipa_qmi_filter_handle_map_ei,
++	},
++	IPA_QMI_EOTI,
++};
++
++#undef IPA_QMI_EI
++#undef IPA_QMI_EOTI
+--- a/drivers/net/ipa2-lite/ipa-qmi.c
++++ b/drivers/net/ipa2-lite/ipa-qmi.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/device.h>
++#include <linux/module.h>
+ #include <linux/qrtr.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/qmi.h>
+@@ -13,6 +14,7 @@
+ #include <linux/unaligned.h>
+ 
+ #include "ipa.h"
++#include "ipa-qmi-filter.h"
+ 
+ /* Request/response/indication QMI message ids used for IPA.  Receiving
+  * end issues a response for requests; indications require no response.
+@@ -20,6 +22,9 @@
+ #define IPA_QMI_INDICATION_REGISTER	0x20	/* modem -> AP request */
+ #define IPA_QMI_INIT_DRIVER		0x21	/* AP -> modem request */
+ #define IPA_QMI_INIT_COMPLETE		0x22	/* AP -> modem indication */
++#define IPA_QMI_INSTALL_FILTER_RULE	0x23	/* modem -> AP request */
++#define IPA_QMI_FILTER_INSTALLED_NOTIFY	0x24	/* modem -> AP request */
++#define IPA_QMI_CONFIG			0x27	/* modem -> AP request */
+ 
+ /* The maximum size required for message types.  These sizes include
+  * the message data, along with type (1 byte) and length (2 byte)
+@@ -31,12 +36,15 @@
+ #define IPA_QMI_INIT_DRIVER_REQ_SZ		162	/* client handle -> */
+ #define IPA_QMI_INIT_DRIVER_RSP_SZ		25	/* client handle <- */
+ #define IPA_QMI_INIT_COMPLETE_IND_SZ		7	/* <- server handle */
++#define IPA_QMI_INSTALL_FILTER_RULE_RSP_SZ	783
++/* First handle the downstream driver gives to a modem filter rule */
++#define IPA_QMI_UL_FILTER_HANDLE_START		69
+ 
+ /* Maximum size of messages the AP server socket can receive. The modem can
+  * send an INSTALL_FILTER_RULE request of up to 22369 bytes (downstream
+  * header); with the old 8 byte buffer every message above 8 bytes was cut.
+  */
+-#define IPA_QMI_SERVER_MAX_RCV_SZ		24576
++#define IPA_QMI_SERVER_MAX_RCV_SZ		33705
+ #define IPA_QMI_CLIENT_MAX_RCV_SZ		25
+ 
+ /* Request message for the IPA_QMI_INDICATION_REGISTER request */
+@@ -1106,6 +1114,92 @@ static void ipa_server_indication_register(struct qmi_handle *qmi,
+ 	}
+ }
+ 
++static bool qmi_answer = true;
++module_param(qmi_answer, bool, 0644);
++MODULE_PARM_DESC(qmi_answer, "Answer the modem's INSTALL_FILTER_RULE, FILTER_INSTALLED_NOTIF, CONFIG and unknown IPA QMI requests (default 1)");
++
++/* Answer a request with only a QMI result (result 0 = success). */
++static void ipa_server_basic_response(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
++				      struct qmi_txn *txn, u16 msg_id, u16 result, u16 error)
++{
++	struct ipa_indication_register_rsp rsp = { };
++	struct ipa_qmi *ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
++	int ret;
++
++	rsp.rsp.result = result;
++	rsp.rsp.error = error;
++	ret = qmi_send_response(qmi, sq, txn, msg_id, IPA_QMI_INDICATION_REGISTER_RSP_SZ,
++				ipa_indication_register_rsp_ei, &rsp);
++	ipa_dbg(ipa_qmi->dev, "QMI tx: response id %#x result %u error %u (send %d)\n",
++		msg_id, result, error, ret);
++	if (ret)
++		dev_err(ipa_qmi->dev, "error %d replying to IPA QMI message %#x\n", ret, msg_id);
++}
++
++/* The modem installs its uplink filter rules. This driver has no data path
++ * and does not program them into the hardware; it only gives the modem the
++ * answer the downstream driver gives (success and one handle per rule), so
++ * that the modem does not wait for a reply that never comes.
++ */
++static void ipa_server_install_filter(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
++				      struct qmi_txn *txn, const void *data, size_t count)
++{
++	struct ipa_qmi *ipa_qmi = container_of(qmi, struct ipa_qmi, server_handle);
++	struct ipa_qmi_install_filter_rsp *rsp;
++	struct ipa_qmi_install_filter_req *req;
++	u32 i, n;
++	int ret;
++
++	req = kzalloc(sizeof(*req), GFP_KERNEL);
++	rsp = kzalloc(sizeof(*rsp), GFP_KERNEL);
++	if (!req || !rsp) {
++		dev_err(ipa_qmi->dev, "out of memory for INSTALL_FILTER_RULE\n");
++		goto out;
++	}
++
++	ret = qmi_decode_message(data, count, ipa_qmi_install_filter_req_ei, req);
++	if (ret < 0 || req->rules_len > IPA_QMI_WIRE_MAX_FILTERS) {
++		dev_err(ipa_qmi->dev, "cannot decode INSTALL_FILTER_RULE (%d, rules %u)\n",
++			ret, req->rules_len);
++		req->rules_valid = 0;
++		req->rules_len = 0;
++	}
++
++	ipa_dbg(ipa_qmi->dev,
++		"QMI   INSTALL_FILTER_RULE: rules %u (valid %u) source_pipe %u/%u v4 %u/%u v6 %u/%u xlat %u/%u\n",
++		req->rules_len, req->rules_valid, req->source_pipe_index_valid, req->source_pipe_index,
++		req->num_ipv4_filters_valid, req->num_ipv4_filters,
++		req->num_ipv6_filters_valid, req->num_ipv6_filters,
++		req->xlat_filter_indices_valid, req->xlat_filter_indices_len);
++	for (i = 0; i < req->rules_len && i < 8; i++)
++		ipa_dbg(ipa_qmi->dev,
++			"QMI   rule %u: id %u ip_type %u action %u eq_bitmap %#x route_index %u/%u mux_id %u/%u\n",
++			i, req->rules[i].identifier, req->rules[i].ip_type, req->rules[i].action,
++			req->rules[i].filter_rule.rule_eq_bitmap,
++			req->rules[i].route_table_index_valid, req->rules[i].route_table_index,
++			req->rules[i].mux_id_valid, req->rules[i].mux_id);
++
++	n = min_t(u32, req->rules_len, IPA_QMI_MAX_FILTERS);
++	rsp->rsp.result = QMI_RESULT_SUCCESS_V01;
++	rsp->rsp.error = QMI_ERR_NONE_V01;
++	rsp->handles_valid = req->rules_valid;
++	rsp->handles_len = n;
++	for (i = 0; i < n; i++) {
++		rsp->handles[i].identifier = req->rules[i].identifier;
++		rsp->handles[i].handle = IPA_QMI_UL_FILTER_HANDLE_START + i;
++	}
++
++	ret = qmi_send_response(qmi, sq, txn, IPA_QMI_INSTALL_FILTER_RULE,
++				IPA_QMI_INSTALL_FILTER_RULE_RSP_SZ,
++				ipa_qmi_install_filter_rsp_ei, rsp);
++	ipa_dbg(ipa_qmi->dev, "QMI tx: INSTALL_FILTER_RULE response, %u handles (send %d)\n", n, ret);
++	if (ret)
++		dev_err(ipa_qmi->dev, "error %d replying to INSTALL_FILTER_RULE\n", ret);
++out:
++	kfree(req);
++	kfree(rsp);
++}
++
+ /* Debug: print the TLV types and lengths of a message (no values, so no
+  * identifiers can leak), at most 16 of them.
+  */
+@@ -1128,8 +1222,9 @@ static void ipa_qmi_log_tlvs(struct ipa_qmi *ipa_qmi, const u8 *payload, size_t
+ 
+ /* Every message that reaches the AP server socket (instance 1 of service
+  * 0x31, the one the modem talks to) comes here first, so all of them are
+- * logged. Only INDICATION_REGISTER is answered; everything else is reported
+- * as NOT ANSWERED.
++ * logged. INDICATION_REGISTER, INSTALL_FILTER_RULE, FILTER_INSTALLED_NOTIF
++ * and CONFIG are answered like the downstream driver does; any other request
++ * gets "not supported". With qmi_answer=0 only INDICATION_REGISTER is answered.
+  */
+ static void ipa_server_message(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
+ 			       const void *data, size_t count)
+@@ -1172,8 +1267,29 @@ static void ipa_server_message(struct qmi_handle *qmi, struct sockaddr_qrtr *sq,
+ 		return;
+ 	}
+ 
++	if (hdr->type == QMI_REQUEST && qmi_answer) {
++		switch (msg_id) {
++		case IPA_QMI_INSTALL_FILTER_RULE:
++			ipa_server_install_filter(qmi, sq, &txn, data, count);
++			return;
++		case IPA_QMI_FILTER_INSTALLED_NOTIFY:
++		case IPA_QMI_CONFIG:
++			/* The downstream driver only acknowledges these */
++			ipa_server_basic_response(qmi, sq, &txn, msg_id,
++						  QMI_RESULT_SUCCESS_V01, QMI_ERR_NONE_V01);
++			return;
++		default:
++			/* An answer "not supported" is better for the modem than none */
++			dev_info(ipa_qmi->dev, "QMI rx: request id %#x unknown, answering NOT SUPPORTED\n",
++				 msg_id);
++			ipa_server_basic_response(qmi, sq, &txn, msg_id, QMI_RESULT_FAILURE_V01,
++						  QMI_ERR_NOT_SUPPORTED_V01);
++			return;
++		}
++	}
++
+ 	dev_info(ipa_qmi->dev,
+-		 "QMI rx: id %#x type %u is NOT ANSWERED (no handler in this driver); the modem waits for a reply\n",
++		 "QMI rx: id %#x type %u is NOT ANSWERED (no handler in this driver or qmi_answer=0); the modem waits for a reply\n",
+ 		 msg_id, hdr->type);
+ }
+ 

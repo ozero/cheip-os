@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Redmi 4A (xiaomi-rolex): charger and fuel gauge in the device tree.
+
+The rolex charges through an external SMB358 charger (I2C 0x57, interrupt
+GPIO 61) and reads the battery with a CW2015 fuel gauge (0x62), both on
+i2c@7af5000 (BLSP2 QUP1, GPIO 18/19). The qcom-msm89x7 device tree has
+neither, so the battery only drains. This script adds them to the compiled
+DTB in place:
+  - charger@57 (summit,smb358): USB input only (the SMB358 has one input;
+    enabling "mains" made the driver report a charger that is always
+    plugged in), input limit 1.5 A written to both nibbles of register 01h
+    (the chip takes it from the upper one, the smb347 driver only writes
+    that one from summit,mains-current-limit-microamp)
+  - battery@62 (cellwise,cw2015) with the Sunwoda battery profile, linked
+    to the charger (power-supplies): without the link the gauge always
+    reports Discharging and drops small rises. It used to crash when the
+    SMB358 also registered a "mains" supply; with USB only it does not
+  - a simple-battery node: 4.35 V float, 1.3 A charge, 3030 mAh
+  - pinctrl states for GPIO 61 and, when missing, the bus pins 18/19
+  - l17 and l5 always on: they feed the CW2015, which asks for neither
+    and got switched off in the late regulator cleanup
+
+Tested on a Redmi 4A (aftermarket battery) with 4.4 V / 1.3 A / 1.5 A: charging at about 1% in
+1.6 minutes from 77%, board warm only; with the link and no kernel change
+the status follows plug and unplug (Charging / Discharging). 4.35 V here so a replacement
+battery that is not 4.4 V rated is not overcharged.
+
+Safe to run again: a tree that already has the nodes is left alone, and a
+DTB that does not decompile or recompile is never replaced.
+
+Usage: rolex-charger-dtb [DTB ...]
+Without arguments it edits every *xiaomi-rolex*.dtb under /boot and
+/usr/share/dtbs. Needs dtc.
+"""
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+FLOAT_UV = 4350000
+CHARGE_UA = 1300000
+INPUT_UA = 1500000
+DESIGN_UAH = 3030000
+# CW2015 battery profile from the Xiaomi rolex kernel, the "xinwangda" one
+# (Sunwoda pack). The vendor kernel also has "feimaotui" (Scud pack); the
+# gauge's percentage may be off with a Scud or an aftermarket battery
+PROFILE = ("18 03 6a 6b 6d 6a 68 65 60 63 60 54 5d 59 48 40 38 31 27 24 28 31 43 4d 28 49 0b 85 1c 37 57 6e "
+           "79 7a 7a 7a 3d 1a 62 3f 0a 44 34 55 82 97 9b 13 41 81 94 c2 74 9c bc cb 2f 7d 72 a5 b5 c1 95 61")
+SEARCH = ["/boot", "/usr/share/dtbs"]
+
+
+def log(msg):
+    print("rolex-charger-dtb: " + msg)
+
+
+def block_end(s, i):
+    depth = 1
+    while i < len(s) and depth:
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+        i += 1
+    return i - 1
+
+
+def enclosing_start(s, idx):
+    depth = 0
+    for j in range(idx, -1, -1):
+        if s[j] == "}":
+            depth += 1
+        elif s[j] == "{":
+            if depth == 0:
+                return j + 1
+            depth -= 1
+    return -1
+
+
+def always_on(s, reg):
+    lo, hi = 0, len(s)
+    m = re.search(r'compatible\s*=\s*"qcom,rpm-pm8937-regulators"', s)
+    if m:
+        st = enclosing_start(s, m.start())
+        if st > 0:
+            lo, hi = st, block_end(s, st)
+    mn = re.search(r"(?<![\w-])%s\s*\{" % reg, s[lo:hi])
+    if not mn:
+        log("regulator %s not found, left as it is" % reg)
+        return s
+    ns = lo + mn.end()
+    ne = block_end(s, ns)
+    if "regulator-always-on" in s[ns:ne]:
+        return s
+    log("regulator %s always on" % reg)
+    return s[:ns] + "\n\t\t\t\tregulator-always-on;" + s[ns:]
+
+
+def phandle_of(pattern, s):
+    m = re.search(pattern + r"\s*\{[^}]*?phandle\s*=\s*<(0x[0-9a-fA-F]+)>", s)
+    return m.group(1) if m else None
+
+
+def patch(src):
+    """Return the edited DTS text (unchanged when nothing applies)."""
+    m_i2c = re.search(r"i2c@7af5000\s*\{", src)
+    if not m_i2c:
+        log("i2c@7af5000 not found")
+        return src
+    tlmm = phandle_of(r"pinctrl@1000000", src)
+    if not tlmm:
+        log("tlmm (pinctrl@1000000) not found")
+        return src
+    s0 = m_i2c.end()
+    e0 = block_end(src, s0)
+    body = src[s0:e0]
+    if re.search(r"[\w,-]+@57\s*\{", body) or re.search(r"[\w,-]+@62\s*\{", body):
+        log("charger and fuel gauge already there")
+        return src
+
+    used = [int(x, 16) for x in re.findall(r"phandle\s*=\s*<(0x[0-9a-fA-F]+)>", src)]
+    nxt = max(used) + 1
+    ph_int, ph_bat, ph_chg, ph_pins = ["0x%x" % (nxt + i) for i in range(4)]
+
+    cut = body.find("{")
+    head = body if cut < 0 else body[:cut]
+    need_pins = re.search(r"pinctrl-0\s*=", head) is None
+
+    kids = [
+        "",
+        "\t\t\tcharger@57 {",
+        '\t\t\t\tcompatible = "summit,smb358";',
+        "\t\t\t\treg = <0x57>;",
+        "\t\t\t\tinterrupt-parent = <%s>;" % tlmm,
+        "\t\t\t\tinterrupts = <0x3d 0x02>;",
+        '\t\t\t\tpinctrl-names = "default";',
+        "\t\t\t\tpinctrl-0 = <%s>;" % ph_int,
+        "\t\t\t\tmonitored-battery = <%s>;" % ph_bat,
+        "\t\t\t\tsummit,enable-usb-charging;",
+        "\t\t\t\tsummit,usb-current-limit-microamp = <%d>;" % INPUT_UA,
+        "\t\t\t\tsummit,mains-current-limit-microamp = <%d>;" % INPUT_UA,
+        "\t\t\t\tphandle = <%s>;" % ph_chg,
+        "\t\t\t};",
+        "",
+        "\t\t\tbattery@62 {",
+        '\t\t\t\tcompatible = "cellwise,cw2015";',
+        "\t\t\t\treg = <0x62>;",
+        "\t\t\t\tmonitored-battery = <%s>;" % ph_bat,
+        "\t\t\t\tpower-supplies = <%s>;" % ph_chg,
+        "\t\t\t\tcellwise,battery-profile = [%s];" % PROFILE,
+        "\t\t\t};",
+    ]
+    new_head = head
+    if re.search(r'status\s*=\s*"[^"]*"\s*;', new_head):
+        new_head = re.sub(r'status\s*=\s*"[^"]*"\s*;', 'status = "okay";', new_head, count=1)
+    if need_pins:
+        new_head = ('\n\t\t\tpinctrl-names = "default";\n\t\t\tpinctrl-0 = <%s>;' % ph_pins) + new_head
+    src = src[:s0] + new_head + body[len(head):] + "\n".join(kids) + "\n\t\t" + src[e0:]
+
+    m_t = re.search(r"pinctrl@1000000\s*\{", src)
+    te = block_end(src, m_t.end())
+    pins = ("\n\t\tsmb-int-state {\n"
+            '\t\t\tpins = "gpio61";\n'
+            '\t\t\tfunction = "gpio";\n'
+            "\t\t\tdrive-strength = <0x02>;\n"
+            "\t\t\tbias-pull-up;\n"
+            "\t\t\tphandle = <%s>;\n"
+            "\t\t};\n") % ph_int
+    if need_pins:
+        pins += ("\n\t\ti2c5-default-state {\n"
+                 '\t\t\tpins = "gpio18", "gpio19";\n'
+                 '\t\t\tfunction = "blsp_i2c5";\n'
+                 "\t\t\tdrive-strength = <0x02>;\n"
+                 "\t\t\tbias-disable;\n"
+                 "\t\t\tphandle = <%s>;\n"
+                 "\t\t};\n") % ph_pins
+    src = src[:te] + pins + "\t\t" + src[te:]
+
+    m_root = re.search(r"^/\s*\{", src, re.M)
+    re_end = block_end(src, m_root.end())
+    bat = ("\n\tbattery-rolex {\n"
+           '\t\tcompatible = "simple-battery";\n'
+           "\t\tvoltage-min-design-microvolt = <3400000>;\n"
+           "\t\tvoltage-max-design-microvolt = <%d>;\n"
+           "\t\tconstant-charge-voltage-max-microvolt = <%d>;\n"
+           "\t\tconstant-charge-current-max-microamp = <%d>;\n"
+           "\t\tcharge-term-current-microamp = <150000>;\n"
+           "\t\tcharge-full-design-microamp-hours = <%d>;\n"
+           "\t\tphandle = <%s>;\n"
+           "\t};\n") % (FLOAT_UV, FLOAT_UV, CHARGE_UA, DESIGN_UAH, ph_bat)
+    src = src[:re_end] + bat + src[re_end:]
+
+    src = always_on(src, "l17")
+    src = always_on(src, "l5")
+    log("charger@57 and battery@62 added")
+    return src
+
+
+def edit_dtb(dtb):
+    with tempfile.TemporaryDirectory() as tmp:
+        dts = os.path.join(tmp, "in.dts")
+        out = os.path.join(tmp, "out.dtb")
+        if subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", "-o", dts, dtb]).returncode:
+            log("%s: does not decompile, left alone" % dtb)
+            return False
+        src = open(dts, encoding="utf-8", errors="ignore").read()
+        new = patch(src)
+        if new == src:
+            return True
+        open(dts, "w", encoding="utf-8").write(new)
+        if subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", out, dts]).returncode:
+            log("%s: the edited tree does not compile, left alone" % dtb)
+            return False
+        tmp_dst = dtb + ".cheip-new"
+        with open(out, "rb") as f, open(tmp_dst, "wb") as g:
+            g.write(f.read())
+        os.replace(tmp_dst, dtb)
+        log("%s: charger added" % dtb)
+        return True
+
+
+def main():
+    dtbs = sys.argv[1:]
+    if not dtbs:
+        for d in SEARCH:
+            dtbs += glob.glob(os.path.join(d, "**", "*xiaomi-rolex*.dtb"), recursive=True)
+    if not dtbs:
+        log("no rolex DTB found")
+        return 0
+    for dtb in sorted(set(os.path.realpath(p) for p in dtbs)):
+        try:
+            edit_dtb(dtb)
+        except Exception as e:  # never break a package install
+            log("%s: %s" % (dtb, e))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

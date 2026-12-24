@@ -1,0 +1,12 @@
+[Unit]
+Description=OnePlus 9 s2idle sleep daemon for Cheip OS
+After=cheip-shell.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/cheip/lemonade-sleepd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

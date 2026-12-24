@@ -1,0 +1,17 @@
+#!/bin/sh
+# Ensure sshd (restricted to 172.16.42.1 via 10-cheip-usb-ssh.conf) starts once
+# cheip-usb finishes configuring the USB gadget interface.
+(
+	i=0
+	while [ "$i" -lt 30 ]; do
+		if ip -4 addr show 2>/dev/null | grep -q '172\.16\.42\.1/'; then
+			if ! netstat -tln 2>/dev/null | grep -q '172\.16\.42\.1:22 '; then
+				rc-service sshd zap start >/dev/null 2>&1 || true
+			fi
+			exit 0
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+) >/dev/null 2>&1 &
+exit 0

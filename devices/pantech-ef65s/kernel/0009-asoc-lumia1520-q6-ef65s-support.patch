@@ -1,0 +1,95 @@
+--- a/sound/soc/qcom/lumia1520-q6.c
++++ b/sound/soc/qcom/lumia1520-q6.c
+@@ -810,6 +810,34 @@
+ 	"Handset Mic",	/* r197 */
+ };
+ 
++static const struct snd_soc_dapm_widget ef65s_q6_widgets[] = {
++	SND_SOC_DAPM_HP("Headphones", NULL),
++	SND_SOC_DAPM_SPK("Speaker", NULL),
++	SND_SOC_DAPM_SPK("Earpiece", NULL),
++	SND_SOC_DAPM_LINE("Lineout", NULL),
++	SND_SOC_DAPM_MIC("Handset Mic", NULL),
++};
++
++static const struct snd_soc_dapm_route ef65s_q6_routes[] = {
++	{ "Headphones", NULL, "HEADPHONE" },
++	{ "Speaker", NULL, "SPK_OUT" },
++	{ "Earpiece", NULL, "EAR_OUT" },
++	{ "Lineout", NULL, "LO_OUT" },
++	{ "DMIC1", NULL, "Handset Mic" },
++};
++
++static const struct snd_kcontrol_new ef65s_q6_controls[] = {
++	SOC_DAPM_PIN_SWITCH("Headphones"),
++	SOC_DAPM_PIN_SWITCH("Speaker"),
++	SOC_DAPM_PIN_SWITCH("Earpiece"),
++	SOC_DAPM_PIN_SWITCH("Lineout"),
++	SOC_DAPM_PIN_SWITCH("Handset Mic"),
++};
++
++static const char * const ef65s_q6_pins_off[] = {
++	"Headphones", "Speaker", "Earpiece", "Lineout", "Handset Mic",
++};
++
+ static struct snd_soc_jack lumia_q6_jack;
+ 
+ static struct snd_soc_jack_pin lumia_q6_jack_pins[] = {
+@@ -836,12 +864,18 @@
+ 	unsigned int i;
+ 	int ret;
+ 
++	bool is_ef65s = of_device_is_compatible(card->dev->of_node,
++						"pantech,ef65s-q6-sndcard");
++	const char * const *pins = is_ef65s ? ef65s_q6_pins_off : lumia_q6_pins_off;
++	size_t npins = is_ef65s ? ARRAY_SIZE(ef65s_q6_pins_off)
++				: ARRAY_SIZE(lumia_q6_pins_off);
++
+ 	/* A card whose pins cannot be put OFF does not register. */
+-	for (i = 0; i < ARRAY_SIZE(lumia_q6_pins_off); i++) {
+-		ret = snd_soc_dapm_disable_pin(&card->dapm, lumia_q6_pins_off[i]);
++	for (i = 0; i < npins; i++) {
++		ret = snd_soc_dapm_disable_pin(&card->dapm, pins[i]);
+ 		if (ret) {
+ 			dev_err(card->dev, "could not disable the %s pin: %d\n",
+-				lumia_q6_pins_off[i], ret);
++				pins[i], ret);
+ 			return ret;
+ 		}
+ 	}
+@@ -891,12 +925,21 @@
+ 	 * Set BEFORE qcom_snd_parse_of(), which installs its generic jack
+ 	 * widgets only when the card has none of its own.
+ 	 */
+-	card->dapm_widgets = lumia_q6_widgets;
+-	card->num_dapm_widgets = ARRAY_SIZE(lumia_q6_widgets);
+-	card->dapm_routes = lumia_q6_routes;
+-	card->num_dapm_routes = ARRAY_SIZE(lumia_q6_routes);
+-	card->controls = lumia_q6_controls;
+-	card->num_controls = ARRAY_SIZE(lumia_q6_controls);
++	if (of_device_is_compatible(dev->of_node, "pantech,ef65s-q6-sndcard")) {
++		card->dapm_widgets = ef65s_q6_widgets;
++		card->num_dapm_widgets = ARRAY_SIZE(ef65s_q6_widgets);
++		card->dapm_routes = ef65s_q6_routes;
++		card->num_dapm_routes = ARRAY_SIZE(ef65s_q6_routes);
++		card->controls = ef65s_q6_controls;
++		card->num_controls = ARRAY_SIZE(ef65s_q6_controls);
++	} else {
++		card->dapm_widgets = lumia_q6_widgets;
++		card->num_dapm_widgets = ARRAY_SIZE(lumia_q6_widgets);
++		card->dapm_routes = lumia_q6_routes;
++		card->num_dapm_routes = ARRAY_SIZE(lumia_q6_routes);
++		card->controls = lumia_q6_controls;
++		card->num_controls = ARRAY_SIZE(lumia_q6_controls);
++	}
+ 	card->late_probe = lumia_q6_late_probe;
+ 
+ 	/*
+@@ -922,6 +965,7 @@
+ 
+ static const struct of_device_id lumia_q6_device_id[] = {
+ 	{ .compatible = "nokia,lumia1520-q6-sndcard" },
++	{ .compatible = "pantech,ef65s-q6-sndcard" },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, lumia_q6_device_id);

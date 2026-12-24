@@ -1,0 +1,33 @@
+{
+  "name": "OnePlus 9",
+  "codename": "oneplus-lemonade",
+  "arch": "aarch64",
+  "pmos_device": "oneplus-lemonade",
+  "status": "port",
+  "maintainer": "ket0x4",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "battery",
+    "charging",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "sensors",
+    "rotation",
+    "modem",
+    "calls",
+    "sms",
+    "gps",
+    "suspend",
+    "waydroid"
+  ],
+  "missing": [
+    "camera",
+    "fingerprint"
+  ],
+  "install": "fastboot",
+  "notes": "Snapdragon 888 (SM8350), 8/12 GB RAM, Adreno 660, 1080x2400 120Hz AMOLED, A/B slots, no microSD. Tested on LE2115 with mainline Linux 7.3 (ket0x4/oneplus9-postmarketos) + postmarketOS edge (systemd). Runs on mainline DRM/KMS (SLINT_BACKEND=linuxkms-skia-opengl, SLINT_SCALE_FACTOR=3 -> 360x800 logical points) at 120 Hz. Verified on hardware (2026-12-14): display (1080x2400 @ 120 Hz), touch (s6sy792), GPU (Adreno 660 / Freedreno / Skia OpenGL), backlight and auto-brightness, SLPI sensors and auto-rotation (patched hexagonrpcd + iio-sensor-proxy), USB networking/SSH, battery/charging (bq28z610-0), Wi-Fi 6 (ath11k + iwd, real MAC from op9-addresses), Bluetooth (btqca + bluez-btmgmt, real MAC), audio (PipeWire + WirePlumber + ALSA UCM2), modem (LTE + 5G NR), VoLTE calls (81voltd + op9-callaudio), SMS, GPS (patched ModemManager LOC master-client, live NMEA), s2idle suspend with full AMOLED panel power-off (lemonade-sleepd), Waydroid (LineageOS 20 MAINLINE running on wayland-1), browser (cheip-web + Firefox), and Store Linux apps (Console/kgx with /dev/media bwrap fix). Partial/Missing: camera (all 4 sensors probe and stream preview in Cheip OS via libcamera SoftISP, but preview is inverted with green tint, low brightness and unstable AF); fingerprint reader (unsupported on mainline due to TrustZone secure storage)."
+}

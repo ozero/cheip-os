@@ -1,0 +1,50 @@
+#!/bin/sh
+# Pixel 3a XL: there is no sound server on Cheip OS, so this switches the sound
+# on (UCM), then follows the headphone plug and the volume.
+# shortcut: if the audio chip crashes, the sound is back only after a restart
+# of the phone; run this again from a udev rule if that happens in practice.
+card="Google Pixel 3a"
+get() { amixer -D hw:G3a cget "$1" | sed -n 's/.*: values=//p'; }
+put() { amixer -q -D hw:G3a cset "name='$1'" "$2"; }
+
+# Music reaches both outputs (50-bonito.conf). The kernel turns the headphone
+# amplifier off without a plug, the speakers have to be told.
+plug() {
+	on=1
+	[ "$(get "iface=CARD,name='Headphone Jack'")" = on ] && on=0
+	put "Top AMP Enable Switch" $on
+	put "Bottom AMP Enable Switch" $on
+}
+
+# The shell moves the speakers (816 is 0 dB, 8 steps a dB), the headphones
+# follow (84 is 0 dB, 1 step a dB), 6 dB lower to spare the ears.
+volume() {
+	speakers=$(get "name='Top Digital PCM Volume'")
+	v=$((78 - (816 - ${speakers:-0}) / 8))
+	[ $v -gt 0 ] || v=0
+	put "Digital RX1 Digital Volume" $v
+	put "Digital RX2 Digital Volume" $v
+}
+
+{
+	until grep -q "$card" /proc/asound/cards; do sleep 2; done
+	alsactl monitor hw:G3a | {
+		sleep 1 # it is listening now: no change gets lost
+		# the volume first: headphones must never start at full level
+		volume
+		# two runs: the profile refuses both outputs in one
+		alsaucm -c "$card" set _verb VoiceCall set _enadev Headphones
+		alsaucm -c "$card" set _verb VoiceCall set _enadev Speakers set _enadev Microphone
+		# apps record in mono and nothing raises the level for them: the highest
+		# level, and the microphone in both channels (one of them was silence)
+		put "ADC1 Capture Volume" 63
+		put "Sto1 ADC MIXR DMIC Switch" 1
+		plug
+		while read -r change; do
+			case $change in
+			*"Headphone Jack"*) plug ;;
+			*"Top Digital PCM Volume"*) volume ;;
+			esac
+		done
+	}
+} > /var/log/cheip-bonito-audio.txt 2>&1 &

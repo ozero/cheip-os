@@ -1,0 +1,8 @@
+#!/bin/sh
+rc-update -q add gtaxl-macs default
+rc-update -q add gtaxl-cpufreq default
+rc-update -q add gtaxl-speed default
+rc-update -q add gtaxl-memory default
+rc-update -q add dnsmasq default
+rc-update -q add gtaxl-offcharge boot
+exit 0

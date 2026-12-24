@@ -1,0 +1,104 @@
+# Reference: <https://postmarketos.org/devicepkg>
+# Cheip OS port: devices/samsung-gtaxllte in github.com/cheipstudio-cmyk/cheip-os
+pkgname=device-samsung-gtaxllte
+pkgdesc="Samsung Galaxy Tab A 10.1 (2016) LTE (SM-T585)"
+pkgver=1
+pkgrel=31
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+license="MIT"
+arch="aarch64"
+options="!check !archcheck"
+install="$pkgname.post-install"
+depends="
+	dtbtool-exynos
+	linux-postmarketos-exynos7870
+	linux-firmware-ath10k
+	linux-firmware-qca
+	alsa-utils
+	v4l-utils
+	bluez-btmgmt
+	libcamera-ipa
+	libcamera-tools
+	libcamera-gstreamer
+	mesa-dri-gallium
+	mkbootimg
+	postmarketos-base
+	dnsmasq
+	nftables
+"
+makedepends="devicepkg-dev"
+source="
+	deviceinfo
+	kernel-cmdline.conf
+	cheip-shell.env
+	gtaxl-display-modules.conf
+	gtaxl-cpufreq.initd
+	gtaxl-speed.initd
+	gtaxl-memory.initd
+	gtaxl-zram-min
+	gtaxl-audio-defaults
+	90-gtaxl-audio.rules
+	90-gtaxl-mfc.rules
+	gtaxl-macs.initd
+	gtaxl-wifi-mac.conf
+	gtaxl-dns.conf
+	gtaxl-dns-cache.conf
+	60-gtaxl-audio.conf
+	gtaxl-offcharge
+	gtaxl-offcharge.initd
+"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+
+	# Cheip OS: keep its renderer choice away from the Lumia display code
+	install -Dm644 "$srcdir"/cheip-shell.env "$pkgdir"/var/lib/cheip/shell.env
+	touch "$pkgdir"/var/lib/cheip/gpu-ui-off
+	# the CPU governor Cheip OS's shell service sets (see gtaxl-speed)
+	echo performance > "$pkgdir"/var/lib/cheip/governor
+
+	install -Dm644 "$srcdir"/gtaxl-display-modules.conf \
+		"$pkgdir"/etc/modprobe.d/gtaxl-display-modules.conf
+	# loaded by its init script (overclock with a fall back), not modules-load
+	install -Dm755 "$srcdir"/gtaxl-cpufreq.initd "$pkgdir"/etc/init.d/gtaxl-cpufreq
+	install -Dm755 "$srcdir"/gtaxl-speed.initd "$pkgdir"/etc/init.d/gtaxl-speed
+	install -Dm755 "$srcdir"/gtaxl-memory.initd "$pkgdir"/etc/init.d/gtaxl-memory
+	install -Dm644 "$srcdir"/gtaxl-zram-min "$pkgdir"/var/lib/cheip/zram-min
+	install -Dm755 "$srcdir"/gtaxl-audio-defaults 		"$pkgdir"/usr/libexec/gtaxl-audio-defaults
+	install -Dm644 "$srcdir"/90-gtaxl-mfc.rules "$pkgdir"/usr/lib/udev/rules.d/90-gtaxl-mfc.rules
+	install -Dm644 "$srcdir"/90-gtaxl-audio.rules 		"$pkgdir"/usr/lib/udev/rules.d/90-gtaxl-audio.rules
+	install -Dm755 "$srcdir"/gtaxl-macs.initd 		"$pkgdir"/etc/init.d/gtaxl-macs
+	install -Dm644 "$srcdir"/gtaxl-wifi-mac.conf 		"$pkgdir"/etc/NetworkManager/conf.d/gtaxl-wifi-mac.conf
+	install -Dm644 "$srcdir"/gtaxl-dns.conf "$pkgdir"/etc/NetworkManager/conf.d/gtaxl-dns.conf
+	install -Dm644 "$srcdir"/gtaxl-dns-cache.conf "$pkgdir"/etc/dnsmasq.d/cheip-cache.conf
+	# 16-bit sound: the I2S does not start in 24-bit (videos froze on their first frame)
+	install -Dm644 "$srcdir"/60-gtaxl-audio.conf "$pkgdir"/etc/alsa/conf.d/60-gtaxl-audio.conf
+	# plugged in while off: the battery on screen, nothing else starts
+	install -Dm755 "$srcdir"/gtaxl-offcharge "$pkgdir"/usr/libexec/gtaxl-offcharge
+	install -Dm755 "$srcdir"/gtaxl-offcharge.initd "$pkgdir"/etc/init.d/gtaxl-offcharge
+}
+
+sha512sums="
+626bf5b4ff2c9b1444f7622e9631b74ea231e5e200a4868bee22f36ced218c841d617c2b8e24485e54ed6184ca5425c250189a3151901cce0cf7eef35c2490bd  deviceinfo
+00f2923746c44687bd3ea05acee5a1e13c0dea1c4ba567546b3cd4145e12bc6bfd77c0ad431721ca46470c7258524d9d9bbfcce117b5e5ddf5c64a8a45b8c417  kernel-cmdline.conf
+b633b2dfcfcb5a07718b8c04c7dc1056171005cc0a41f6671569a66999de8e8a6c0b106c9c598106a340e43b6865ee4126cbe03171655e028a0f616548b6ba9d  cheip-shell.env
+a74fc1ac02cd1f5124db58e6239ac22bbb2d8ba21bb4ff9d56b6cbd7919b0a8c4e63d60c483a9abbcaba89ce090aad9e514f3236bc6573281e2d706cae14e9fb  gtaxl-display-modules.conf
+28406f8bb38713f08ff0c171f1b33b85379ee102ce60917358b8abd1eb245c16a37dd7da58c7e2ee0ad9e303cef490bae243332ceecc988e2965cfaf0b6fff68  gtaxl-cpufreq.initd
+9a5f07b1cbfeb559010b0399c5326da43de8465b6bfd793e95ddc5d077581bc1310c73066dd27f50f730c8997f61b2d6092a43d899dc759c3c2a5193a068282e  gtaxl-speed.initd
+0c1e51c147228491b8e3c2fbead48beffc93230b1b824f299a38ad547b647112d4952903c5afeab50c567b8edb6ca3892726ef3b978e915ab76d35eaee6e898c  gtaxl-memory.initd
+b1468767ad4853fae0d1a1d40605213a24350f56894717f86834089c9eb64d3896ed6c6b2fa0f53884e5f0113389fdc859595657cf818f55fb3c69eaa31ec212  gtaxl-zram-min
+3305386393fd801dd0fb63daae4e50a12ac6b0691367a7e0dd1a854801c9cbaab314b7e4837a6ac54301aec29045e8b45533f598cbbe4dfbc3dc62d9f86989b7  gtaxl-audio-defaults
+a6204115bf5089c7e67a28f384d62b2e226b72b8c2814833164a7387f771f4c08a4f24189a032d111d03c3d2f320d56079ec7080743615a21d4a35816e7925c8  90-gtaxl-audio.rules
+ff75ee538bcad60fba4ae0ff52df7f0e2b81d8d65d9642f65ac269501ee97d0b1cc6009cafd04e7723a5a2aa41a48ad898ad9440a167ee1a89a0b09978f0ac0b  90-gtaxl-mfc.rules
+954fc0e86a5e48d8f0657827210c0e7caedcd9e199bc7829565c3d9ad833210bc84f38d0531cdc05a6d61eb407a338f6346007c46bdd71f833f50b5590f1b7da  gtaxl-macs.initd
+423d7ddd65488c4cf794efedd6d739c5adc49da9c7dc471371dd890ceb5a6438f9dbe71c6f39053a9f9660db9e0e859532fb2c403b8754f33da34467551f3623  gtaxl-wifi-mac.conf
+59c027078a79e1f6e10f9bcb95a707136b4f73fdd2641f29243f48db9a5c47e468d3c10174e0f9075bf19d09ed14b1a4790fa282ed2613f138b0b9525df84d74  gtaxl-dns.conf
+0ef2251d4d0be1eeaa5beb10c470ceb1dcfda027717eed1722d020244080a3c8c6301b10503a14fcbf3fed6f87c7b55086bba069bfbc5e3d4e8b0fd58fffdf13  gtaxl-dns-cache.conf
+0220ec673fcffd74559a10232d53e3be83666c81614145b131a9ef752e9df44a626418e854b578f4b8b5e8c484ddc4207d4790b6221a69f8cff1c5ceabd9a392  60-gtaxl-audio.conf
+79fb6ee42e8d9df1091ee78061be006472cd52f57d9a02e59422d673d4873ce36ac5b5c2f753cab1beda1dae03e9d08d8eab1b75ac9f97f31eb73c15db95d942  gtaxl-offcharge
+885010cb3874f3106a83401e02dff2518ebe1d2af16a96938910ec2f01f491adb051a5b10b8064533eacc3d6d9f68989ee62b77aa07c12c5f48f1a3b5ccfeb09  gtaxl-offcharge.initd
+"

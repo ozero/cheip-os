@@ -98,6 +98,28 @@ fn full_wallpaper(wp: i32) -> slint::Image {
     img
 }
 
+/// The image cut to the screen's proportions (centred, like image-fit
+/// cover) and scaled to its exact size, without alpha: the software
+/// renderer then copies it instead of resampling and blending it
+fn fit_screen(img: &slint::Image, w: u32, h: u32) -> Option<slint::Image> {
+    let buf = img.to_rgba8()?;
+    let (iw, ih) = (buf.width(), buf.height());
+    if iw == 0 || ih == 0 {
+        return None;
+    }
+    let src = image::RgbaImage::from_raw(iw, ih, buf.as_bytes().to_vec())?;
+    // the largest crop with the screen's proportions
+    let (cw, ch) = if iw as u64 * h as u64 > ih as u64 * w as u64 {
+        ((ih as u64 * w as u64 / h as u64) as u32, ih)
+    } else {
+        (iw, (iw as u64 * h as u64 / w as u64) as u32)
+    };
+    let cut = image::imageops::crop_imm(&src, (iw - cw) / 2, (ih - ch) / 2, cw.max(1), ch.max(1)).to_image();
+    let out = image::imageops::resize(&cut, w, h, image::imageops::FilterType::Triangle);
+    let rgb: Vec<u8> = out.pixels().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    Some(slint::Image::from_rgb8(slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&rgb, w, h)))
+}
+
 /// Luminosita media della parte alta dell'immagine
 fn is_light(img: &slint::Image) -> bool {
     let Some(buf) = img.to_rgba8() else { return false };
@@ -342,8 +364,20 @@ pub fn apply(ui: &AppWindow, dark: bool, wp: i32, palette: i32, kind: i32) {
             FULL_BLUR.with(|c| *c.borrow_mut() = (wp, b));
         }
     }
+    // Software drawing: the wallpaper and its blur cut and scaled once to
+    // the screen, opaque. Drawn as they are (720x1280 cover-scaled onto a
+    // 1280x800 tablet, the blur 144x256 blown up) the renderer resampled
+    // a whole screen of pixels in every frame of every animation
+    let size = ui.window().size();
+    let software = std::env::var("SLINT_BACKEND").map(|b| b.contains("software")).unwrap_or(false);
+    let (full, blur) = if software && size.width > 0 && size.height > 0 {
+        let blur = FULL_BLUR.with(|c| c.borrow().1.clone());
+        (fit_screen(&full, size.width, size.height).unwrap_or(full), fit_screen(&blur, size.width, size.height).unwrap_or(blur))
+    } else {
+        (full, FULL_BLUR.with(|c| c.borrow().1.clone()))
+    };
     g.set_wp_image(full);
-    g.set_wp_blur(FULL_BLUR.with(|c| c.borrow().1.clone()));
+    g.set_wp_blur(blur);
     g.set_wp_ink(if light { Color::from_rgb_u8(0x1b, 0x1b, 0x1f) } else { Color::from_rgb_u8(255, 255, 255) });
     g.set_wp_accent(if amoled { hex(lumia(palette)) } else { col(if light { on_wp.on_primary_fixed_variant() } else { on_wp.primary_fixed() }) });
     // for the Cheip apps that run as their own program

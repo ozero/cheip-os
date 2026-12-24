@@ -1,0 +1,74 @@
+# Device fixes for Cheip OS on the Google Pixel 4a (google-sunfish), on top
+# of the generic postmarketOS qcom-sm7150 port. Contains no vendor files.
+pkgname=cheip-device-google-sunfish
+pkgver=0.1
+pkgrel=0
+pkgdesc="Cheip OS: Pixel 4a (google-sunfish) touchscreen DTB and loader, IPA blacklist, sleep and sensor fixes"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-2.0-only"
+depends="kmod openrc"
+makedepends="dtc python3"
+install="$pkgname.post-install"
+options="!check"
+_uboot=2025-12-02
+source="
+	u-boot-sm7150-google-sunfish-$_uboot.img::https://github.com/sm7150-mainline/u-boot/releases/download/$_uboot/u-boot-sm7150-google-sunfish.img
+	extract-uboot-dtb.py
+	sunfish-pmos.dts
+	00-dtc-roundtrip-fix.dts
+	01-touch.dts
+	02-panel-link-reset-pin.dts
+	03-adsp-sleepstate.dts
+	04-battery-gauge.dts
+	deviceinfo
+	blacklist-ipa.conf
+	blacklist-stmfts.conf
+	stmfts-guard
+	stmfts-guard.initd
+	cpuidle-s2idle-wfi-only
+	81-libssc-google-sunfish.rules
+"
+builddir="$srcdir"
+
+build() {
+	# The DTB is U-Boot's own sunfish tree (sm7150-mainline/u-boot release)
+	# plus the fragments: touchscreen, panel link, ADSP sleepstate, fuel gauge.
+	python3 extract-uboot-dtb.py u-boot-sm7150-google-sunfish-$_uboot.img uboot.dtb
+	dtc -q -I dtb -O dts -s -o uboot.dts uboot.dtb
+	dtc -q -I dts -O dtb -o sm7150-google-sunfish-pmos.dtb sunfish-pmos.dts
+}
+
+package() {
+	install -Dm644 sm7150-google-sunfish-pmos.dtb "$pkgdir"/boot/dtbs/qcom/sm7150-google-sunfish-pmos.dtb
+	# boot-deploy reads /etc/deviceinfo: use the DTB above
+	install -Dm644 deviceinfo "$pkgdir"/etc/deviceinfo
+	# IPA resets the SoC if it loads while the modem starts: never at boot
+	install -Dm644 blacklist-ipa.conf "$pkgdir"/etc/modprobe.d/blacklist-ipa.conf
+	# stmfts is loaded only by stmfts-guard (skips it after a crash)
+	install -Dm644 blacklist-stmfts.conf "$pkgdir"/etc/modprobe.d/blacklist-stmfts.conf
+	install -Dm755 stmfts-guard "$pkgdir"/usr/sbin/stmfts-guard
+	install -Dm755 stmfts-guard.initd "$pkgdir"/etc/init.d/stmfts-guard
+	# s2idle never returns unless only WFI is allowed while suspended
+	install -Dm755 cpuidle-s2idle-wfi-only "$pkgdir"/usr/lib/elogind/system-sleep/cpuidle-s2idle-wfi-only
+	# accelerometer mount matrix (auto-rotation upright)
+	install -Dm644 81-libssc-google-sunfish.rules "$pkgdir"/usr/lib/udev/rules.d/81-libssc-google-sunfish.rules
+}
+
+sha512sums="
+a14fb840a5c072a394fe51ecce1dc15063084437f0219ecb206dbe049f5dcff9e8c3d2f3759284ada84e59657f44243b988a438289ac65c3022813aed63b6ffc  u-boot-sm7150-google-sunfish-2025-12-02.img
+b26ee2f3669ab75d720e6dbbea329e96b1cf508567fad9b003a9214bcdb433a698289cb0aed5769a0b6594bc41f578f10d5be0e537a2a6bed08be006edd6fe40  extract-uboot-dtb.py
+5d1836f08a59f32dc4550371a71315648425c99a4fa0c7d18ea32ac22e1675a317d3f719ef8b9718bee20665417a293992cc5346717216dd4e881fdcfa3dcd68  sunfish-pmos.dts
+b3319ef2a0a4ccf908e1fb131cf11010fa96b72e0356b3666d34a8f68c7627e979674dab913579737953eecd00bbc17d05b21f32501dc5aa4e81c336fd0e71bd  00-dtc-roundtrip-fix.dts
+ee777715f8aa4694640919bfeb49247b4e62ccb0513ca89f56a1143afd52a8293a5b9fd95d9003e01a90e5ae0bd766bd62779f73cb060ec8427806dda6804d96  01-touch.dts
+606580341cf973ce2c133e55d5f05032348c67d5fbde91b35cb39b6680026e72ecda776431e179f35137c5d70afbf532acb04390b2bb18a073f449ea184f2ee1  02-panel-link-reset-pin.dts
+8d52eefca06288e0ca40a1105a6f9880ab76e3863759d1acb97b98e4e578f400e64e8a4a17809c8daf60821440143875d14f7d87610f30d84e162ccffacd800c  03-adsp-sleepstate.dts
+d80cd7f96686afa1307610d60cc557b4a70a1346330f39c1e70ecccf1b4fcbaabb9e7d0516870638542e5811221a6bfbebcad7dc438217951e932112457b35e0  04-battery-gauge.dts
+9b7eb89bd86e9ce7f69556cec4bdbfa878d1cdde1a703e6659d2a0812f2fd1329a791feedf12b246075a7232cd6cec7d6f1b04a8c36c36227d155ffc4c8ea89e  deviceinfo
+4352558c59d47e939c66492267692c71f5e3e932305e9706ff47d96085d94553527fad847638fdd7f03283e96b2985a3794f659e876f3f1474975d74c2e875bc  blacklist-ipa.conf
+cf83610f00d048d8fd9387ab1c0527c1c1ec984bc4279fa3b1a15851553d335724f9c3c119ae004f35a5ce3fa45096708a0931a62d0c1b32c0f7a93fd31be3f6  blacklist-stmfts.conf
+f737750fa554c8c97b719682bd6bad999134e13db0c34ed6db8369449084c0ecef7e7f563b673bd93fc2e41d4f7c29a6fb3dc12147396646c2f6ee617ca3e19d  stmfts-guard
+0a84810f95fe658ff3c3346c842651caa8bd790a50bc8cefbbee4fda35617bb2990f7f2d984f1b978a9601fb6841450beab68a661eccc317a7fdabf191ae5f00  stmfts-guard.initd
+985b04d0cb092aa440ea476622e2a4a02bdf41fb8c92aa1f1a5941a61af223cf3501021ba2abb40355883df42412babd50d94109dbc960303b48625f581969fa  cpuidle-s2idle-wfi-only
+7fc51e36f6d97fc5d81d0e1552a92fd84f5c3b57345db323bf42282b5519c2fa328fdc0963d38cb49ee94ce947e32246cafae1e7d50cc6018e7992c4353b03fb  81-libssc-google-sunfish.rules
+"

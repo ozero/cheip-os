@@ -1,0 +1,254 @@
+diff --git a/drivers/leds/Kconfig b/drivers/leds/Kconfig
+index 6e3dce7..cef4299 100644
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -911,6 +911,16 @@ config LEDS_PM8058
+ 	  Choose this option if you want to use the LED drivers in
+ 	  the Qualcomm PM8058 PMIC.
+ 
++config LEDS_PM8941_TORCH
++	tristate "Torch LED support for Qualcomm PM8941 PMIC"
++	depends on LEDS_CLASS
++	depends on MFD_SPMI_PMIC || COMPILE_TEST
++	depends on OF
++	select REGMAP
++	help
++	  Say Y or M here to enable torch mode for the flash LED
++	  controller inside Qualcomm PM8941 PMICs.
++
+ config LEDS_MLXCPLD
+ 	tristate "LED support for the Mellanox boards"
+ 	depends on X86 && DMI
+diff --git a/drivers/leds/Makefile b/drivers/leds/Makefile
+index 9a0333e..a2ff816 100644
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -80,6 +80,7 @@ obj-$(CONFIG_LEDS_PCA955X)		+= leds-pca955x.o
+ obj-$(CONFIG_LEDS_PCA963X)		+= leds-pca963x.o
+ obj-$(CONFIG_LEDS_PCA995X)		+= leds-pca995x.o
+ obj-$(CONFIG_LEDS_PM8058)		+= leds-pm8058.o
++obj-$(CONFIG_LEDS_PM8941_TORCH)		+= leds-pm8941-torch.o
+ obj-$(CONFIG_LEDS_POWERNV)		+= leds-powernv.o
+ obj-$(CONFIG_LEDS_PWM)			+= leds-pwm.o
+ obj-$(CONFIG_LEDS_QNAP_MCU)		+= leds-qnap-mcu.o
+diff --git a/drivers/leds/leds-pm8941-torch.c b/drivers/leds/leds-pm8941-torch.c
+new file mode 100644
+index 0000000..7da86f8
+--- /dev/null
++++ b/drivers/leds/leds-pm8941-torch.c
+@@ -0,0 +1,215 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Torch LED driver for Qualcomm PM8941 flash LED controller (0xd300).
++ */
++
++#include <linux/leds.h>
++#include <linux/minmax.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++
++#define FLASH_MAX_CURR(base)		((base) + 0x41)
++#define FLASH_LED_0_CURR(base)		((base) + 0x42)
++#define FLASH_LED_1_CURR(base)		((base) + 0x43)
++#define FLASH_ENABLE_CONTROL(base)	((base) + 0x46)
++#define FLASH_LED_STROBE_CTRL(base)	((base) + 0x47)
++#define FLASH_LED_UNLOCK_SECURE(base)	((base) + 0xd0)
++#define FLASH_LED_TORCH(base)		((base) + 0xe4)
++
++#define FLASH_TORCH_MAX_LEVEL		0x0f
++#define FLASH_ENABLE_MASK		0xe0
++#define FLASH_ENABLE_MODULE		0x80
++#define FLASH_TORCH_OUTPUT		0xc0
++#define FLASH_UNLOCK_SECURE		0xa5
++#define FLASH_TORCH_MASK		0x03
++#define FLASH_LED_TORCH_ENABLE		0x00
++#define FLASH_LED_TORCH_DISABLE		0x03
++
++struct pm8941_torch {
++	struct device *dev;
++	struct regmap *map;
++	struct regulator *boost;
++	struct led_classdev cdev;
++	struct mutex lock;
++	u32 base;
++	bool enabled;
++};
++
++static int pm8941_torch_disable_hw(struct pm8941_torch *led)
++{
++	int rc;
++
++	rc = regmap_update_bits(led->map, FLASH_LED_STROBE_CTRL(led->base),
++				FLASH_TORCH_OUTPUT, 0);
++	if (rc)
++		return rc;
++
++	rc = regmap_write(led->map, FLASH_LED_UNLOCK_SECURE(led->base),
++			  FLASH_UNLOCK_SECURE);
++	if (rc)
++		return rc;
++
++	rc = regmap_update_bits(led->map, FLASH_LED_TORCH(led->base),
++				FLASH_TORCH_MASK, FLASH_LED_TORCH_DISABLE);
++	if (rc)
++		return rc;
++
++	return regmap_update_bits(led->map, FLASH_ENABLE_CONTROL(led->base),
++				  FLASH_ENABLE_MODULE, 0);
++}
++
++static int pm8941_torch_enable_hw(struct pm8941_torch *led, u8 cur)
++{
++	int rc;
++
++	rc = regmap_write(led->map, FLASH_LED_UNLOCK_SECURE(led->base),
++			  FLASH_UNLOCK_SECURE);
++	if (rc)
++		return rc;
++
++	rc = regmap_update_bits(led->map, FLASH_LED_TORCH(led->base),
++				FLASH_TORCH_MASK, FLASH_LED_TORCH_ENABLE);
++	if (rc)
++		return rc;
++
++	rc = regmap_write(led->map, FLASH_LED_0_CURR(led->base), cur);
++	if (rc)
++		return rc;
++
++	rc = regmap_write(led->map, FLASH_LED_1_CURR(led->base), cur);
++	if (rc)
++		return rc;
++
++	rc = regmap_write(led->map, FLASH_MAX_CURR(led->base),
++			  FLASH_TORCH_MAX_LEVEL);
++	if (rc)
++		return rc;
++
++	rc = regmap_update_bits(led->map, FLASH_ENABLE_CONTROL(led->base),
++				FLASH_ENABLE_MASK, FLASH_ENABLE_MODULE);
++	if (rc)
++		return rc;
++
++	return regmap_update_bits(led->map, FLASH_LED_STROBE_CTRL(led->base),
++				  FLASH_TORCH_OUTPUT, FLASH_TORCH_OUTPUT);
++}
++
++static int pm8941_torch_set(struct led_classdev *cdev,
++			    enum led_brightness brightness)
++{
++	struct pm8941_torch *led = container_of(cdev, struct pm8941_torch, cdev);
++	int rc = 0;
++
++	mutex_lock(&led->lock);
++
++	if (brightness == LED_OFF) {
++		if (!led->enabled)
++			goto out_unlock;
++
++		rc = pm8941_torch_disable_hw(led);
++		regulator_disable(led->boost);
++		led->enabled = false;
++		goto out_unlock;
++	}
++
++	if (!led->enabled) {
++		rc = regulator_enable(led->boost);
++		if (rc) {
++			dev_err(led->dev, "failed to enable torch boost: %d\n", rc);
++			goto out_unlock;
++		}
++		led->enabled = true;
++	}
++
++	rc = pm8941_torch_enable_hw(led,
++		clamp_t(unsigned int, brightness, 1, FLASH_TORCH_MAX_LEVEL));
++	if (rc) {
++		dev_err(led->dev, "failed to set torch brightness: %d\n", rc);
++		pm8941_torch_disable_hw(led);
++		regulator_disable(led->boost);
++		led->enabled = false;
++	}
++
++out_unlock:
++	mutex_unlock(&led->lock);
++	return rc;
++}
++
++static int pm8941_torch_probe(struct platform_device *pdev)
++{
++	struct led_init_data init_data = {};
++	struct device *dev = &pdev->dev;
++	struct pm8941_torch *led;
++	int rc;
++
++	led = devm_kzalloc(dev, sizeof(*led), GFP_KERNEL);
++	if (!led)
++		return -ENOMEM;
++
++	led->dev = dev;
++	mutex_init(&led->lock);
++
++	led->map = dev_get_regmap(dev->parent, NULL);
++	if (!led->map)
++		return -ENXIO;
++
++	rc = of_property_read_u32(dev_of_node(dev), "reg", &led->base);
++	if (rc)
++		return rc;
++
++	led->boost = devm_regulator_get(dev, "torch");
++	if (IS_ERR(led->boost))
++		return dev_err_probe(dev, PTR_ERR(led->boost),
++				     "failed to get torch boost supply\n");
++
++	pm8941_torch_disable_hw(led);
++
++	led->cdev.max_brightness = FLASH_TORCH_MAX_LEVEL;
++	led->cdev.brightness_set_blocking = pm8941_torch_set;
++	led->cdev.flags = LED_CORE_SUSPENDRESUME;
++
++	init_data.fwnode = dev_fwnode(dev);
++	platform_set_drvdata(pdev, led);
++
++	return led_classdev_register_ext(dev, &led->cdev, &init_data);
++}
++
++static void pm8941_torch_remove(struct platform_device *pdev)
++{
++	struct pm8941_torch *led = platform_get_drvdata(pdev);
++
++	led_classdev_unregister(&led->cdev);
++	pm8941_torch_set(&led->cdev, LED_OFF);
++}
++
++static void pm8941_torch_shutdown(struct platform_device *pdev)
++{
++	struct pm8941_torch *led = platform_get_drvdata(pdev);
++
++	pm8941_torch_set(&led->cdev, LED_OFF);
++}
++
++static const struct of_device_id pm8941_torch_of_match[] = {
++	{ .compatible = "qcom,pm8941-torch" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pm8941_torch_of_match);
++
++static struct platform_driver pm8941_torch_driver = {
++	.probe = pm8941_torch_probe,
++	.remove = pm8941_torch_remove,
++	.shutdown = pm8941_torch_shutdown,
++	.driver = {
++		.name = "pm8941-torch",
++		.of_match_table = pm8941_torch_of_match,
++	},
++};
++module_platform_driver(pm8941_torch_driver);
++
++MODULE_DESCRIPTION("Qualcomm PM8941 Torch LED driver");
++MODULE_LICENSE("GPL");

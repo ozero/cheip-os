@@ -1,6 +1,8 @@
---- a/drivers/net/wireless/ath/wcn36xx/smd.c	2026-11-29 11:27:31.172056993 +0100
-+++ b/drivers/net/wireless/ath/wcn36xx/smd.c	2026-11-29 11:27:31.174328932 +0100
-@@ -573,13 +573,20 @@
+diff --git a/drivers/net/wireless/ath/wcn36xx/smd.c b/drivers/net/wireless/ath/wcn36xx/smd.c
+index 2cf86fc..7e4a291 100644
+--- a/drivers/net/wireless/ath/wcn36xx/smd.c
++++ b/drivers/net/wireless/ath/wcn36xx/smd.c
+@@ -573,13 +573,30 @@ static int wcn36xx_smd_start_rsp(struct wcn36xx *wcn, void *buf, size_t len)
  {
  	struct wcn36xx_hal_mac_start_rsp_msg *rsp;
  
@@ -18,6 +20,16 @@
 +		/* Cheip OS: what the (Windows Phone) firmware answered */
 +		wcn36xx_err("start rsp: len %zu status %u, raw %*ph\n", len,
 +			    rsp->start_rsp_params.status, (int)min_t(size_t, len, 48), buf);
++		/* Cheip OS: the whole answer, not only the first 48 bytes. On the
++		 * Lumia 830 the bytes after the status look like test masks and
++		 * register values of the radio boot test (status 38), so they may
++		 * say which part of the test failed */
++		wcn36xx_err("start rsp: stations %u bssids %u api %u.%u.%u.%u\n",
++			    rsp->start_rsp_params.stations, rsp->start_rsp_params.bssids,
++			    rsp->start_rsp_params.version.major, rsp->start_rsp_params.version.minor,
++			    rsp->start_rsp_params.version.version, rsp->start_rsp_params.version.revision);
++		print_hex_dump(KERN_ERR, "wcn36xx: start rsp full: ", DUMP_PREFIX_OFFSET,
++			       16, 1, buf, min_t(size_t, len, 256), false);
  		return -EIO;
 +	}
  

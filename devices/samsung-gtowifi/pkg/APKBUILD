@@ -1,0 +1,19 @@
+# Device fixes for Cheip OS on the Samsung Galaxy Tab A 8.0 (2019) Wi-Fi (gtowifi)
+pkgname=cheip-device-samsung-gtowifi
+pkgver=0.1
+pkgrel=0
+pkgdesc="Cheip OS: Galaxy Tab A 8.0 (2019) Wi-Fi (samsung-gtowifi) device fixes"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell"
+options="!check"
+source="
+	shell.env
+"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+}
+
+sha512sums="SKIP"

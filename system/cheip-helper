@@ -203,9 +203,17 @@ case "${1:-}" in
 		} > "$FILE"
 		chmod 600 "$FILE"
 		nmcli connection load "$FILE" >/dev/null 2>&1 || true
-		if ERR=$(nmcli --wait 40 connection up uuid "$UUID" 2>&1); then
+		# some NetworkManager setups ask for the password again although the
+		# keyfile has it: handed over in a file only root can read (umask 0177
+		# above), gone right after
+		PWF="/run/cheip-wifi-$UUID.pw"
+		rm -f "$PWF"
+		printf '802-11-wireless-security.psk:%s\n' "$PSK" > "$PWF"
+		if ERR=$(nmcli --wait 40 connection up uuid "$UUID" passwd-file "$PWF" 2>&1); then
+			rm -f "$PWF"
 			exit 0
 		fi
+		rm -f "$PWF"
 		nmcli connection delete uuid "$UUID" >/dev/null 2>&1 || true
 		rm -f "$FILE"
 		printf '%s\n' "$ERR" >&2
@@ -229,34 +237,7 @@ case "${1:-}" in
 		ip link set wlan0 up 2>/dev/null
 		nmcli radio wifi on 2>/dev/null
 		;;
-	wifi-add)
-		# Settings > Wi-Fi with a password, for a shell that runs as the
-		# phone's user: the keyfile folder is root's. The SSID (hex) and the
-		# password come on stdin, never on a command line; the file is built
-		# here, so nothing but a WPA-PSK network can be written
-		uuid=${2:-}
-		case "$uuid" in
-			[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-			*) echo "uso: wifi-add <uuid> < ssid-hex, psk" >&2; exit 2 ;;
-		esac
-		IFS= read -r hex || true
-		IFS= read -r psk || true
-		# SSID: 1..32 bytes; WPA-PSK: 8..63 printable characters or 64 hex digits
-		case "$hex" in ''|*[!0-9a-f]*) echo "bad ssid" >&2; exit 2 ;; esac
-		n=${#hex}
-		[ $((n % 2)) -eq 0 ] && [ "$n" -le 64 ] || { echo "bad ssid" >&2; exit 2; }
-		n=${#psk}
-		[ "$n" -ge 8 ] && [ "$n" -le 64 ] || { echo "bad psk" >&2; exit 2; }
-		case "$psk" in *[![:print:]]*) echo "bad psk" >&2; exit 2 ;; esac
-		bytes=$(printf '%s' "$hex" | sed 's/../&\n/g' | while read -r b; do [ -n "$b" ] && printf '%d;' "0x$b"; done)
-		id=$(printf '%s' "$hex" | sed 's/../\\x&/g' | xargs -0 printf '%b' | tr -d '\n\r')
-		f=/etc/NetworkManager/system-connections/cheip-$uuid.nmconnection
-		umask 077
-		printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid=%s\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n' \
-			"$id" "$uuid" "$bytes" "$psk" > "$f"
-		chmod 600 "$f"
-		nmcli connection load "$f"
-		;;
+
 	netreset)
 		# Settings > Reset: every saved Wi-Fi network forgotten (Bluetooth
 		# devices are removed by the shell with bluetoothctl)
@@ -391,20 +372,26 @@ case "${1:-}" in
 				(
 					# Own downloader: waydroid's restarts from zero on a weak
 					# Wi-Fi and failed the vendor hash (01/12). wget -c resumes,
-					# each image is checked against the OTA sha256, then
-					# waydroid init -i uses the images already on the card
+					# each image is checked against the OTA sha256. waydroid init
+					# keeps the ones it finds in /etc/waydroid-extra/images; with
+					# -i alone it downloads its own again
 					: > $P.log
 					I=/var/lib/waydroid/images; C=/var/lib/waydroid/cache_http
-					mkdir -p $I $C
+					mkdir -p $I $C /etc/waydroid-extra/images
+					# 64-bit phones got the 32-bit images first, then waydroid
+					# downloaded the right ones on top (#272)
+					case "$(uname -m)" in aarch64|arm64) A=waydroid_arm64 ;; *) A=waydroid_arm ;; esac
+					# as waydroid does: chips that cannot run 32-bit apps have their own
+					[ $A = waydroid_arm ] || python3 -c 'import ctypes; exit(ctypes.CDLL(None).personality(8) == -1)' || A=${A}_only
 					rc=0
 					for kind in system vendor; do
 						case $kind in
-							system) J=https://ota.waydro.id/system/lineage/waydroid_arm/VANILLA.json ;;
-							vendor) J=https://ota.waydro.id/vendor/waydroid_arm/MAINLINE.json ;;
+							system) J=https://ota.waydro.id/system/lineage/$A/VANILLA.json ;;
+							vendor) J=https://ota.waydro.id/vendor/$A/MAINLINE.json ;;
 						esac
 						[ -s $I/$kind.img ] && [ -e $C/$kind.done ] && continue
-						set -- $(wget -qO- "$J" | python3 -c 'import json,sys; r=json.load(sys.stdin)["response"][-1]; print(r["url"], r["id"])' 2>/dev/null)
-						U=$1; H=$2; F=$C/$kind.zip
+						set -- $(wget -qO- "$J" | python3 -c 'import json,sys; r=json.load(sys.stdin)["response"][0]; print(r["url"], r["id"])' 2>/dev/null)
+						U=${1:-}; H=${2:-}; F=$C/$kind.zip
 						[ -n "$U" ] || { echo "no OTA info for $kind" >> $P.log; rc=1; break; }
 						T=$(wget --spider -S "$U" 2>&1 | sed -n 's/.*Content-Length: *\([0-9]*\).*/\1/p' | tail -n 1)
 						ok=0
@@ -421,7 +408,7 @@ case "${1:-}" in
 						done
 						[ $ok = 1 ] || { echo "$kind download failed" >> $P.log; rc=1; break; }
 						echo "Unpacking $kind" >> $P.log
-						( cd $I && unzip -o $F >> $P.log 2>&1 ) && rm -f $F && touch $C/$kind.done || { rc=1; break; }
+						( cd $I && unzip -o $F >> $P.log 2>&1 ) && rm -f $F && ln -sf $I/$kind.img /etc/waydroid-extra/images/ && touch $C/$kind.done || { rc=1; break; }
 					done
 					if [ $rc = 0 ]; then
 						waydroid init -f -i $I >> $P.log 2>&1 || rc=$?
@@ -433,7 +420,9 @@ case "${1:-}" in
 						grep -q "^ro.hardware.egl" $C || sed -i '/^\[properties\]/a ro.hardware.gralloc = gbm\nro.hardware.egl = mesa' $C
 						waydroid upgrade --offline >> $P.log 2>&1
 					fi
-					echo "cheip-exit $rc" >> $P.log
+					# on a line of its own: waydroid's progress lines end with \r
+					# and the shell never saw the end (#272)
+					printf '\ncheip-exit %s\n' "$rc" >> $P.log
 				) >/dev/null 2>&1 &
 				echo $! > $P.pid
 				;;
@@ -857,6 +846,36 @@ case "${1:-}" in
 					ctl.!default {
 						type hw
 						card L735
+					}
+					EOF
+				elif grep -q "Galaxy Nexus" /proc/asound/cards 2>/dev/null; then
+					# The Galaxy Nexus (TWL6040): the loudspeaker is fed from
+					# DL2 (ALSA channels 2-3); a stereo stream only reaches DL1
+					# (the headphones). Duplicate the stereo input so music and
+					# video play on the loudspeaker and on headphones.
+					# ttable is input.output.
+					cat > /etc/asound.conf.new <<-'EOF'
+					# Cheip OS: sound goes to the phone, v3
+					pcm.quadup {
+						type route
+						slave {
+							pcm "hw:0,0"
+							channels 4
+						}
+						ttable {
+							0.0 1
+							1.1 1
+							0.2 1
+							1.3 1
+						}
+					}
+					pcm.!default {
+						type plug
+						slave.pcm "quadup"
+					}
+					ctl.!default {
+						type hw
+						card 0
 					}
 					EOF
 				else

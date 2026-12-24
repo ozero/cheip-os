@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Redmi 4A (xiaomi-rolex): make the FocalTech touchscreen work.
+
+The rolex device tree from the generic qcom-msm89x7 port has two touch
+controllers on i2c@78b7000: FocalTech at 0x38 and Goodix at 0x5d. The
+rolex panel is FocalTech (FT5306 class). Both nodes want GPIO 64 (reset),
+so whichever probes second fails with "pin GPIO_64 already requested".
+
+This script edits the compiled DTB in place:
+  - touchscreen@38: status okay, compatible edt,edt-ft5306,
+    vcc-supply = L10, iovcc-supply = L5
+  - the touch pinctrl state is left as it is: the driver probes with
+    gpio64 in it (tested on the phone, no "already requested")
+  - touchscreen@5d (Goodix): disabled, and its compatible renamed so
+    lk2nd cannot turn it back on. lk2nd enables the node whose compatible
+    is the panel's "touchscreen-compatible" by deleting its status; the
+    lk2nd releases say goodix,gt911 for every rolex panel, which made the
+    Goodix node fight FocalTech for GPIO 64 again. With no node left that
+    matches, lk2nd changes nothing
+
+It is safe to run again: an already edited DTB is left alone. A DTB that
+does not decompile or recompile is never replaced.
+
+Usage: rolex-touch-dtb [DTB ...]
+Without arguments it edits every *xiaomi-rolex*.dtb under /boot and
+/usr/share/dtbs. Needs dtc.
+"""
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+COMPAT = "edt,edt-ft5306"
+SEARCH = ["/boot", "/usr/share/dtbs"]
+
+
+def log(msg):
+    print("rolex-touch-dtb: " + msg)
+
+
+def block_end(s, i):
+    depth = 1
+    while i < len(s) and depth:
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+        i += 1
+    return i - 1
+
+
+def phandle_of(pattern, s):
+    m = re.search(pattern + r"\s*\{[^}]*?phandle\s*=\s*<(0x[0-9a-fA-F]+)>", s)
+    return m.group(1) if m else None
+
+
+def setprop(nb, prop, val):
+    pat = r"\b%s\s*=\s*<[^>]*>\s*;" % re.escape(prop)
+    line = "%s = <%s>;" % (prop, val)
+    if re.search(pat, nb):
+        return re.sub(pat, line, nb, count=1)
+    return "\n\t\t\t" + line + nb
+
+
+def set_status(s, addr, status):
+    m = re.search(r"i2c@78b7000\s*\{", s)
+    if not m:
+        log("i2c@78b7000 not found")
+        return s
+    bs = m.end()
+    be = block_end(s, bs)
+    mn = re.search(r"[\w,-]+@%s\s*\{" % addr, s[bs:be])
+    if not mn:
+        log("node @%s not found" % addr)
+        return s
+    ns = bs + mn.end()
+    ne = block_end(s, ns)
+    nb = s[ns:ne]
+    pat = r'status\s*=\s*"[^"]*"\s*;'
+    if re.search(pat, nb):
+        nb = re.sub(pat, 'status = "%s";' % status, nb, count=1)
+    else:
+        nb = '\n\t\t\tstatus = "%s";' % status + nb
+    log("touchscreen@%s -> %s" % (addr, status))
+    return s[:ns] + nb + s[ne:]
+
+
+def patch(src, compat=COMPAT):
+    """Return the edited DTS text (unchanged when nothing applies)."""
+    m_i2c = re.search(r"i2c@78b7000\s*\{", src)
+    if not m_i2c:
+        log("i2c@78b7000 not found")
+        return src
+
+    start = m_i2c.end()
+    end = block_end(src, start)
+    body = src[start:end]
+    m38 = re.search(r"[\w,-]+@38\s*\{", body)
+
+    tlmm = phandle_of(r"pinctrl@1000000", src)
+    l10 = phandle_of(r"[\w,-]*l10", src)
+    l5 = phandle_of(r"[\w,-]*l5", src)
+
+    if m38:
+        s2 = start + m38.end()
+        e2 = block_end(src, s2)
+        nb = src[s2:e2]
+        if l10:
+            nb = setprop(nb, "vcc-supply", l10)
+        if l5:
+            nb = setprop(nb, "iovcc-supply", l5)
+        nb = re.sub(r'status\s*=\s*"disabled"\s*;', 'status = "okay";', nb)
+        nb = re.sub(r'compatible\s*=\s*"[^"]*"\s*;', 'compatible = "%s";' % compat, nb, count=1)
+        src = src[:s2] + nb + src[e2:]
+    else:
+        if not tlmm:
+            log("tlmm (pinctrl@1000000) not found")
+            return src
+        used = [int(x, 16) for x in re.findall(r"phandle\s*=\s*<(0x[0-9a-fA-F]+)>", src)]
+        pin_ph = "0x%x" % (max(used) + 1)
+
+        node = ['\n\t\ttouchscreen@38 {',
+                '\t\t\tcompatible = "%s";' % compat,
+                '\t\t\treg = <0x38>;',
+                '\t\t\tinterrupt-parent = <%s>;' % tlmm,
+                '\t\t\tinterrupts = <0x41 0x02>;',
+                '\t\t\treset-gpios = <%s 0x40 0x01>;' % tlmm,
+                '\t\t\ttouchscreen-size-x = <0x2d0>;',
+                '\t\t\ttouchscreen-size-y = <0x500>;',
+                '\t\t\tpinctrl-names = "default";',
+                '\t\t\tpinctrl-0 = <%s>;' % pin_ph]
+        if l10:
+            node.append('\t\t\tvcc-supply = <%s>;' % l10)
+        if l5:
+            node.append('\t\t\tiovcc-supply = <%s>;' % l5)
+        node += ['\t\t\tstatus = "okay";', '\t\t};\n']
+
+        head_end = body.find("{")
+        head = body if head_end < 0 else body[:head_end]
+        head2 = re.sub(r'status\s*=\s*"disabled"\s*;', 'status = "okay";', head, count=1)
+        src = src[:start] + head2 + body[len(head):] + "\n".join(node) + src[end:]
+
+        m_t = re.search(r"pinctrl@1000000\s*\{", src)
+        te = block_end(src, m_t.end())
+        pin = ('\n\t\tts-active-state {\n'
+               '\t\t\tpins = "gpio65";\n'
+               '\t\t\tfunction = "gpio";\n'
+               '\t\t\tdrive-strength = <0x02>;\n'
+               '\t\t\tbias-pull-up;\n'
+               '\t\t\tphandle = <%s>;\n'
+               '\t\t};\n') % pin_ph
+        src = src[:te] + pin + src[te:]
+
+    src = set_status(src, "5d", "disabled")
+    return hide_from_lk2nd(src, "5d")
+
+
+GOODIX_OFF = "cheip,goodix-gt911-off"
+
+
+def hide_from_lk2nd(s, addr):
+    """Rename goodix,* in the node's compatible: lk2nd looks it up by that."""
+    m = re.search(r"i2c@78b7000\s*\{", s)
+    if not m:
+        return s
+    bs = m.end()
+    be = block_end(s, bs)
+    mn = re.search(r"[\w,-]+@%s\s*\{" % addr, s[bs:be])
+    if not mn:
+        return s
+    ns = bs + mn.end()
+    ne = block_end(s, ns)
+    nb = s[ns:ne]
+    mc = re.search(r'(^|\n)(\s*)compatible\s*=\s*([^;]*);', nb)
+    if not mc or '"goodix,' not in mc.group(3):
+        return s
+    nb = nb[:mc.start(3)] + '"%s"' % GOODIX_OFF + nb[mc.end(3):]
+    log("touchscreen@%s: compatible -> %s (out of lk2nd's reach)" % (addr, GOODIX_OFF))
+    return s[:ns] + nb + s[ne:]
+
+
+def edit_dtb(dtb):
+    with tempfile.TemporaryDirectory() as tmp:
+        dts = os.path.join(tmp, "in.dts")
+        out = os.path.join(tmp, "out.dtb")
+        if subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", "-o", dts, dtb]).returncode:
+            log("%s: does not decompile, left alone" % dtb)
+            return False
+        src = open(dts, encoding="utf-8", errors="ignore").read()
+        new = patch(src)
+        if new == src:
+            log("%s: nothing to change" % dtb)
+            return True
+        open(dts, "w", encoding="utf-8").write(new)
+        if subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", out, dts]).returncode:
+            log("%s: the edited tree does not compile, left alone" % dtb)
+            return False
+        tmp_dst = dtb + ".cheip-new"
+        with open(out, "rb") as f, open(tmp_dst, "wb") as g:
+            g.write(f.read())
+        os.replace(tmp_dst, dtb)
+        log("%s: touch fixed" % dtb)
+        return True
+
+
+def main():
+    dtbs = sys.argv[1:]
+    if not dtbs:
+        for d in SEARCH:
+            dtbs += glob.glob(os.path.join(d, "**", "*xiaomi-rolex*.dtb"), recursive=True)
+    if not dtbs:
+        log("no rolex DTB found")
+        return 0
+    for dtb in sorted(set(os.path.realpath(p) for p in dtbs)):
+        try:
+            edit_dtb(dtb)
+        except Exception as e:  # never break a package install
+            log("%s: %s" % (dtb, e))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

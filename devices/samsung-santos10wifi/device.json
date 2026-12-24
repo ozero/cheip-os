@@ -1,0 +1,27 @@
+{
+  "name": "Samsung Galaxy Tab 3 10.1 Wi-Fi (GT-P5210)",
+  "codename": "samsung-santos10wifi",
+  "arch": "x86",
+  "pmos_device": "samsung-santos10wifi",
+  "status": "port",
+  "maintainer": "haos-dev",
+  "works": [
+    "display",
+    "touch",
+    "wifi",
+    "charging",
+    "battery",
+    "hardware-keys"
+  ],
+  "missing": [
+    "bluetooth",
+    "gpu",
+    "rotation",
+    "audio",
+    "camera",
+    "suspend",
+    "android-apps"
+  ],
+  "install": "emmc",
+  "notes": "Intel Atom Z2560 (Cloverview / Clover Trail+, 4 threads at 1.6 GHz, 32-bit only: no lm flag, SSSE3, no SSE4), 1 GB RAM, PowerVR SGX544MP2, 1280x800 MIPI panel behind a TC358764 bridge. The first x86 port: the shell is built for i686-unknown-linux-musl (target-cpu bonnell). Kernel: the postmarketOS downstream 3.4.34 (linux-samsung-santos10wifi), because mainline dropped SFI and the Medfield/Clovertrail platform in 5.12 and the Cloverview display was never upstream. No open SGX driver: the shell draws on the CPU (linuxkms-software). No Waydroid (32-bit CPU, old kernel). Flashed with Odin 3.14.4 in Download mode (Heimdall fails on this bootloader): BOOT and SYSTEM only. Tested on a GT-P5210: boots to the shell, touch, Wi-Fi, charging and the hardware keys (Home is KEY_HOMEPAGE) work."
+}

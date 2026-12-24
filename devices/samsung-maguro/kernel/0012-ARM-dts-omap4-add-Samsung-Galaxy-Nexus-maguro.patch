@@ -1,0 +1,790 @@
+From: Cheip OS port <noreply@cheipstudio.org>
+Subject: [PATCH] ARM: dts: omap4: add Samsung Galaxy Nexus (maguro)
+
+Add the device tree for the Samsung Galaxy Nexus (GT-I9250, maguro):
+1 GiB RAM, TWL6030 PMIC/regulators, eMMC, USB, keys, sensors, the
+BCM4330 SDIO Wi-Fi, the MMS144 touchscreen and a simple-framebuffer
+initialized by the bootloader.  The display is handed over by LK, so
+the DSS target module stays disabled; boot with clk_ignore_unused and
+pd_ignore_unused.
+diff --git a/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts b/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
+new file mode 100644
+--- /dev/null
++++ b/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
+@@ -0,0 +1,764 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Samsung Galaxy Nexus (GT-I9250, maguro) - mainline device tree
++ *
++ * Forward-ported from drebrez/linux, branch samsung-maguro,
++ * commit a05911d89c10a828777b641e1bb282bb4e5769b8 (2019-05-16),
++ * which was based on Linux 5.x.  Target: current mainline
++ * (arch/arm/boot/dts/ti/omap/).
++ *
++ * The display is set up by the bootloader (LK) and handed over as a
++ * simple-framebuffer; Linux must not reset the DSS, hence the DSS
++ * target-module is disabled below.  Keep the panel rails on.
++ *
++ * Known TODOs (see DTS-FORWARD-PORT.md):
++ *   - MMS144 touchscreen driver (mainline mms114 does not support it)
++ *   - S6E8AA0 DSI panel driver / brightness (OMAP4 DSI command mode)
++ *   - BCM4330 firmware and NVRAM
++ *   - proper charger driver (the GPIO hogs are a bring-up stopgap)
++ *   - TWL6040 audio, modem, camera, GPU (no free driver)
++ */
++
++/dts-v1/;
++
++#include "omap4460.dtsi"
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/pinctrl/omap.h>
++
++/ {
++	model = "Samsung Galaxy Nexus";
++	compatible = "ti,tuna", "ti,omap4460", "ti,omap4";
++
++	memory@80000000 {
++		device_type = "memory";
++		reg = <0x80000000 0x40000000>; /* 1 GiB */
++	};
++
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		/*
++		 * The bootloader leaves a 2 MiB region at 0xa0000000 with a
++		 * downstream log signature that LK can show after a crash.
++		 * Keep the region reserved and use it for pstore/ramoops.
++		 */
++		ramoops@a0000000 {
++			compatible = "ramoops";
++			reg = <0xa0000000 0x200000>;
++			record-size = <0x20000>;
++			console-size = <0x100000>;
++			pmsg-size = <0x20000>;
++		};
++
++		framebuffer@bea70000 {
++			no-map;
++			reg = <0xbea70000 (720 * 1280 * 4)>;
++		};
++	};
++
++	chosen {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++	};
++
++	framebuffer@bea70000 {
++		compatible = "simple-framebuffer";
++		reg = <0xbea70000 (720 * 1280 * 4)>;
++		width = <720>;
++		height = <1280>;
++		stride = <(720 * 4)>;
++		format = "a8r8g8b8";
++
++		/*
++		 * Panel rails.  LK already turned them on; the
++		 * simplefb driver has no real panel driver to manage
++		 * them, so they are marked always-on below.
++		 */
++		vdd3-supply = <&vaux3>;
++		vci-supply = <&vusim>;
++	};
++
++	gpio-keys {
++		compatible = "gpio-keys";
++		pinctrl-names = "default";
++		pinctrl-0 = <&keys_pins>;
++
++		power {
++			label = "power";
++			gpios = <&gpio1 3 GPIO_ACTIVE_HIGH>;
++			linux,code = <KEY_POWER>;
++			wakeup-source;
++		};
++
++		volume-down {
++			label = "volume_down";
++			gpios = <&gpio1 8 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_VOLUMEDOWN>;
++		};
++
++		volume-up {
++			label = "volume_up";
++			gpios = <&gpio1 30 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_VOLUMEUP>;
++		};
++	};
++
++	/* Touch panel VDD enable (vendor tsp_en, GPIO 19). */
++	touch_vdd: regulator-touch-vdd {
++		compatible = "regulator-fixed";
++		regulator-name = "touch_vdd";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		gpio = <&gpio1 19 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <30000>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&touch_en_pins>;
++	};
++
++	/* Wi-Fi power (vendor WLAN_PMENA, GPIO 104, 2.0 V). */
++	vwlan: regulator-vwlan {
++		compatible = "regulator-fixed";
++		regulator-name = "vwlan";
++		regulator-min-microvolt = <2000000>;
++		regulator-max-microvolt = <2000000>;
++		/*
++		 * The fixed-regulator driver looks for "gpio", not
++		 * "enable-gpios"; with the latter the line is never
++		 * requested and the BCM4330 stays unpowered.
++		 */
++		gpio = <&gpio4 8 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		regulator-always-on;
++		startup-delay-us = <70000>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&wifi_pmena_pins>;
++	};
++
++	/*
++	 * The BCM4330 needs its 32 kHz low-power clock before WLAN_PMENA.
++	 * The vendor enables clk32kaudio (TWL6030 clock 1) first;
++	 * mmc-pwrseq-simple enables the same clock before powering the
++	 * SDIO card, with a delay for the chip to boot.
++	 */
++	wlan_pwrseq: wlan-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		clocks = <&twl 1>;
++		clock-names = "ext_clock";
++		post-power-on-delay-ms = <200>;
++	};
++
++	/*
++	 * Charger status only.  The vendor charge-enable/current lines are
++	 * held by the GPIO hogs below until a proper charger driver exists.
++	 * TA_NCONNECTED = GPIO 142, CHARGING_N = GPIO 83.
++	 */
++	charger {
++		compatible = "gpio-charger";
++		charger-type = "usb-sdp";
++		gpios = <&gpio5 14 GPIO_ACTIVE_LOW>;
++		charge-status-gpios = <&gpio3 19 GPIO_ACTIVE_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&charger_pins>;
++	};
++
++	/* TWL6040 audio codec over McPDM, the OMAP4 reference setup. */
++	sound {
++		compatible = "ti,abe-twl6040";
++		ti,model = "Galaxy Nexus";
++
++		ti,mclk-freq = <38400000>;
++
++		ti,mcpdm = <&mcpdm>;
++		ti,twl6040 = <&twl6040>;
++
++		ti,audio-routing =
++			"Headset Stereophone", "HSOL",
++			"Headset Stereophone", "HSOR",
++			"Ext Spk", "HFL",
++			"Ext Spk", "HFR",
++			"HSMIC", "Headset Mic",
++			"Headset Mic", "Headset Mic Bias";
++	};
++
++	/*
++	 * Vibrator.  On this board the motor is not on the TWL6040's vibra
++	 * outputs: the stock board-tuna-vibrator.c drives it with the OMAP
++	 * dmtimer10 PWM event (dpm_emu18) and enables it with MOTOR_EN,
++	 * GPIO 54 (gpmc_a30) on revision 5 and later boards.
++	 */
++	vibrator_vcc: regulator-vibrator-vcc {
++		compatible = "regulator-fixed";
++		regulator-name = "vibrator_vcc";
++		regulator-min-microvolt = <3800000>;
++		regulator-max-microvolt = <3800000>;
++		regulator-always-on;
++	};
++
++	vibrator_pwm: dmtimer-pwm {
++		compatible = "ti,omap-dmtimer-pwm";
++		#pwm-cells = <3>;
++		ti,timers = <&timer10>;
++		ti,clock-source = <0>;	/* SYS_CLK 38.4 MHz: 1463 ticks = 38.1 us */
++		ti,prescaler = <0>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&vibrator_pwm_pins>;
++	};
++
++	vibrator {
++		compatible = "pwm-vibrator";
++		pwms = <&vibrator_pwm 0 38100 0>;
++		pwm-names = "enable";
++		enable-gpios = <&gpio2 22 GPIO_ACTIVE_HIGH>;	/* MOTOR_EN (GPIO 54) */
++		vcc-supply = <&vibrator_vcc>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&vibrator_en_pins>;
++	};
++};
++
++&omap4_pmx_core {
++	i2c1_pins: pinmux_i2c1_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x122, PIN_INPUT_PULLUP | MUX_MODE0)	/* i2c1_scl */
++			OMAP4_IOPAD(0x124, PIN_INPUT_PULLUP | MUX_MODE0)	/* i2c1_sda */
++		>;
++	};
++
++	i2c2_pins: pinmux_i2c2_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x126, PIN_INPUT_PULLUP | MUX_MODE0)	/* i2c2_scl */
++			OMAP4_IOPAD(0x128, PIN_INPUT_PULLUP | MUX_MODE0)	/* i2c2_sda */
++		>;
++	};
++
++	i2c3_pins: pinmux_i2c3_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x12a, PIN_INPUT_PULLUP | MUX_MODE0)	/* i2c3_scl */
++			OMAP4_IOPAD(0x12c, PIN_INPUT_PULLUP | MUX_MODE0)	/* i2c3_sda */
++		>;
++	};
++
++	i2c4_pins: pinmux_i2c4_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x12e, PIN_INPUT_PULLUP | MUX_MODE0)	/* i2c4_scl */
++			OMAP4_IOPAD(0x130, PIN_INPUT_PULLUP | MUX_MODE0)	/* i2c4_sda */
++		>;
++	};
++
++	mmc1_pins: pinmux_mmc1_pins {
++		pinctrl-single,pins = <
++			/* From the vendor mux44xx table / downstream board-tuna.c */
++			OMAP4_IOPAD(0xe2, PIN_OUTPUT | MUX_MODE0)		/* sdmmc1_clk */
++			OMAP4_IOPAD(0xe4, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_cmd */
++			OMAP4_IOPAD(0xe6, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_dat0 */
++			OMAP4_IOPAD(0xe8, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_dat1 */
++			OMAP4_IOPAD(0xea, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_dat2 */
++			OMAP4_IOPAD(0xec, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_dat3 */
++			OMAP4_IOPAD(0xee, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_dat4 */
++			OMAP4_IOPAD(0xf0, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_dat5 */
++			OMAP4_IOPAD(0xf2, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_dat6 */
++			OMAP4_IOPAD(0xf4, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc1_dat7 */
++		>;
++	};
++
++	/* Touch: vendor tsp_en = GPIO 19, pad dpm_emu8. */
++	touch_en_pins: pinmux_touch_en_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x1be, PIN_OUTPUT | MUX_MODE3)	/* dpm_emu8.gpio_19 */
++		>;
++	};
++
++	/* Touch IRQ/reset: vendor GPIO 46, pad gpmc_a22. */
++	touch_irq_pins: pinmux_touch_irq_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x6c, PIN_INPUT_PULLUP | MUX_MODE3)	/* gpmc_a22.gpio_46 */
++		>;
++	};
++
++	/* Wi-Fi SDIO: vendor sdmmc5. */
++	wifi_sdio_pins: pinmux_wifi_sdio_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x148, PIN_INPUT_PULLDOWN | MUX_MODE0)	/* sdmmc5_clk */
++			OMAP4_IOPAD(0x14a, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc5_cmd */
++			OMAP4_IOPAD(0x14c, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc5_dat0 */
++			OMAP4_IOPAD(0x14e, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc5_dat1 */
++			OMAP4_IOPAD(0x150, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc5_dat2 */
++			OMAP4_IOPAD(0x152, PIN_INPUT_PULLUP | MUX_MODE0)	/* sdmmc5_dat3 */
++		>;
++	};
++
++	/* Wi-Fi power: vendor WLAN_PMENA = GPIO 104, pad gpmc_ncs7. */
++	wifi_pmena_pins: pinmux_wifi_pmena_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x96, PIN_OUTPUT | MUX_MODE3)	/* gpmc_ncs7.gpio_104 */
++		>;
++	};
++
++	/* Bluetooth: vendor UART2 and the BCM4330 control lines. */
++	uart2_pins: pinmux_uart2_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x118, PIN_INPUT_PULLUP | MUX_MODE0)	/* uart2_cts */
++			OMAP4_IOPAD(0x11a, PIN_INPUT_PULLUP | MUX_MODE0)	/* uart2_rts */
++			OMAP4_IOPAD(0x11c, PIN_INPUT_PULLUP | MUX_MODE0)	/* uart2_rx */
++			OMAP4_IOPAD(0x11e, PIN_INPUT_PULLUP | MUX_MODE0)	/* uart2_tx */
++		>;
++	};
++
++	bluetooth_pins: pinmux_bluetooth_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x94, PIN_OUTPUT | MUX_MODE3)	/* gpmc_ncs6.gpio_103 (BT_EN) */
++			OMAP4_IOPAD(0x64, PIN_OUTPUT | MUX_MODE3)	/* gpmc_a18.gpio_42 (BT_nRST) */
++			OMAP4_IOPAD(0x1ce, PIN_OUTPUT | MUX_MODE3)	/* dpm_emu16.gpio_27 (BT_WAKE) */
++			OMAP4_IOPAD(0x18c, PIN_INPUT | MUX_MODE3)	/* kpd_row5.gpio_177 (BT_HOST_WAKE) */
++		>;
++	};
++
++	/*
++	 * Charger lines: TA_NCONNECTED = GPIO 142 (uart3_rts_sd),
++	 * CHARGING_N = GPIO 83 (cam_globalreset),
++	 * charge_n = GPIO 13 (dpm_emu2),
++	 * chg_cur_adj = GPIO 102 (gpmc_ncs5/c2c_data13 pad).
++	 */
++	charger_pins: pinmux_charger_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x142, PIN_INPUT | MUX_MODE3)	/* uart3_rts_sd.gpio_142 */
++			OMAP4_IOPAD(0xc0, PIN_INPUT | MUX_MODE3)	/* cam_globalreset.gpio_83 */
++			OMAP4_IOPAD(0x1b2, PIN_OUTPUT | MUX_MODE3)	/* dpm_emu2.gpio_13 */
++			OMAP4_IOPAD(0x92, PIN_OUTPUT | MUX_MODE3)	/* gpmc_ncs5.gpio_102 */
++		>;
++	};
++
++	/* TWL6040: AUD_PWRON = GPIO 127 (hdq_sio), IRQ = SYS_NIRQ2. */
++	twl6040_pins: twl6040-pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x120, PIN_OUTPUT | MUX_MODE3)	/* hdq_sio.gpio_127 */
++			OMAP4_IOPAD(0x1a0, PIN_INPUT_PULLUP | MUX_MODE0)	/* sys_nirq2 */
++		>;
++	};
++
++	/* GPS on vendor UART1. */
++	uart1_pins: pinmux_uart1_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x13c, PIN_INPUT_PULLUP | MUX_MODE1)	/* mcspi1_cs2.uart1_cts */
++			OMAP4_IOPAD(0x13e, PIN_OUTPUT | MUX_MODE1)	/* mcspi1_cs3.uart1_rts */
++			OMAP4_IOPAD(0x140, PIN_OUTPUT | MUX_MODE1)	/* uart3_cts_rctx.uart1_tx */
++			OMAP4_IOPAD(0x13a, PIN_INPUT_PULLUP | MUX_MODE1)	/* mcspi1_cs1.uart1_rx */
++		>;
++	};
++
++	/* GPS control lines (vendor GPIO numbers). */
++	gps_pins: pinmux_gps_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x1bc, PIN_OUTPUT | MUX_MODE3)	/* dpm_emu7.gpio_18 (AP_AGPS_TSYNC) */
++			OMAP4_IOPAD(0x136, PIN_OUTPUT | MUX_MODE3)	/* mcspi1_simo.gpio_136 (GPS_nRST) */
++			OMAP4_IOPAD(0x138, PIN_OUTPUT | MUX_MODE3)	/* mcspi1_cs0.gpio_137 (GPS_PWR_EN) */
++			OMAP4_IOPAD(0x16e, PIN_OUTPUT | MUX_MODE3)	/* usbb2_ulpitll_dat3.gpio_164 (GPS_UART_SEL) */
++		>;
++	};
++
++	/* Vibrator: dmtimer10 PWM event on dpm_emu18, MOTOR_EN on gpmc_a30. */
++	vibrator_pwm_pins: pinmux_vibrator_pwm_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x1d2, PIN_OUTPUT | MUX_MODE1)	/* dpm_emu18.dmtimer10_pwm_evt */
++		>;
++	};
++
++	vibrator_en_pins: pinmux_vibrator_en_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x7c, PIN_OUTPUT | MUX_MODE3)	/* gpmc_a30.gpio_54 (MOTOR_EN) */
++		>;
++	};
++
++	/*
++	 * Volume keys.  The power key pad (KPD_ROW2, GPIO 3) needs no
++	 * pinmux: it is active high and the bootloader already left it
++	 * as a GPIO input, so only the two volume pads are claimed
++	 * here.  They belong to the wakeup GPIO bank, but their pads
++	 * live in the core padconf (0x4a100056/0x5c), not in the
++	 * wakeup padconf, so this group must sit in &omap4_pmx_core.
++	 * Under &omap4_pmx_wkup it claimed the wrong registers and the
++	 * pads stayed at the bootloader's mode 0 (volume up is a clock
++	 * request there), so the key read nothing.
++	 */
++	keys_pins: pinmux_keys_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x56, PIN_INPUT_PULLUP | MUX_MODE3)	/* fref_clk3_req.gpio_wk30 (volume up) */
++			OMAP4_IOPAD(0x5c, PIN_INPUT_PULLUP | MUX_MODE3)	/* fref_clk4_out.gpio_wk8 (volume down) */
++		>;
++	};
++};
++
++&omap4_pmx_wkup {
++	/* Wi-Fi OOB IRQ: vendor GPIO 2, pad sim_reset (gpio_wk2). */
++	wifi_irq_pins: pinmux_wifi_irq_pins {
++		pinctrl-single,pins = <
++			OMAP4_IOPAD(0x44, PIN_INPUT | MUX_MODE3)	/* sim_reset.gpio_wk2 */
++		>;
++	};
++};
++
++&i2c1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c1_pins>;
++
++	clock-frequency = <400000>;
++
++	twl: twl@48 {
++		reg = <0x48>;
++		interrupts = <GIC_SPI 7 IRQ_TYPE_LEVEL_HIGH>;		/* IRQ_SYS_1N cascaded to gic */
++		#clock-cells = <1>;
++	};
++
++	twl6040: twl@4b {
++		compatible = "ti,twl6040";
++		#clock-cells = <0>;
++		reg = <0x4b>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&twl6040_pins>;
++
++		interrupts = <GIC_SPI 119 IRQ_TYPE_LEVEL_HIGH>;	/* IRQ_SYS_2N cascaded to gic */
++		ti,audpwron-gpio = <&gpio4 31 GPIO_ACTIVE_HIGH>;	/* AUD_PWRON, GPIO 127 */
++
++		vio-supply = <&v1v8>;
++		v2v1-supply = <&v2v1>;
++		enable-active-high;
++	};
++};
++
++&i2c2 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c2_pins>;
++
++	clock-frequency = <400000>;
++};
++
++&i2c3 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c3_pins>;
++
++	clock-frequency = <100000>;
++
++	/*
++	 * Vendor MMS144 touchscreen at 0x48.  GPIO 46 is both the IRQ and
++	 * the power-on reset line.  Do not add reset-gpios here: start()
++	 * pulses the line as an output before requesting the interrupt,
++	 * and the GPIO layer refuses to drive a line already used as IRQ.
++	 */
++	touchscreen@48 {
++		compatible = "melfas,mms144";
++		reg = <0x48>;
++		interrupt-parent = <&gpio2>;
++		interrupts = <14 IRQ_TYPE_LEVEL_LOW>;
++		avdd-supply = <&touch_vdd>;
++		vdd-supply = <&touch_vdd>;
++		touchscreen-size-x = <720>;
++		touchscreen-size-y = <1280>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&touch_irq_pins>;
++	};
++};
++
++&i2c4 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c4_pins>;
++
++	clock-frequency = <400000>;
++
++	led-controller@30 {
++		compatible = "panasonic,an30259a";
++		reg = <0x30>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		led@1 {
++			reg = <1>;
++			label = "red:indicator";
++		};
++
++		led@2 {
++			reg = <2>;
++			label = "green:indicator";
++		};
++
++		led@3 {
++			reg = <3>;
++			label = "blue:indicator";
++		};
++	};
++
++	fuelgauge@36 {
++		compatible = "maxim,max17040";
++		reg = <0x36>;
++	};
++
++	gyroscope@68 {
++		compatible = "invensense,mpu3050";
++		reg = <0x68>;
++	};
++
++	accelerometer@18 {
++		compatible = "bosch,bma250";
++		reg = <0x18>;
++	};
++
++	magnetometer@2e {
++		compatible = "yamaha,yas530";
++		reg = <0x2e>;
++	};
++
++	pressure@77 {
++		compatible = "bosch,bmp180";
++		reg = <0x77>;
++	};
++
++	/*
++	 * Light/proximity (vendor gp2a @0x44, PS_ON GPIO 25,
++	 * PS_VOUT GPIO 21) has no mainline driver yet; kept off by the
++	 * gp2a-power hog below.
++	 */
++};
++
++&uart2 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart2_pins>;
++
++	/* Broadcom BCM4330 Bluetooth, vendor UART2 (4-wire). */
++	bluetooth: bluetooth {
++		compatible = "brcm,bcm4330-bt";
++		pinctrl-names = "default";
++		pinctrl-0 = <&bluetooth_pins>;
++		shutdown-gpios = <&gpio4 7 GPIO_ACTIVE_HIGH>;		/* BT_EN, GPIO 103 */
++		reset-gpios = <&gpio2 10 GPIO_ACTIVE_LOW>;		/* BT_nRST, GPIO 42 */
++		device-wakeup-gpios = <&gpio1 27 GPIO_ACTIVE_HIGH>;	/* BT_WAKE, GPIO 27 */
++		interrupt-parent = <&gpio6>;
++		interrupts = <17 IRQ_TYPE_EDGE_FALLING>;		/* BT_HOST_WAKE, GPIO 177 */
++		interrupt-names = "host-wakeup";
++	};
++};
++
++&uart1 {
++	status = "okay";
++	/*
++	 * The GPS control pads are muxed by gps_pins, applied here now that
++	 * the gps_vcc regulator is gone.  Userspace drives GPS_PWR_EN
++	 * (GPIO 137) and GPS_nRST (GPIO 136) through /sys/class/gpio, as the
++	 * stock HAL does, so the GSD4t can be powered and reset in order.
++	 */
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart1_pins>, <&gps_pins>;
++};
++
++#include "twl6030.dtsi"
++#include "twl6030_omap4.dtsi"
++
++&vaux1 {
++	/* Vendor board-tuna.c: 3.0 V, always on. */
++	regulator-min-microvolt = <3000000>;
++	regulator-max-microvolt = <3000000>;
++	regulator-always-on;
++};
++
++&vaux2 {
++	/* Vendor board-tuna.c: 1.2-2.8 V, off in suspend. */
++	regulator-min-microvolt = <1200000>;
++	regulator-max-microvolt = <2800000>;
++	regulator-state-mem {
++		regulator-off-in-suspend;
++	};
++};
++
++&vaux3 {
++	/* Vendor board-tuna.c: 3.1 V.  Panel VDD3. */
++	regulator-min-microvolt = <3100000>;
++	regulator-max-microvolt = <3100000>;
++	regulator-always-on;
++};
++
++&vmmc {
++	/* Vendor board-tuna.c: 1.8 V (eMMC VCCQ). */
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <1800000>;
++};
++
++&vpp {
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <2500000>;
++	regulator-state-mem {
++		regulator-off-in-suspend;
++	};
++};
++
++&vusim {
++	/* Vendor board-tuna.c: 2.2 V.  Panel VCI. */
++	regulator-min-microvolt = <2200000>;
++	regulator-max-microvolt = <2200000>;
++	regulator-always-on;
++};
++
++&vana {
++	regulator-min-microvolt = <2100000>;
++	regulator-max-microvolt = <2100000>;
++	regulator-always-on;
++};
++
++&vcxio {
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <1800000>;
++};
++
++&vdac {
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <1800000>;
++};
++
++&vusb {
++	regulator-min-microvolt = <3300000>;
++	regulator-max-microvolt = <3300000>;
++	regulator-state-mem {
++		regulator-off-in-suspend;
++	};
++};
++
++&mmc1 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&mmc1_pins>;
++
++	vmmc-supply = <&vmmc>;
++	bus-width = <8>;
++	cap-mmc-highspeed;
++	non-removable;
++};
++
++&mmc2 {
++	status = "disabled";
++};
++
++&mmc3 {
++	status = "disabled";
++};
++
++&mmc4 {
++	status = "disabled";
++};
++
++&mmc5 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&wifi_sdio_pins>;
++
++	vmmc-supply = <&vwlan>;
++	mmc-pwrseq = <&wlan_pwrseq>;
++	bus-width = <4>;
++	cap-sd-highspeed;
++	non-removable;
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	/*
++	 * Broadcom BCM4330, SDIO function 1.
++	 *
++	 * The host-wake line is gpio_wk2, whose USIM pad needs a USIMIO
++	 * power write that the mainline pinctrl does not do.  Leave the
++	 * out-of-band interrupt out for now: brcmfmac then uses the
++	 * in-band SDIO interrupt.
++	 */
++	wifi@1 {
++		compatible = "brcm,bcm4330-fmac", "brcm,bcm4329-fmac";
++		reg = <1>;
++	};
++};
++
++&twl_usb_comparator {
++	usb-supply = <&vusb>;
++};
++
++&usb_otg_hs {
++	interface-type = <1>;
++	mode = <3>;
++	power = <50>;
++};
++
++&usbhshost {
++	port1-mode = "ehci-phy";
++};
++
++/*
++ * Keep LK's DSS setup untouched: the display is scanned out from the
++ * simple-framebuffer above.  Linux must not reset or repower the DSS.
++ * Boot with clk_ignore_unused pd_ignore_unused for the same reason.
++ */
++&{/ocp/target-module@58000000} {
++	status = "disabled";
++};
++
++/*
++ * Bring-up charging stopgap: enable the charger at USB current.
++ * charge_n = GPIO 13 (active low: physical low = enabled),
++ * chg_cur_adj = GPIO 102 (0 = USB, 1 = AC current).
++ * Replaced by a real charger driver later.
++ */
++&gpio1 {
++	charge-enable-hog {
++		gpio-hog;
++		gpios = <13 GPIO_ACTIVE_HIGH>;
++		output-low;		/* physical low: charge enabled */
++		line-name = "charge_n";
++	};
++
++	/* Do not power the unused GP2A light/proximity sensor. */
++	gp2a-power-hog {
++		gpio-hog;
++		gpios = <25 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "gp2a_power";
++	};
++
++	/* GPS time-sync line, idle low as the vendor leaves it. */
++	gps-tsync-hog {
++		gpio-hog;
++		gpios = <18 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "AP_AGPS_TSYNC";
++	};
++};
++
++&gpio4 {
++	charge-current-hog {
++		gpio-hog;
++		gpios = <6 GPIO_ACTIVE_HIGH>;
++		output-low;		/* USB current */
++		line-name = "chg_cur_adj";
++	};
++};
++
++&gpio6 {
++	/* GPS UART select, low as the vendor leaves it. */
++	gps-uart-sel-hog {
++		gpio-hog;
++		gpios = <4 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "GPS_UART_SEL";
++	};
++};
++
++/* The L3 AES/DES/SHA hwmods hang during postcore clock init on tuna. */
++&aes1_target { status = "disabled"; };
++&aes2_target { status = "disabled"; };
++&sham_target { status = "disabled"; };
++&des_target { status = "disabled"; };
++
++/* The vibrator's PWM runs on dmtimer10; pwm-omap-dmtimer needs this flag. */
++&timer10 {
++	ti,timer-pwm;
++};
++
++/* McPDM pins and the TWL6040 PDM clock for the audio card. */
++#include "omap4-mcpdm.dtsi"
+diff --git a/arch/arm/boot/dts/ti/omap/Makefile b/arch/arm/boot/dts/ti/omap/Makefile
+index 3a4d920..33e456f 100644
+--- a/arch/arm/boot/dts/ti/omap/Makefile
++++ b/arch/arm/boot/dts/ti/omap/Makefile
+@@ -82,6 +82,7 @@ dtb-$(CONFIG_ARCH_OMAP4) += \
+ 	omap4-var-stk-om44.dtb \
+ 	omap4-samsung-espresso7.dtb \
+ 	omap4-samsung-espresso10.dtb \
++	omap4-samsung-maguro.dtb \
+ 	omap4-xyboard-mz609.dtb \
+ 	omap4-xyboard-mz617.dtb
+ 

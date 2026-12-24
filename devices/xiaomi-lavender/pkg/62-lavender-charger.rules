@@ -1,0 +1,2 @@
+# Allow cheip (video group) to toggle Smart Charging charge_behaviour immediately
+SUBSYSTEM=="power_supply", KERNEL=="pm660-charger", RUN+="/bin/sh -c 'chgrp video /sys$devpath/charge_behaviour 2>/dev/null && chmod 664 /sys$devpath/charge_behaviour 2>/dev/null || true'"

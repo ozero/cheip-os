@@ -1,0 +1,27 @@
+{
+  "name": "Pixel 4a",
+  "codename": "google-sunfish",
+  "arch": "aarch64",
+  "chip": "Snapdragon 730G (SM7150)",
+  "ram": "6 GB",
+  "pmos_device": "qcom-sm7150",
+  "status": "port",
+  "maintainer": "adriel",
+  "works": [
+    "display",
+    "touch",
+    "wifi",
+    "battery",
+    "usb",
+    "storage"
+  ],
+  "missing": [
+    "modem",
+    "audio",
+    "camera",
+    "gps",
+    "fingerprint"
+  ],
+  "install": "fastboot",
+  "notes": "The 4G Pixel 4a (not the 4a 5G, bramble). Runs the generic postmarketOS qcom-sm7150 port: U-Boot (sm7150-mainline) in boot_a, Cheip OS on userdata. Touch needs the STM FTS5 driver patches in kernel/. The modem registers on LTE when started by hand with the steps in README.md (Google modemsmem record, carrier configs, IPA loaded late); not automatic yet. Wi-Fi transmit power is clamped to 0 dBm by some access points (iPhone hotspots): use 2.4 GHz and stay close. See README.md."
+}

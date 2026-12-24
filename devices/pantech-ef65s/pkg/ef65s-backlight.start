@@ -1,0 +1,3 @@
+#!/bin/sh
+# Ensure panel backlight stays powered on once Cheip shell starts.
+(sleep 25; echo 0 > /sys/class/backlight/fd922800.dsi.0/bl_power) &

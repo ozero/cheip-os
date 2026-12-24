@@ -1,0 +1,213 @@
+#!/usr/bin/python3
+"""Redmi 4A (xiaomi-rolex): the three capacitive keys below the screen.
+
+They belong to the FocalTech touchscreen: its firmware reports a touch on a
+key as a contact at y 2000 (the screen ends at 1279), x 120 (left, recent
+apps), 360 (home) or 600 (back) as read on the phone. The Android device
+tree has the same keys (ftech,virtual-key1..3 = <139 140 2000>,
+<172 360 2000>, <158 580 2000>). The mainline driver passes them on as
+plain touches.
+
+This turns them into keys on a uinput device, "rolex touch keys": KEY_MENU,
+KEY_HOME and KEY_BACK, which the Cheip shell reads as Recents, Home and
+Back. As on Android, a key counts when the finger lifts: a finger that goes
+from a key up onto the screen is a swipe (the gesture bar takes it), and
+one that came down onto the keys from higher up is no key either. With the
+screen off the keys do nothing: a brush in the pocket must not wake the
+phone (the shell wakes it on Home).
+
+The shell looks for key devices once when it starts, so the service starts
+before cheip-shell. It sleeps on the touchscreen's events (nothing polls)
+and finds the touchscreen again when it comes back after the touch driver
+is bound again (after suspend).
+
+The shell sees the contacts too: it keeps a touch past the edge inside the
+window, so a key is also a touch on the bottom row of the screen. With
+3-button navigation that row holds the on-screen keys (back on the left,
+recent apps on the right), so these keys go with gesture navigation.
+"""
+import fcntl
+import glob
+import os
+import struct
+import sys
+import time
+
+EV_SYN, EV_KEY, EV_ABS = 0x00, 0x01, 0x03
+SYN_REPORT = 0
+ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0x2F, 0x35, 0x36, 0x39
+KEY_HOME, KEY_MENU, KEY_BACK = 102, 139, 158
+KEY_NAMES = {KEY_HOME: "home", KEY_MENU: "recent apps", KEY_BACK: "back"}
+
+# found by its i2c driver: the input device is "generic ft5x06 (<chip id>)"
+SYSFS_INPUT = "/sys/class/input"
+TOUCH_DRIVER = "edt_ft5x06"
+BACKLIGHT = "/sys/class/backlight"  # the shell turns the panel off with bl_power 4
+KEY_Y = 1600  # keys come at y 2000; the screen's last row is 1279
+EDGE_Y = 1240  # a key press may show first at the screen's edge (y 1275)
+SCREEN_Y = 1200  # from a key up past this row: a swipe, not a key
+# x below the limit -> key (keys at 120, 360, 600 on a 720 wide panel)
+KEYS = ((250, KEY_MENU), (470, KEY_HOME), (1 << 30, KEY_BACK))
+
+EV = struct.Struct("@llHHi")  # struct input_event: timeval, type, code, value
+UI_SET_EVBIT = 0x40045564
+UI_SET_KEYBIT = 0x40045565
+UI_DEV_CREATE = 0x5501
+BUS_VIRTUAL = 0x06
+DEBUG = os.environ.get("ROLEX_TOUCHKEYS_DEBUG") == "1"
+
+
+def log(msg):
+    print("rolex-touchkeys: " + msg, file=sys.stderr, flush=True)
+
+
+def ior(nr, size):
+    """_IOR('E', nr, size): an evdev ioctl that reads size bytes."""
+    return (2 << 30) | (size << 16) | (ord("E") << 8) | nr
+
+
+def make_keys():
+    fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+    fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
+    for _, code in KEYS:
+        fcntl.ioctl(fd, UI_SET_KEYBIT, code)
+    # struct uinput_user_dev: name[80], input_id, ff_effects_max, 4 x abs[64]
+    dev = struct.pack("80sHHHHI", b"rolex touch keys", BUS_VIRTUAL, 0, 0, 1, 0)
+    dev += b"\0" * (4 * 64 * 4)
+    os.write(fd, dev)
+    fcntl.ioctl(fd, UI_DEV_CREATE)
+    return fd
+
+
+def emit(fd, code, value):
+    os.write(fd, EV.pack(0, 0, EV_KEY, code, value) + EV.pack(0, 0, EV_SYN, SYN_REPORT, 0))
+    if DEBUG:
+        log("key %s %s" % (KEY_NAMES.get(code, code), "down" if value else "up"))
+
+
+def screen_on():
+    states = []
+    for name in glob.glob(BACKLIGHT + "/*/bl_power"):
+        try:
+            with open(name) as f:
+                states.append(f.read().strip())
+        except OSError:
+            pass
+    return not states or "0" in states
+
+
+def press(fd, code):
+    """One tap on a key, sent when the finger lifts."""
+    if not screen_on():
+        if DEBUG:
+            log("key %s: screen off, nothing" % KEY_NAMES.get(code, code))
+        return
+    emit(fd, code, 1)
+    emit(fd, code, 0)
+
+
+def key_for(x):
+    for limit, code in KEYS:
+        if x < limit:
+            return code
+    return KEYS[-1][1]
+
+
+def find_touch():
+    """The touchscreen's event device and name, or None."""
+    for ev in sorted(glob.glob(SYSFS_INPUT + "/event*")):
+        # eventN/device is the input device, its device the i2c chip
+        driver = os.path.realpath(ev + "/device/device/driver")
+        if os.path.basename(driver) != TOUCH_DRIVER:
+            continue
+        try:
+            with open(ev + "/device/name") as f:
+                name = f.read().strip()
+        except OSError:
+            name = "?"
+        return "/dev/input/" + os.path.basename(ev), name
+    return None
+
+
+def slots(fd):
+    """The kernel's current slot and the position held in every slot.
+
+    The kernel leaves out a coordinate that has not changed in a slot, also
+    for a new finger: the same key twice comes with no x and no y at all. So
+    positions are kept from finger to finger, from what the kernel holds."""
+    buf = bytearray(24)  # struct input_absinfo
+    fcntl.ioctl(fd, ior(0x40 + ABS_MT_SLOT, len(buf)), buf)  # EVIOCGABS
+    slot, _, last = struct.unpack_from("3i", buf)
+    n = last + 1
+    axes = []
+    for code in (ABS_MT_POSITION_X, ABS_MT_POSITION_Y):
+        buf = bytearray(struct.pack("I", code) + bytes(4 * n))
+        fcntl.ioctl(fd, ior(0x0A, len(buf)), buf)  # EVIOCGMTSLOTS
+        axes.append(struct.unpack_from("%di" % n, buf, 4))
+    return slot, {s: [axes[0][s], axes[1][s]] for s in range(n)}
+
+
+def run(keys_fd, path, name):
+    fd = os.open(path, os.O_RDONLY)
+    log("reading %s (%s)" % (path, name))
+    try:
+        slot, pos = slots(fd)
+    except OSError as e:
+        log("could not read the slots (%s), starting from 0" % e)
+        slot, pos = 0, {}
+    fingers = {}  # slot -> {"y0": first y, "key": code; None after a swipe}
+    try:
+        while True:
+            data = os.read(fd, EV.size * 64)
+            if not data:
+                raise OSError("no more events")
+            for i in range(0, len(data) - EV.size + 1, EV.size):
+                _, _, kind, code, value = EV.unpack_from(data, i)
+                if kind == EV_ABS:
+                    if code == ABS_MT_SLOT:
+                        slot = value
+                    elif code == ABS_MT_TRACKING_ID:
+                        f = fingers.pop(slot, None)
+                        if f and f.get("key"):
+                            press(keys_fd, f["key"])
+                        if value >= 0:
+                            fingers[slot] = {}
+                    elif code in (ABS_MT_POSITION_X, ABS_MT_POSITION_Y):
+                        pos.setdefault(slot, [0, 0])[code - ABS_MT_POSITION_X] = value
+                elif kind == EV_SYN and code == SYN_REPORT:
+                    for s, f in fingers.items():
+                        x, y = pos.get(s, (0, 0))
+                        f.setdefault("y0", y)
+                        if f.get("key") and y < SCREEN_Y:
+                            if DEBUG:
+                                log("swipe from the %s key: no key" % KEY_NAMES[f["key"]])
+                            f["key"] = None
+                        elif "key" not in f and y >= KEY_Y and f["y0"] >= EDGE_Y:
+                            f["key"] = key_for(x)
+                            if DEBUG:
+                                log("contact x %d y %d" % (x, y))
+    finally:
+        os.close(fd)
+
+
+def main():
+    keys_fd = make_keys()
+    waiting = False
+    while True:
+        found = find_touch()
+        if not found:
+            if not waiting:
+                log("no %s touchscreen yet, waiting for it" % TOUCH_DRIVER)
+                waiting = True
+            time.sleep(1)  # only while the touch driver is being bound again
+            continue
+        waiting = False
+        try:
+            run(keys_fd, *found)
+        except OSError as e:
+            log("%s: %s, looking for the touchscreen again" % (found[0], e))
+            time.sleep(0.5)
+
+
+if __name__ == "__main__":
+    main()

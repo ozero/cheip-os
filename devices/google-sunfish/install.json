@@ -1,0 +1,28 @@
+{
+  "_": "Install steps for the Google Pixel 4a (google-sunfish, 4G). U-Boot goes to boot_a, Cheip OS to userdata, both with fastboot. Android is replaced.",
+  "methods": {
+    "fastboot": {
+      "name": { "en": "Install to the internal memory (fastboot)" },
+      "summary": { "en": "Replaces Android. U-Boot in the boot_a partition starts Cheip OS from the userdata partition." },
+      "requirements": {
+        "en": [
+          "A Pixel 4a (sunfish, 4G). Not the Pixel 4a 5G (bramble)",
+          "The bootloader unlocked (fastboot flashing unlock, which erases the phone)",
+          "A USB data cable, and fastboot and img2simg on the computer",
+          "u-boot-sm7150-google-sunfish.img from the sm7150-mainline/u-boot release 2025-12-02",
+          "A backup: everything on the phone is erased"
+        ]
+      },
+      "steps": [
+        { "title": { "en": "Start fastboot" }, "body": { "en": "With the phone off, hold Volume Down + Power until the bootloader screen appears. Connect the USB cable." } },
+        { "title": { "en": "Use slot a" }, "body": { "en": "`fastboot --set-active=a`" } },
+        { "title": { "en": "Erase dtbo_a" }, "body": { "en": "`fastboot erase dtbo_a`. Without this the bootloader stops with \"error boot prepare\"." } },
+        { "title": { "en": "Write U-Boot to boot_a" }, "body": { "en": "`fastboot flash boot_a u-boot-sm7150-google-sunfish.img`. The bootloader refuses `fastboot boot` of it, so it has to be flashed." } },
+        { "title": { "en": "Write Cheip OS to userdata" }, "body": { "en": "Convert the image to a sparse image first: `img2simg google-sunfish.img google-sunfish.simg`, then `fastboot flash userdata google-sunfish.simg`. Some fastboot versions cannot send a raw image over 2 GB." } },
+        { "title": { "en": "Start Cheip OS" }, "body": { "en": "`fastboot reboot`. The first start takes longer while the root filesystem grows to fill userdata." } },
+        { "title": { "en": "Back up the modem partitions" }, "body": { "en": "Once Cheip OS runs, copy the modemst1, modemst2, fsg and persist partitions to the computer over SSH (`ssh user@172.16.42.1`, then `doas dd` from /dev/disk/by-partlabel/...). They hold the IMEI and radio calibration." } }
+      ],
+      "revert": { "en": "Start fastboot (Volume Down + Power) and flash a Pixel 4a factory image from Google (flash-all), or use flash.android.com." }
+    }
+  }
+}

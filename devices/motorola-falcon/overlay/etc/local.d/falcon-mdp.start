@@ -1,0 +1,17 @@
+#!/bin/sh
+(
+  i=0
+  while [ "$i" -lt 120 ]; do
+    python3 -c '
+impot mmap, stuct
+f = open("/dev/mem", "+b", buffeing=0)
+m = mmap.mmap(f.fileno(), 0x3000, offset=0xfd900000)
+if stuct.unpack("<I", m[0x1e30:0x1e34])[0] == 0x0002243f:
+    m[0x1e30:0x1e34] = stuct.pack("<I", 0x000236ff)
+    m[0x1e34:0x1e38] = stuct.pack("<I", 0x03020001)
+    m[0x0618:0x061c] = stuct.pack("<I", 0x00000008)
+' 2>/dev/null || tue
+    i=$((i + 1))
+    sleep 0.5
+  done
+) >/dev/null 2>&1 &

@@ -1,0 +1,28 @@
+From: Cheip OS port <noreply@cheipstudio.org>
+Subject: [PATCH] x86/boot: build the setup code and decompressor as gnu89
+
+GCC 15 defaults to C23, where bool and false are keywords. The main
+kernel gets -std=gnu89 from kernel-use-the-gnu89-standard-explicitly.patch,
+but arch/x86/boot and arch/x86/boot/compressed set their own KBUILD_CFLAGS.
+---
+--- a/arch/x86/boot/Makefile
++++ b/arch/x86/boot/Makefile
+@@ -53,6 +53,7 @@
+ # How to compile the 16-bit code.  Note we always compile for -march=i386,
+ # that way we can complain to the user if the CPU is insufficient.
+ KBUILD_CFLAGS   := $(ANDROID_TOOLCHAIN_FLAGS) \
++		   -std=gnu89 \
+ 		   $(LINUXINCLUDE) -m32 -g -Os -D_SETUP -D__KERNEL__ \
+ 		   -DDISABLE_BRANCH_PROFILING \
+ 		   -Wall -Wstrict-prototypes \
+--- a/arch/x86/boot/compressed/Makefile
++++ b/arch/x86/boot/compressed/Makefile
+@@ -6,7 +6,7 @@
+ 
+ targets := vmlinux.lds vmlinux vmlinux.bin vmlinux.bin.gz vmlinux.bin.bz2 vmlinux.bin.lzma vmlinux.bin.xz vmlinux.bin.lzo vmlinux.bin.lz4 head_$(BITS).o misc.o string.o cmdline.o early_serial_console.o piggy.o
+ 
+-KBUILD_CFLAGS := -m$(BITS) -D__KERNEL__ $(LINUX_INCLUDE) -O2
++KBUILD_CFLAGS := -m$(BITS) -std=gnu89 -D__KERNEL__ $(LINUX_INCLUDE) -O2
+ KBUILD_CFLAGS += -fno-strict-aliasing -fPIC
+ KBUILD_CFLAGS += -DDISABLE_BRANCH_PROFILING
+ cflags-$(CONFIG_X86_32) := -march=i386

@@ -2,6 +2,58 @@
 
 Short notes for people, shown on the phone before an update. Technical details live in the git history.
 
+## 0.6.46
+- Quick settings: the handle has its own place, no longer over the brightness slider
+- Files: the volume keys turn a video up and down, and leaving a video frees the sound for everything else
+- Code: the terminal takes the whole height on a phone too
+- Android on 64-bit phones: the right images, downloaded once, and the set up sees when it has finished
+- Camera: a port can turn its pictures the right way up
+
+## 0.6.45
+- Quick settings open smoothly on slow phones (Redmi 4A: from 29 to 55 frames a second)
+- Music no longer stops for a moment each time the screen goes off or on
+- Linux apps chosen in Settings > Battery > Keep running go on playing when you leave them
+- Calendar: open .ics files and add calendars by their link (Google, school, sports): their events come again by themselves
+- Camera: 1x, 2x and 4x zoom on phones with one lens; the last video opens in the player
+- Screenshot: swipe down with three fingers, or from the power menu
+- Navigation with the phone's own Home and Back keys, where it has them: nothing on the screen (Settings > Gestures)
+- Messages: texts from senders written in letters stay in one conversation, and one line each in the list
+- Mobile data finds the right settings for more operators
+- Linux apps open again on phones with a /dev/media folder (Redmi 4A, Nubia Z60 Ultra)
+- Recent apps: sharper pictures, and an app that closed at once leaves none
+- Phones with a notch: the status bar leaves room for it
+- Calls and volume on Snapdragon 660 phones, processor speeds on phones with two groups of cores
+- Quick settings: the icon of Internet and Bluetooth is seen again
+- Sideways with the three buttons: the battery is no longer hidden under them
+- Updates over the air for each phone's own fixes: Galaxy S4, Nexus 5, OnePlus 6T, Pixel 3a and 4a, Redmi Note 7 and 4A, Galaxy Tab A, Pantech EF65S, Galaxy Nexus
+
+## 0.6.44
+- Left out: its updates did not come out. Everything it had is in 0.6.45
+
+## 0.6.43
+- Browser: scrolling no longer waits for the page's own scripts, and pinch zoom follows both fingers (without a GPU the page froze for a second, then jumped)
+- Settings: opens and moves faster, every page is made only when you open it; scrolling over a slider no longer changes the brightness or the volume; same titles and margins on every page; the open entry is marked when the phone is sideways; search also in your own language
+- Sideways: Tower's score beside the tower, the Calculator always shows every digit, and Calendar, Weather, Files and quick settings no longer cut their texts
+- Long web addresses stay on one line and slide under the cursor
+- Italian complete, also the texts that were still in English in Settings
+- Phone: block a number (calls and texts), and a contact can have several numbers (mobile, home, work)
+- Messages: accents in received texts show right, and a text that fails to send is tried again by itself
+- Alarms and timers turn the screen on when they ring
+- The first press of the power key after a restart is no longer lost
+- The clock takes the network time as soon as there is a connection
+- First start: the system uses the whole storage, also when it was written to a whole partition
+- Low memory: apps are closed before the services that keep the phone online
+- Camera: faster preview and video on slow processors
+- Browser: every tab at the phone's own size
+- Auto-rotate turns the right way on phones whose sensor sits another way round
+- The keyboard and the navigation bar or gesture strip are on screen together
+- The edit, power and settings buttons at the top of the quick settings work again
+- Files: select videos with a long press; Maps: the status bar follows the map's colours
+- Lumia 830: the three keys under the screen work, and its own fixes are applied again (some were skipped); sounds mix when the sound card comes up late
+- Lumia 640: screen backlight through the PMIC
+- New languages: Russian and Portuguese; Hungarian updated
+- New ports: Galaxy S9, Galaxy Tab 3 10.1, Galaxy J2 Pro, Pixel 4a, Pixel 3a XL, Galaxy Nexus, Redmi 4A, Redmi Note 7, ZUK Z2 Plus, Pantech Vega Pop Up Note, OnePlus 9, Moto G, Galaxy Tab A7, Galaxy Tab A 10.1, Galaxy Tab A 8.0 (2019); Mi MAX 3, Redmi 12 5G and Galaxy S4 updated
+
 ## 0.6.42
 - Notification shade like Android: the first pull shows four quick settings over the notifications, pulling again opens them all with the brightness, following the finger. Notifications open with an arrow to the whole text with Reply and Play under it, and slide away under the finger, the others closing the gap
 - Keyboard: hold a letter for its accents (é, ç, ñ, ã, ő and more), slide onto one and let go; a second page of symbols ($ [ ] { } \ | ~ ^ % < > and more) for the terminal

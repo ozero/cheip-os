@@ -1,0 +1,8 @@
+#!/bin/sh
+# Pixel 3a XL: at the first start Nura makes the root partition fill the
+# storage, but in some images it refuses to grow the file system on it ("run
+# e2fsck -f first"), and the shell's own step stops there, because growpart
+# finds nothing to grow.
+# Grow the file system once, while it is in use (ext4 can).
+[ -e /var/lib/cheip/grown ] && exit 0
+{ resize2fs "$(findmnt -no SOURCE /)" && mkdir -p /var/lib/cheip && touch /var/lib/cheip/grown; } > /var/log/cheip-bonito-grow.txt 2>&1

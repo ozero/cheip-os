@@ -78,21 +78,23 @@ Tested on a GT-I9505 (12/2026).
 
 Works: display (60 Hz), touch, GPU (freedreno, Skia GL), Wi-Fi, audio
 (speaker, 44.1 and 48 kHz, several programs at once), headphone jack
-detection, Bluetooth (on, scan), charging and battery, USB networking,
+detection, Bluetooth (on, scan), charging (1.5 A from a wall charger,
+0.5 A from a computer) and battery, USB networking,
 power/volume/home keys, the Menu and Back touch keys (with their
 light), the flashlight (quick settings), CPU frequency scaling (up
 to 1.89 GHz), web browser, YouTube in the browser (360p).
 
-Partly: video playback is choppy (~15 fps; the CPU is not the limit,
+Partly: the camera (the rear one, through the Camera app; needs the
+shell's v4l2src fallback from pull request #169): preview and photos at
+1080x1440, video at 960x1280 without sound and ~9 fps in dim light;
+video playback is choppy (~15 fps; the CPU is not the limit,
 the video frame path to the screen still needs work); only s2idle sleep;
 the RGB notification LED exists in sysfs but the shell does not use it;
 the shell's own screenshots come out black (the screen buffer itself is
 fine).
 
 Missing: rotation, light and proximity sensors (not in the kernel device
-tree yet), the camera app (the rear camera itself streams 1440x1080
-NV21 through `m10mo` and camss; the Camera app is written for the
-Lumia), vibration, modem (calls, SMS, mobile
+tree yet), vibration, modem (calls, SMS, mobile
 data), GPS, deep sleep.
 
 The Menu and Back touch keys sit on a separate Cypress chip, as in

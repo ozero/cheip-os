@@ -1,0 +1,70 @@
+#!/bin/sh
+# Watch ModemManager calls and keep CS-Voice ALSA routing + PCM hold active
+# during dialing/active voice calls on Redmi Note 7 (q6voice + pm660l_codec).
+VOICE_PID=
+CARD=0
+
+find_cs_voice_dev() {
+	awk -F'[: -]+' '/CS-Voice/ { print "hw:" int($1) "," int($2); exit }' /proc/asound/pcm 2>/dev/null
+}
+
+start_voice() {
+	dev=$(find_cs_voice_dev)
+	[ -n "$dev" ] || return 0
+	echo "$(date '+%F %T') starting CS-Voice audio on $dev"
+	amixer -q -c "$CARD" -s <<'EOF' 2>/dev/null || true
+cset name='LPI_MI2S_RX_0 Voice Mixer CS-Voice' 1
+cset name='CS-Voice Capture Mixer LPI_MI2S_TX_3' 1
+cset name='Digital RX1 MIX1 INP1' RX1
+cset name='Digital RX1 Mute Switch' 0
+cset name='Digital RX1 Digital Volume' 88
+cset name='EAR_S' Switch
+cset name='Digital CIC1 MUX' AMIC
+cset name='Digital DEC1 MUX' ADC1
+cset name='ADC1 Volume' 5
+cset name='Digital TX1 Digital Volume' 96
+EOF
+	HOLDER=/usr/libexec/cheip/voice-hold
+	[ -x "$HOLDER" ] || HOLDER=/usr/libexec/cheip-voice
+	if [ -x "$HOLDER" ] && { [ -z "$VOICE_PID" ] || ! kill -0 "$VOICE_PID" 2>/dev/null; }; then
+		"$HOLDER" "$dev" >/dev/null 2>&1 &
+		VOICE_PID=$!
+	fi
+}
+
+stop_voice() {
+	if [ -n "$VOICE_PID" ]; then
+		echo "$(date '+%F %T') stopping CS-Voice audio (pid=$VOICE_PID)"
+		kill "$VOICE_PID" 2>/dev/null || true
+		wait "$VOICE_PID" 2>/dev/null || true
+		VOICE_PID=
+		amixer -q -c "$CARD" cset name='EAR_S' ZERO 2>/dev/null || true
+	fi
+}
+
+trap 'stop_voice; exit 0' INT TERM
+
+while true; do
+	# When cheip-shell is running, shell/src/voice.rs manages call routing and
+	# speakerphone switching directly; act only as fallback when shell is down.
+	if pidof cheip-shell >/dev/null 2>&1; then
+		[ -z "$VOICE_PID" ] || { kill "$VOICE_PID" 2>/dev/null || true; wait "$VOICE_PID" 2>/dev/null || true; VOICE_PID=; }
+		sleep 5
+		continue
+	fi
+	calls=$(mmcli -m any --voice-list-calls 2>/dev/null || true)
+	active=0
+	for c in $(printf '%s\n' "$calls" | grep -o '/org/freedesktop/ModemManager1/Call/[0-9]*'); do
+		st=$(mmcli -o "$c" -K 2>/dev/null | sed -n 's/^call\.properties\.state  *: *//p')
+		case "$st" in
+			dialing|ringing-out|active) active=1; break ;;
+		esac
+	done
+	if [ "$active" = 1 ]; then
+		start_voice
+		sleep 2
+	else
+		stop_voice
+		sleep 5
+	fi
+done

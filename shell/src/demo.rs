@@ -15,7 +15,13 @@ fn ts(d: u32, h: u32, m: u32) -> i64 {
 pub fn store() -> Store {
     let n = |id, t: &str, b: &str, p, u| Note { id, title: t.into(), body: b.into(), pinned: p, updated: u, checklist: false, items: vec![] };
     let e = |d: &str, t: &str, x: &str| Event::new(d, t, x);
-    let c = |n: &str, num: &str| Contact { name: n.into(), number: num.into(), favorite: n == "Marco" };
+    let c = |n: &str, num: &str| {
+        let mut numbers = vec![crate::store::PhoneNumber::new(num, "mobile")];
+        if n == "Marco" {
+            numbers.push(crate::store::PhoneNumber::new("+39 02 8765 4321", "work"));
+        }
+        Contact { name: n.into(), numbers, favorite: n == "Marco" }
+    };
     let call = |num: &str, t, dir: &str, secs| CallLog { number: num.into(), ts: t, dir: dir.into(), secs };
     let m = |num: &str, t: &str, at, out, read| Message { number: num.into(), text: t.into(), ts: at, outgoing: out, read, ..Default::default() };
     Store::memory(Data {
@@ -101,7 +107,7 @@ pub fn apply(ui: &AppWindow, st: &Shared) {
     s.set_mem_total(1024);
     s.set_mem_android(212);
     s.set_android_running(true);
-    s.set_android_state("Running, suspends after 2 minutes with no apps".into());
+    s.set_android_state(crate::i18n::tr("Running. It suspends after 2 minutes with no Android apps").into());
     s.set_model("Nokia Lumia 735".into());
     s.set_kernel("6.12.9-msm8x26".into());
     s.set_update_available(true);

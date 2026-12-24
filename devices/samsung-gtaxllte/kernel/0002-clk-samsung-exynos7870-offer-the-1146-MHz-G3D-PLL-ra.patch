@@ -1,0 +1,22 @@
+From: Eyad Ayman <eyad@cheip-os.local>
+Date: Sat, 12 Dec 2026 21:30:00 +0200
+Subject: [PATCH] clk: samsung: exynos7870: offer the 1146 MHz G3D PLL rate
+
+The ECT PLL block lists 1146 MHz for G3D_PLL (P 13, M 573, S 0) and the
+fused ASV table of the SM-T585 has voltages for it in every group. A board
+that adds a 1146 MHz GPU OPP can then reach it; boards without one never do.
+---
+ drivers/clk/samsung/clk-exynos7870.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/clk/samsung/clk-exynos7870.c b/drivers/clk/samsung/clk-exynos7870.c
+--- a/drivers/clk/samsung/clk-exynos7870.c
++++ b/drivers/clk/samsung/clk-exynos7870.c
+@@ -1588,6 +1588,7 @@
+  * Descending order, as required by samsung_pll_round_rate().
+  */
+ static const struct samsung_pll_rate_table g3d_pll_rates[] __initconst = {
++	PLL_35XX_RATE(26000000U, 1146000000U, 573, 13, 0),
+ 	PLL_35XX_RATE(26000000U, 1001000000U, 154,  4, 0),
+ 	PLL_35XX_RATE(26000000U,  845000000U, 130,  4, 0),
+ 	PLL_35XX_RATE(26000000U,  728000000U, 112,  4, 0),

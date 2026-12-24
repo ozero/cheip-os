@@ -125,35 +125,29 @@ start_pre() {
 	# minute), then once an hour, and saved every 5 minutes
 	( f=/var/lib/cheip/last-time
 	  [ -s "$f" ] && [ "$(date +%s)" -lt "$(cat "$f")" ] && date -s "@$(cat "$f")"
-	  n=0; due=0
+	  n=0; synced=0
 	  while :; do
-		# set by hand in Settings > Date & time: the network clock waits
-		if [ ! -e /var/lib/cheip/manual-time ] && { [ "$(date +%Y)" -lt 2026 ] || [ $n -ge $due ]; } &&
-		   ip route 2>/dev/null | grep -q "^default"; then
-			if timeout 20 busybox ntpd -n -q -p pool.ntp.org; then
-				date +%s > "$f"; due=$((n + 360))
-			else
-				due=$((n + 6))
-			fi
+		# set by hand in Settings > Date & time: the network clock waits.
+		# Until one sync works, try on every pass: at boot the network is
+		# rarely up yet, and the restored time is only the last one saved
+		if [ ! -e /var/lib/cheip/manual-time ] && { [ "$synced" -eq 0 ] || [ $((n % 360)) -eq 0 ]; }; then
+			ip route 2>/dev/null | grep -q "^default" && timeout 20 busybox ntpd -n -q -p pool.ntp.org && date +%s > "$f" && synced=1
 		fi
 		[ $((n % 30)) -eq 0 ] && [ "$(date +%Y)" -ge 2026 ] && date +%s > "$f"
 		# screen off: once a minute (the saved time is then up to half an
 		# hour old, fine for a phone that is asleep)
 		n=$((n + 1)); if [ -e /run/cheip-screen-off ]; then sleep 60; else sleep 10; fi
 	  done ) >/dev/null 2>&1 &
-	# Memory runs out: the services that keep the phone online and able to
-	# take calls are the last things the kernel kills, after the apps (300,
-	# set by the shell when it starts them) and the shell (-800). With them
-	# at 0, one heavy page in the browser killed NetworkManager,
-	# wpa_supplicant, qmi-proxy, the call daemon and the system bus, and
-	# nothing came back without a reboot (20/12). Checked again every 10 s
-	# (60 s with the screen off) for services that restart or start late
-	# (ModemManager is started by dbus when it is first asked for). The USB
-	# link to a computer too (gadget, its DHCP and ssh): a second heavy page
-	# took it down with the browser and the phone could not be reached
-	# from the computer until a reboot (20/12). And cheip-charge (charge
-	# limits, power off before the battery is empty) and supervise-daemon,
-	# which restarts these services: a third run killed both
+	# Memory runs out: the kernel kills the apps first (300, set when the
+	# shell starts them), then the shell (-800), and last the services the
+	# phone needs to stay online, take calls, charge safely and be reached
+	# over USB (-900). With these at 0, one heavy page in the browser
+	# killed NetworkManager, wpa_supplicant, qmi-proxy, the call daemon and
+	# the system bus, and nothing came back without a reboot (20/12, #320).
+	# supervise-daemon restarts several of them (and a restarted service
+	# inherits its -900). Checked again every 10 s (60 s with the screen
+	# off) for services that restart or start late (ModemManager is started
+	# by dbus when it is first asked for)
 	( while :; do
 		for name in dbus-daemon NetworkManager ModemManager wpa_supplicant qmi-proxy rmtfs cheip-phone udevd cheip-usb udhcpd unudhcpd dropbear cheip-charge supervise-daemon; do
 			for p in $(pidof "$name"); do
@@ -200,7 +194,11 @@ start_pre() {
 		( root=$(findmnt -no SOURCE /)
 		  disk=/dev/$(lsblk -no PKNAME "$root")
 		  part=$(cat /sys/class/block/$(basename "$root")/partition)
-		  growpart "$disk" "$part" && resize2fs "$root" && mkdir -p /var/lib/cheip && touch /var/lib/cheip/grown
+		  # growpart exits 1 with NOCHANGE when the partition already fills
+		  # the disk (an image written to a whole partition, such as an
+		  # Android userdata): the filesystem must still be grown then
+		  growpart "$disk" "$part"; rc=$?
+		  [ "$rc" -le 1 ] && resize2fs "$root" && mkdir -p /var/lib/cheip && touch /var/lib/cheip/grown
 		) > /var/log/cheip-grow.txt 2>&1 &
 	fi
 	# GPU (render only, the screen stays on simpledrm): once per boot, after the

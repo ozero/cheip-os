@@ -1,0 +1,77 @@
+{
+  "_": "Install steps for the Galaxy Tab 3 10.1 Wi-Fi GT-P5210 (santos10wifi). Odin writes boot.img to BOOT and system.img to SYSTEM. Android is replaced; the bootloader is not touched.",
+  "methods": {
+    "odin": {
+      "name": {
+        "en": "Install to the internal memory (Odin)",
+        "it": "Installa nella memoria interna (Odin)"
+      },
+      "summary": {
+        "en": "Replaces Android. Odin writes Cheip OS to the BOOT and SYSTEM partitions; the bootloader and the partition table stay as they are.",
+        "it": "Sostituisce Android. Odin scrive Cheip OS nelle partizioni BOOT e SYSTEM; bootloader e tabella delle partizioni restano come sono."
+      },
+      "requirements": {
+        "en": [
+          "Galaxy Tab 3 10.1 Wi-Fi GT-P5210 only (not the P5200 3G or the P5220 LTE)",
+          "A Windows computer with Odin 3.14.4 and the Samsung USB driver",
+          "A USB data cable",
+          "The stock firmware P5210XXUBNK2 for your model, kept on the computer to go back",
+          "A backup: everything on the tablet is erased"
+        ],
+        "it": [
+          "Solo Galaxy Tab 3 10.1 Wi-Fi GT-P5210 (non il P5200 3G né il P5220 LTE)",
+          "Un computer Windows con Odin 3.14.4 e il driver USB Samsung",
+          "Un cavo USB dati",
+          "Il firmware originale P5210XXUBNK2 del tuo modello, tenuto sul computer per tornare indietro",
+          "Un backup: tutto quello che c'è sul tablet viene cancellato"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Make the Odin package",
+            "it": "Prepara il pacchetto per Odin"
+          },
+          "body": {
+            "en": "From the release, take `samsung-santos10wifi-boot.img` and `samsung-santos10wifi.img.xz`. On Linux or WSL: `xz -d samsung-santos10wifi.img.xz`, `mv samsung-santos10wifi-boot.img boot.img`, `mv samsung-santos10wifi.img system.img` (it is already a sparse image: no img2simg), `tar -H ustar --owner=0 --group=0 -cf cheip.tar boot.img system.img`, `md5sum -t cheip.tar >> cheip.tar`, `mv cheip.tar cheip.tar.md5`. The names boot.img and system.img matter: Odin writes each file to the partition of that name.",
+            "it": "Dalla release prendi `samsung-santos10wifi-boot.img` e `samsung-santos10wifi.img.xz`. Su Linux o WSL: `xz -d samsung-santos10wifi.img.xz`, `mv samsung-santos10wifi-boot.img boot.img`, `mv samsung-santos10wifi.img system.img` (è già un'immagine sparse: niente img2simg), `tar -H ustar --owner=0 --group=0 -cf cheip.tar boot.img system.img`, `md5sum -t cheip.tar >> cheip.tar`, `mv cheip.tar cheip.tar.md5`. I nomi boot.img e system.img contano: Odin scrive ogni file nella partizione con quel nome."
+          }
+        },
+        {
+          "title": {
+            "en": "Start Download mode",
+            "it": "Avvia la modalità Download"
+          },
+          "body": {
+            "en": "With the tablet off, hold Volume Down + Power until the warning screen appears, then press Volume Up. Connect the cable: Odin shows a COM port in blue.",
+            "it": "A tablet spento, tieni premuti Volume Giù + Accensione finché compare l'avviso, poi premi Volume Su. Collega il cavo: Odin mostra una porta COM in blu."
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS with Odin",
+            "it": "Scrivi Cheip OS con Odin"
+          },
+          "body": {
+            "en": "Put `cheip.tar.md5` in the AP slot. In Options leave Auto Reboot on and Re-Partition and Nand Erase off. Press Start and wait for PASS.",
+            "it": "Metti `cheip.tar.md5` nello slot AP. In Options lascia Auto Reboot attivo e Re-Partition e Nand Erase disattivati. Premi Start e aspetta PASS."
+          }
+        },
+        {
+          "title": {
+            "en": "First start",
+            "it": "Primo avvio"
+          },
+          "body": {
+            "en": "The first start takes several minutes with the Samsung logo on screen: the system is set up. Then Welcome to Cheip OS appears.",
+            "it": "Il primo avvio richiede diversi minuti con il logo Samsung sullo schermo: il sistema si sta preparando. Poi compare Welcome to Cheip OS."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Start Download mode and write the stock firmware P5210XXUBNK2 with Odin (its BL, AP and CSC files in their slots).",
+        "it": "Avvia la modalità Download e scrivi con Odin il firmware originale P5210XXUBNK2 (i suoi file BL, AP e CSC nei rispettivi slot)."
+      }
+    }
+  }
+}

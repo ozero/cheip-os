@@ -1,0 +1,91 @@
+maintainer="Luca Weiss <luca@lucaweiss.eu>"
+_flavor="postmarketos-qcom-msm8974"
+pkgname=linux-$_flavor
+pkgver=6.16.12
+pkgrel=13
+pkgdesc="Mainline Kernel fork for MSM8974 devices"
+arch="armv7"
+_carch="arm"
+url="https://github.com/msm8974-mainline/linux"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps
+	pmb:cross-native
+	"
+makedepends="
+	bison
+	ccache
+	clang
+	findutils
+	flex
+	lld
+	llvm
+	openssl-dev
+	perl
+	postmarketos-installkernel
+	python3
+	xz
+	zstd
+"
+
+_config="config-$_flavor.$arch"
+_tag="v${pkgver/_/-}-msm8974"
+
+# Source
+source="
+	https://github.com/msm8974-mainline/linux/archive/$_tag/linux-$_tag.tar.gz
+	$_config
+	0001-pantech-ef65s-r63311-panel-and-dts.patch
+	0002-leds-qcom-lpg-pm8941-kpdbl.patch
+	0003-leds-pm8941-torch.patch
+	0004-slimbus-ngd-late-registration-recovery.patch
+	0005-regmap-slimbus-pass-slim_device-as-bus-context.patch
+	0006-slimbus-wcd9320-codec-core.patch
+	0007-qdsp6-service-inventory-diagnostic-probe.patch
+	0008-asoc-qcom-lumia1520-q6-sndcard.patch
+	0009-asoc-lumia1520-q6-ef65s-support.patch
+	0010-ef65s-audio-rxsb-qdsp6-spk-ear-mic.patch
+"
+builddir="$srcdir/linux-${_tag#v}"
+
+prepare() {
+	default_prepare
+	cp "$srcdir/config-$_flavor.$arch" .config
+	make ARCH="$_carch" LLVM=1 olddefconfig
+}
+
+build() {
+	unset LDFLAGS
+	export CCACHE_MAXSIZE=2G
+	make ARCH="$_carch" LLVM=1 CC="ccache clang" HOSTCC="ccache clang" \
+		KBUILD_BUILD_VERSION="$((pkgrel + 1 ))-$_flavor"
+}
+
+package() {
+	mkdir -p "$pkgdir"/boot
+	make zinstall modules_install dtbs_install \
+		ARCH="$_carch" \
+		LLVM=1 \
+		INSTALL_PATH="$pkgdir"/boot/ \
+		INSTALL_MOD_PATH="$pkgdir"/usr \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
+	rm "$pkgdir"/usr/lib/modules/*/build
+
+	install -D "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+}
+
+sha512sums="
+6e67e6c86e36e235bad086ea2984c0885eb2e47264e667aa177df8ed7c29edbb23a866407dc59bdd39cfb95f6677e755a426eff485a93898c01997a6a6fcdd9c  linux-v6.16.12-msm8974.tar.gz
+48f0436350eef2a574929b2a5a810512b84c8f610488fa616b7fde942833f1eec095281fe15006c626d957b96d0faeb512dd646bbb59e115f865c19398e3afb8  config-postmarketos-qcom-msm8974.armv7
+a09133dc3fb2a7c6cceb089310752f68074204a46922d099fc83f2369ab08585d2ecbc02551b48832a8257b137b18a2c9f729eb79aa538d20d86bf1b45a0d3d5  0001-pantech-ef65s-r63311-panel-and-dts.patch
+0e98598f62ef81b2130b5e13b2d4f610281ffc5e503f8415aafa65e544c7db18b00de57dd2a63a5198ff5eba36af7889c8c8ec652beae0d2ad4ad78b39618339  0002-leds-qcom-lpg-pm8941-kpdbl.patch
+1dca27e415d75024873b11028027560431a87a23beba4a21e3d8c569ce99646228209e229a2155e378374894a90c460170d72ec82cc442519ad85ef2040093e5  0003-leds-pm8941-torch.patch
+1030ce3675c354389c3dba784bd2051e2671f99d98bc385056e8aac22d9de68e950c225a033e83683a7a614db42dc432e3ed42e4ce69dc194900e977ff34227b  0004-slimbus-ngd-late-registration-recovery.patch
+ad96107feffcbe19fdcc5223f15dca7410daef7ac630a63837cfdcf5564a45f56e80b09b72a6e6abfe5f4026e2513f16c5d3d83d73c8b05f5016efb00a1101bb  0005-regmap-slimbus-pass-slim_device-as-bus-context.patch
+755536913ebfc033437d657d81795dc40028fc588993ff9d0a04429a889c395b4aa57c6102110a1e2053d277a1ca738558ae6c132c4bbeae1bec648e613c7942  0006-slimbus-wcd9320-codec-core.patch
+db5f2718bb05f659fb9d356ba14dc7be6040b301c459fcb255431c57cb10faa8720b8fb818ed4b2debbd42d5929452059e0a32ca7ba19ac11a77feaec647e0c8  0007-qdsp6-service-inventory-diagnostic-probe.patch
+8b119d4e2d91820bae619d2e45b94379e3dd167195d48069cc54ecaa271363e2636702cc92b6c9c0cde1c8516dc9d7749287c30dc72d24b9488819c350578924  0008-asoc-qcom-lumia1520-q6-sndcard.patch
+83f4e43e30d885a1a8bf57bd68b9884e3cab74a38b095a38ae0dbd253f1acc85371212da4408b497f6d65763257da479a3d2f037aa527991be4670bab201c39b  0009-asoc-lumia1520-q6-ef65s-support.patch
+6496e087ef165a2b1bd753023b566ed05840709515d575b40bcef541f018db3ab4e68022cc2d37913f79cf049aa9b09fac187a3871d4870cc4d78da94571e3c5  0010-ef65s-audio-rxsb-qdsp6-spk-ear-mic.patch
+"

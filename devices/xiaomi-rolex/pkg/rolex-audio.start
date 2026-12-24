@@ -1,0 +1,33 @@
+#!/bin/sh
+# Redmi 4A (rolex): route the sound card (UCM), once per boot. There is no
+# sound server on Cheip OS to do it; without this nothing plays ("no backend
+# DAIs enabled for MultiMedia1").
+# The speaker is an AW8738 amplifier fed from HPHR; headphones need the
+# Headphones device as well, otherwise only the right channel plays.
+i=0
+while [ $i -lt 15 ]; do
+	grep -q xiaomi-rolex /proc/asound/cards 2>/dev/null && break
+	i=$((i + 1))
+	sleep 2
+done
+LOG=/var/log/cheip-rolex-audio.txt
+alsaucm -c xiaomi-rolex set _verb HiFi set _enadev Speaker > "$LOG" 2>&1
+alsaucm -c xiaomi-rolex set _verb HiFi set _enadev Headphones >> "$LOG" 2>&1
+
+# Speaker and headphones follow the jack: headphones in, speaker off
+route() {
+	if amixer -c 0 cget "iface=CARD,name=Headphone Jack" 2>/dev/null | grep -q "values=on"; then
+		amixer -q set Speaker off 2>/dev/null
+		amixer -q set Headphones on 2>/dev/null
+	else
+		amixer -q set Headphones off 2>/dev/null
+		amixer -q set Speaker on 2>/dev/null
+	fi
+}
+(
+	route
+	alsactl monitor hw:0 2>/dev/null | while read -r l; do
+		case "$l" in *"Headphone Jack"*) route ;; esac
+	done
+) > /dev/null 2>&1 &
+exit 0

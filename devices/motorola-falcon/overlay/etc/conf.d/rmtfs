@@ -1,0 +1,3 @@
+# Serve EFS partitions over QRTR without toggling remoteproc1 (-s)
+command_args="-P -r"
+rmtfs_avoid_writing="true"

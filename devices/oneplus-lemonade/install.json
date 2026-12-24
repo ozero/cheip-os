@@ -1,0 +1,35 @@
+{
+  "methods": {
+    "ssh-rootfs": {
+      "name": {
+        "en": "Install onto OnePlus 9 postmarketOS (systemd) over USB SSH"
+      },
+      "summary": {
+        "en": "Deploys Cheip OS onto an existing mainline postmarketOS (systemd) installation on OnePlus 9 (oneplus-lemonade). Never touches /boot or device partitions."
+      },
+      "requirements": {
+        "en": [
+          "Unlocked OnePlus 9 (lemonade) running mainline postmarketOS edge (systemd) from oneplus9-postmarketos",
+          "USB cable connected with SSH access to user@172.16.42.1"
+        ]
+      },
+      "steps": [
+        {
+          "title": { "en": "Build Cheip OS for aarch64" },
+          "body": { "en": "Run `./devices/oneplus-lemonade/build.sh` on a Linux host (or container) with Rust `aarch64-unknown-linux-musl`, `clang`, and `lld`." }
+        },
+        {
+          "title": { "en": "Deploy Cheip OS to the phone" },
+          "body": { "en": "Run `./devices/oneplus-lemonade/deploy.sh user@172.16.42.1` to install the shell, session scripts, and systemd units." }
+        },
+        {
+          "title": { "en": "Enable Cheip OS session" },
+          "body": { "en": "Over SSH run `sudo loginctl enable-linger user`, `sudo systemctl disable --now greetd.service phosh.service 2>/dev/null || true`, and `sudo systemctl enable --now cheip-shell.service`." }
+        }
+      ],
+      "revert": {
+        "en": "Disable `cheip-shell.service` and re-enable `greetd.service` (or flash stock OxygenOS via fastboot)."
+      }
+    }
+  }
+}

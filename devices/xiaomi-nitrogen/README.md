@@ -8,16 +8,16 @@ sdm660-mainline kernel plus the patches in `kernel/`.
 | Works (tried on the phone) | Not working or not possible yet |
 |---|---|
 | Screen, touch, GPU, Wi-Fi (2.4 GHz connect, internet) | 5 GHz Wi-Fi (not seen yet) |
-| Charging, battery level, USB, storage | Calls, mobile data |
-| Loudspeaker, earpiece, headphones (plug detection, tone in both ears), main microphone | CPU frequency scaling |
+| Charging, battery level, USB, storage | Calls, mobile data (Free's 4G is voice-over-4G only) |
+| Loudspeaker, earpiece, headphones (plug detection, tone in both ears), main microphone | |
 | Rear and front cameras: photos, flash, video with sound | Depth camera (so no Portrait mode) |
 | Auto-rotate, flashlight, power and volume keys, vibration | Fingerprint reader (driven by a closed TrustZone app) |
-| Automatic sleep, date kept across restarts | FM radio (no sound path) |
+| Automatic sleep, date kept across restarts, CPU frequency scaling | FM radio (no sound path) |
 | GPS outdoors | |
-| Bluetooth (scan), modem starts | |
+| Bluetooth (scan), modem, SIM, SMS send and receive (Free, France; see Modem) | |
 
-**Not tested:** headset microphone, Bluetooth pairing and audio, SIM and
-SMS, SD card, autofocus (no clear result).
+**Not tested:** headset microphone, Bluetooth pairing and audio, SD card.
+Autofocus was only checked at one distance (25 cm).
 
 Updates over the air: since 0.6.35 the official channel has the shared
 aarch64 packages (the interface and the apps, no kernel and no device
@@ -73,9 +73,11 @@ Back to Android: flash the MIUI fastboot ROM.
 
 ## Speed
 
-- No cpufreq: SDM630/636/660 need Linux to program the OSM and CPR hardware
-  (series "cpufreq-qcom-hw: Implement full OSM programming", 2021, not found
-  merged). The cores run at the bootloader's clocks.
+- CPU frequency scaling works with patches 0040 and 0041 (the SDM660 OSM
+  driver of the sdm660-mainline project, with this phone's speed bin fixed in
+  the device tree). The silver cores go up to 1612.8 MHz and the gold cores to
+  1804.8 MHz. `sdm660_cpu_osm.enable=0` on the kernel command line turns the
+  driver off.
 - Measured: CPUs 0 and 5-7 about 45% faster than 1-4 (`cpu_capacity` says
   otherwise). shell.env keeps the shell on them; a udev rule keeps the GPU
   at 370 MHz or more. Clearly smoother in use.
@@ -138,15 +140,29 @@ is playing may need restarting after plugging.
 ## Modem and GPS
 
 The modem boots and offers its phone, SIM, data and GPS services over QRTR
-(checked with `qmicli`). Not yet tried with a SIM card.
+(checked with `qmicli`). Tried with a Free (France) SIM in tray position 1:
+the PIN, registration on LTE (band 1) and SMS work.
 
 - ModemManager insists on a network port, and Linux has none for this chip.
   `nitrogen-modem` gives it an empty dummy interface (`mmstub0`) so that the
   modem shows up for SIM PIN, network registration, signal and SMS.
   Without a SIM it shows as "failed, sim-missing" (checked).
 - Insert the SIM with the phone off (the slot is chosen at start).
-- Mobile data: not working. The data path is the chip's IPA block, version
-  2.6L; the Linux `ipa` driver starts at 3.0.
+- The chip's IPA block is version 2.6L; the Linux `ipa` driver starts at 3.0.
+  Patches 0042-0053 add the small `ipa2_lite` module. It only does what the
+  modem needs at start (the modem crashed about two minutes after registering
+  without it): it answers the modem's QMI requests. It does not carry mobile
+  data, so mobile data is still not working. Parameters (module options):
+  `enable`, `debug` (log of the QMI messages, on for now), `qmi_answer`,
+  `qmi_notify`, `clk_mhz`, `global_flt`.
+- Free's network drops this phone about a minute after it registers
+  (reason: the phone has no voice-over-LTE, so Free refuses its combined
+  attach), and the modem then stays "searching" until its radio is restarted.
+  `nitrogen-modem-watch` restarts the radio (`mmcli --set-power-state-low`
+  and back on, no PIN needed) after 15 seconds of searching: the phone is
+  back on 4G within about 20 seconds and is on the network about 70-80% of
+  the time. SMS goes out in those windows (the Messages app tries again by
+  itself, shell pull request).
 - Calls: not working. There is no call audio path for this chip in Linux, and
   where 2G/3G are gone calls also need VoLTE.
 - `rmtfs` runs read-only (postmarketOS default): the modem's partitions are

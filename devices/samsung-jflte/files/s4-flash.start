@@ -1,0 +1,14 @@
+#!/bin/sh
+# Galaxy S4: the rear LED hangs on the MAX77693 flash block and the M10MO
+# camera ISP switches it through the PMIC's FLASHEN/TORCHEN pins. The
+# kernel has no driver that sets the flash block up, so it kept whatever
+# Android or the bootloader left there. Once the battery runs flat the
+# PMIC resets it to all zero: pins ignored, boost off, torch current 0,
+# and the torch stays dark although the ISP reports it on.
+# Program it the way the downstream kernel did (I2C bus 0, PMIC 0x66).
+w() { i2cset -f -y 0 0x66 "$1" "$2"; }
+w 0x02 0x06	# ITORCH: FLED1 torch 109 mA
+w 0x03 0x41	# ITORCHTIMER: no timer, level triggered
+w 0x0a 0x03	# VOUT_CNTL: adaptive boost
+w 0x0b 0x0c	# VOUT_FLASH1: 3.3 V
+w 0x05 0x48	# FLASH_EN: FLED1 flash by FLASHEN pin, torch by TORCHEN pin

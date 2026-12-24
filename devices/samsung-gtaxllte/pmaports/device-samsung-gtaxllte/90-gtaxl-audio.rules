@@ -1,0 +1,2 @@
+# Galaxy Tab A 10.1 (2016): speaker routing defaults for the RT5659 card
+ACTION=="add", SUBSYSTEM=="sound", KERNEL=="controlC*", ATTR{../id}=="G101|gtaxlwifi", RUN+="/usr/libexec/gtaxl-audio-defaults %n"
