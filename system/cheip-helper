@@ -1071,6 +1071,11 @@ PY
 		;;
 	cpu-apply)
 		# The clocks the system should have now (boot, saver, performance)
+		# A step that fails must not stop the others: a kernel refuses a 0
+		# for the policy's boost while the global one is off, and with
+		# "set -e" everything below was skipped (Lumia 636: no top speed and no
+		# graphics cap from the day Overclock was turned off)
+		set +e
 		p=$(cat /var/lib/cheip/perf 2>/dev/null)
 		# Overclock (Settings > System): the turbo steps of the device tree
 		# (cpufreq boost). Switched on and then a crash before it was
@@ -1217,6 +1222,7 @@ PY
 	ui)
 		# Screen on: CPU never below 787 MHz, so a touch never waits for the
 		# clock to ramp up from 300 MHz (lag on 0.4.90). Screen off: 300 MHz
+		set +e # each step on its own, as in cpu-apply
 		case "${2:-}" in
 			on) min=787200; was_off=0; [ -e /run/cheip-screen-off ] && was_off=1; rm -f /run/cheip-screen-off ;;
 			off) min=300000; was_off=1; [ -e /run/cheip-screen-off ] || was_off=0; touch /run/cheip-screen-off ;;
