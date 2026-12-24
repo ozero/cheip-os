@@ -14,15 +14,16 @@ only the device tree is its own. Status: **port**, tested on 0.6.35.
 | Rear camera (5 MP SMIA + AF, photos & video; optional VFE 4.0 HW ISP + Adreno 305B GPU preview/NR/HDR) | Automatic brightness (no light sensor) |
 | Charging; battery level from the voltage, as on the 735 | |
 | Speaker, earpiece, microphone (the 735's sound card) | |
-| Headphones: sound moves on plug in / out (`cheip-jack`, kernel patch 0018) | Headset microphone not switched; a plug during a call is not followed |
+| Headphones: automatic output switching on plug in / out (`cheip-jack`, kernel patches `0018` and `0020`) | Headset microphone not switched; a plug during a call is not followed |
 | Vibration (LDO28) | |
 | Power and volume keys | |
 | USB network, SSH | |
 | Wi-Fi, Bluetooth media audio | |
 | Mobile data, SMS receive, GPS with XTRA (`cheip-xtra`) | |
-| Automatic sleep (`s2idle`) with modem wake (`cheip_wake.ko`) | |
+| Automatic sleep (`s2idle`, SPC) with modem wake (`cheip_wake.ko`) and low-battery safety net | |
 | USB cable plugged in wakes it from sleep (`cheip_plug.ko`, or kernel patch 0019) | |
-| VoLTE calls over userspace IMS (`phone/` -> `cheip-phone`, AMR / AMR-WB) | |
+| USB cable plugged in wakes it from sleep (`cheip_plug.ko`, or kernel patch 0019) | |
+| VoLTE calls over userspace IMS (`phone/` -> `cheip-phone`, AMR / AMR-WB); IMS re-registers after a timeout without reboot | |
 
 ## Install
 
@@ -75,29 +76,47 @@ default" on the install page.
 - [`build.sh`](build.sh): puts that tree in the boot partition of the shared
   image.
 - [`pkg/`](pkg/): device package definition (`APKBUILD`) and scripts/rules:
-  - `cheip-sleep`: `s2idle` suspend helper (stays awake on USB/charger, audio,
-    package installs, or while `/run/cheip-phone.lock` is held).
-  - `cheip-modem-setup`: copies the saved mobile APN and sets data-centric mode
-    before the modem radio starts.
+  - `cheip-sleep`: `s2idle` suspend helper with SPC, wake reason/RPM stats and
+    low-battery safety nets (stays awake on USB/charger, audio, package
+    installs, or while `/run/cheip-phone.lock` is held). `cheip-login1` (with
+    `modemmanager.confd` and the ModemManager D-Bus service file) gives
+    ModemManager logind's `PrepareForSleep` so it stays quiet while asleep.
+  - `cheip-modem-setup`: picks the last activated saved mobile connection
+    (so a stale duplicate `Mobile data` cannot win), writes its APN and
+    data-centric mode, and on Japanese SIMs sets LTE only after waiting for
+    the SIM's home network before the modem radio starts.
   - `cheip-xtra`: downloads and injects Qualcomm XTRA satellite prediction data
     over QMI LOC for faster first GPS fixes.
   - `cheip-phone.initd` and `78-cheip-ims.rules`: OpenRC service and udev rule
     (keeps ModemManager off `DATA6_CNTL`) for the Rust VoLTE daemon in `phone/`.
+    The daemon retries a timed-out REGISTER refresh on the same IMS PDN,
+    re-attaches PS before rebuilding the IMS PDN after `WDS CallFailed` (0xe),
+    and closes call audio capture before playback so SLIMbus teardown does not
+    race.
 
-## Building the full 636 stack (`rm1027-phone`)
+## Building the full 636 stack (`rm1027-all`)
 
-The branch `rm1027-phone` stacks the sleep, XTRA, and userspace VoLTE changes
-on top of the shared 636 fixes. Optional feature branches you can merge before
-building `cheip-shell`:
+The branch `rm1027-all` holds everything the test phone runs: sleep, XTRA and
+userspace VoLTE on top of the shared 636 fixes, and:
 
-- `japanese-input`: Japanese romaji IME (place the five Igo dictionary files in
+- Headphone jack switching (`cheip-jack` OpenRC daemon, kernel patches `0018`
+  and `0020`, plug on TLMM GPIO 68). Uses make-before-break RX mixer ordering
+  so WCD9302 `MCLK` stays alive during mid-stream plug/unplug, and leaves
+  `RX1/RX2/RX3 Digital Volume` untouched so `cheip-shell`'s volume levels are
+  preserved.
+- Japanese romaji IME (place the five Igo dictionary files in
   `/usr/share/cheip/ime/ja/` on the phone).
-- `lumia-vfe40-hw-isp` (stacks `lumia-camera-speed` + `lumia-vfe40-isp-kernel`):
-  VFE 4.0 Bayer-to-NV12 hardware ISP preview & 5 MP stills, zero-copy GBM DMABUF
-  Adreno 305B preview, 5 MP GLES 3.0 burst NR / HDR / edge-aware sharpening,
-  `libjpeg-turbo` save, and flicker-free high-contrast AE. (Use
-  `lumia-camera-speed` alone if you want faster software RAW capture without
-  replacing `qcom-camss.ko`.)
+- Camera: VFE 4.0 Bayer-to-NV12 hardware ISP preview & 5 MP stills, zero-copy
+  GBM DMABUF Adreno 305B preview, 5 MP GLES 3.0 burst NR / monotonic HDR /
+  2-scale edge-aware sharpening, 5 MP micro-AF, column-defect / hot-pixel
+  cleanup, `libjpeg-turbo` save, and flicker-free high-contrast AE. Needs the
+  kernel modules of step 5.
+- Browser: "Faster pages" and "More faster pages", and no waiting for the
+  microSD on the display thread.
+
+Prebuilt modules for the checked kernel (`6.16.12-r6039`) are in
+`kernel/prebuilt/6.16.12/`; install the ones you need under
+`/lib/modules/<kver>/extra/cheip/` and run `doas depmod -a`.
 
 ### 1. Cross-compile `cheip-shell` (armv7)
 
@@ -163,12 +182,33 @@ doas depmod -a
 `kernel/plug/cheip_plug.ko` (the USB cable wakes the phone; `cheip-sleep`
 loads it) is built and installed the same way, with `M="$PWD/kernel/plug"`.
 Not needed with a kernel that has `kernel/0019-power-supply-qcom_smbb-wake-on-usb-plug.patch`.
+`kernel/idle/cheip_idle.ko` (SPC) and `kernel/fwcache/cheip_fwcache.ko` (no
+firmware reload before sleep) are installed the same way; prebuilt copies of
+all four are in `kernel/prebuilt/6.16.12/`.
 
-### 4. Optional: build VFE 4.0 HW ISP camera modules (`lumia-vfe40-isp-kernel`)
+### 4. Build the SLIMbus module (ADSP sleeps after sound)
+
+Apply `kernel/0021-slimbus-qcom-ngd-ctrl-implement-disable-stream-callback.patch`
+to the phone's Linux tree (or use
+`kernel/prebuilt/6.16.12/slim-qcom-ngd-ctrl.ko` for `6.16.12`), build and
+install it under `extra/cheip/`:
+
+```sh
+make -C <path/to/phone-linux-tree> M=drivers/slimbus ARCH=arm LLVM=1 W=1 modules
+llvm-strip --strip-debug -R .BTF -R .BTF.ext -R .BTF.base \
+  <path/to/phone-linux-tree>/drivers/slimbus/slim-qcom-ngd-ctrl.ko
+doas install -Dm644 slim-qcom-ngd-ctrl.ko "/lib/modules/<kver>/extra/cheip/slim-qcom-ngd-ctrl.ko"
+doas depmod -a
+```
+
+Without this module (or the equivalent kernel patch) the ADSP stays awake
+after playback or capture and the battery drains faster.
+
+### 5. Optional: build VFE 4.0 HW ISP camera modules
 
 To use the MSM8926 VFE 4.0 hardware Bayer-to-NV12 ISP (`msm_vfe0_pix` /
-`/dev/video3`) and fast sensor power-cycling with `lumia-vfe40-hw-isp`, apply
-the two patches from `lumia-vfe40-isp-kernel` to the phone's Linux tree
+`/dev/video3`) and fast sensor power-cycling, apply these two patches to the
+phone's Linux tree
 (`6.16.12-r6039`):
 
 - `kernel/0016-media-camss-cache-hints-and-ccs-fast-autosuspend.patch`
@@ -198,20 +238,52 @@ Runtime overrides for `cheip-shell` (optional):
 - `CHEIP_CAM_ISP=sw` (force software RAW ISP on RDI0) or `hybrid` (HW preview + SW still)
 - `CHEIP_CAM_GPU=0` (disable Adreno 305B GPU preview / burst NR / HDR)
 - `CHEIP_CAM_BURST=1` / `CHEIP_CAM_HDR=1` (force 5 MP GPU burst NR or 2-EV HDR fusion)
+- `CHEIP_CAM_MICRO_AF=0` (skip the 5 MP micro-AF refinement pass on daylight/indoor stills)
 - `qcom-camss` module parameters: `bayer_lsc_enable`, `bayer_black_level`,
   `bayer_r_gain`, `bayer_g_gain`, `bayer_b_gain`.
 
-### 5. Install device helpers and system scripts
+### 6. Optional: build headphone jack detection module
+
+To automatically move media audio between speaker and 3.5 mm headphones, apply
+`kernel/0018-ASoC-codecs-wcd9306-headphone-jack-detection.patch` and
+`kernel/0020-ASoC-codecs-wcd9306-reset-RX-routing-on-component-probe.patch`
+to the phone's Linux tree (`6.16.12-r6039`), build and strip
+`snd-soc-wcd9306.ko`, and install it under `extra/cheip/` with a `depmod.d`
+search rule so `kmod` prefers `extra/cheip/` over the stock `.ko.zst`:
+
+```sh
+make -C <path/to/phone-linux-tree> M=sound/soc/codecs ARCH=arm LLVM=1 W=1 modules
+llvm-strip --strip-debug -R .BTF -R .BTF.ext -R .BTF.base \
+  <path/to/phone-linux-tree>/sound/soc/codecs/snd-soc-wcd9306.ko
+```
+
+On the phone (replace `<kver>` with `uname -r`), then reboot so the SLIMbus
+codec binds fresh with the new module:
+
+```sh
+doas install -Dm644 snd-soc-wcd9306.ko "/lib/modules/<kver>/extra/cheip/snd-soc-wcd9306.ko"
+doas mkdir -p /etc/depmod.d
+printf 'search extra/cheip extra updates built-in\n' | doas tee /etc/depmod.d/cheip.conf >/dev/null
+doas depmod -a
+doas install -m 0755 devices/microsoft-moneypenny-lte/pkg/cheip-jack /usr/libexec/cheip/cheip-jack
+doas install -m 0755 devices/microsoft-moneypenny-lte/pkg/cheip-jack.initd /etc/init.d/cheip-jack
+doas rc-update add cheip-jack default
+```
+
+### 7. Install device helpers and system scripts
 
 Install the scripts from `devices/microsoft-moneypenny-lte/pkg/` (same paths as
 `pkg/APKBUILD`) and the updated `system/cheip-helper` / `system/cheip-firmware`
 / `system/cheip-sim-activate`:
 
 ```sh
-doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra cheip-jack /usr/libexec/cheip/
+doas install -m 0755 cheip-sleep cheip-modem-setup cheip-xtra cheip-login1 cheip-jack /usr/libexec/cheip/
+doas install -Dm644 cheip-login1.conf /usr/share/dbus-1/system.d/cheip-login1.conf
+doas install -Dm644 modemmanager.confd /etc/conf.d/modemmanager
+doas install -Dm644 org.freedesktop.ModemManager1.service /usr/local/share/dbus-1/system-services/org.freedesktop.ModemManager1.service
+doas install -m 0755 system/cheip-helper system/cheip-firmware system/cheip-sim-activate /usr/libexec/cheip/
 doas install -m 0755 cheip-jack.initd /etc/init.d/cheip-jack
 doas rc-update add cheip-jack default
-doas install -m 0755 system/cheip-helper /usr/libexec/cheip/cheip-helper
 ```
 
 For headphone jack plug detection, apply
@@ -221,14 +293,19 @@ to the phone's Linux tree (`6.16.12-r6039`), build `snd-soc-wcd9306.ko`, and
 install it under `/lib/modules/<kver>/extra/cheip/` (followed by
 `doas depmod -a`).
 
-### 6. Host tests
+### 8. Host tests
 
 ```sh
 (cd phone && cargo test)
 (cd shell && cargo test --no-default-features --features screens --lib)
+# Standalone camera ISP / AF / AE unit tests (no GStreamer dev headers needed):
+rustc --edition 2021 --test shell/src/camera_raw.rs -o /tmp/test_camera_raw && /tmp/test_camera_raw && rm -f /tmp/test_camera_raw
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_modem_setup.py
 python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_xtra.py
-python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
+python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_login1.py
+python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_idle_test.py
+python3 system/test_cheip_charge.py
+python3 -W error devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
 (cd devices/microsoft-moneypenny-lte/pkg && python3 -m unittest test_cheip_sleep)
 ```
 
@@ -239,10 +316,15 @@ python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
   phone.
 - **Read-only EFS**: `rmtfs` stays read-only (`-r`). Nothing is written to the
   modem's EFS partitions.
-- **Checked environment (2026-12-15)**: Lumia 636 (RM-1027), kernel
-  `6.16.12-r6039`, Rakuten Mobile (`440-11`, eSIM.me). No maintenance promise.
+- **Checked environment (2026-12-22)**: Lumia 636 (RM-1027), kernel
+  `6.16.12-r6039`, Rakuten Mobile (`440-11`, eSIM.me); full combined stack
+  (`rm1027-phone` + `rm1027-jack` + `japanese-input` + `lumia-vfe40-hw-isp`)
+  verified on device, including IMS re-registration after a REGISTER timeout
+  and call audio teardown. No maintenance promise.
 
 ## Known issues
+
+The shared changes named in the first three are all in `rm1027-all`.
 
 - The 480x854 panel needs the shared screen-size change (branch
   `lumia-panel-size`: the MDP pipe backend reads the panel size from DRM,
@@ -259,14 +341,16 @@ python3 devices/microsoft-moneypenny-lte/pkg/test_cheip_jack.py
 - The sound card ("Lumia 735") registers about two minutes after boot;
   sounds before that are silent. The volume slider plays no sample; the
   ringtone list does.
-- Headphone jack: the 735's codec driver has no plug detection; kernel
-  patch `0018` adds it on the codec interrupt (TLMM GPIO 68, plug state in
-  codec register 0x14B) as the input device "WCD9306 Headset Jack".
-  `cheip-jack` waits for the boot sound setup, then moves the sound between
-  speaker and headphones with the UCM HiFi controls. Checked 16 Dec 2026
-  (RM-1027, 0.6.35-r0, kernel 6.16.12-r6039 with 0018 as a module): music
-  follows plug in / out, volume keys work. A plug left in at boot and one
-  moved during sleep are handled in the code but not yet seen on the phone.
+- Headphone jack: the 735's codec driver has no plug detection;
+  kernel patch `0018` adds it on the codec interrupt (TLMM GPIO 68, plug state
+  in codec register `0x14B`, 20 ms init settle, edge-IRQ clear on report/resume)
+  as the input device `"WCD9306 Headset Jack"`. `cheip-jack` switches between
+  speaker and headphones with make-before-break RX mixer ordering so `MCLK`
+  stays up during active playback and without overwriting `RX1/RX2/RX3 Digital
+  Volume`. Verified 17 Dec 2026 on RM-1027 (`6db85cd`): mid-stream plug in/out,
+  pause/resume, and volume keys all work cleanly. A plug
+  left in at boot and one moved during sleep are handled in the code but not
+  yet seen on the phone.
 - Sound card bound again (after unbinding it by hand, for example): the
   mixer routing is set only at boot, so apply the UCM profile again
   (`alsaucm -c "Lumia 735" set _verb HiFi set _enadev Speaker set _enadev
