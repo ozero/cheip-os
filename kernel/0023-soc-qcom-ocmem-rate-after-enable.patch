@@ -1,0 +1,25 @@
+--- a/drivers/soc/qcom/ocmem.c
++++ b/drivers/soc/qcom/ocmem.c
+@@ -330,13 +330,19 @@ static int ocmem_dev_probe(struct platform_device *pdev)
+ 		return -ENXIO;
+ 	}
+ 
+-	/* The core clock is synchronous with graphics */
+-	WARN_ON(clk_set_rate(ocmem->core_clk, 1000) < 0);
+-
+ 	ret = clk_prepare_enable(ocmem->core_clk);
+ 	if (ret)
+ 		return dev_err_probe(ocmem->dev, ret, "Failed to enable core clock\n");
+ 
++	/*
++	 * The core clock is synchronous with graphics.
++	 *
++	 * Cheip OS: set it after the enable, not before: clk-smd-rpm drops a
++	 * rate set while the clock is off, the vote stayed at INT_MAX and held
++	 * the GPU at its top speed whatever devfreq asked for
++	 */
++	WARN_ON(clk_set_rate(ocmem->core_clk, 1000) < 0);
++
+ 	ret = clk_prepare_enable(ocmem->iface_clk);
+ 	if (ret) {
+ 		clk_disable_unprepare(ocmem->core_clk);

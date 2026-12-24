@@ -1,0 +1,17 @@
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -496,7 +496,13 @@ static u64 a3xx_gpu_busy(struct msm_gpu *gpu, unsigned long *out_sample_rate)
+ {
+ 	u64 busy_cycles;
+ 
+-	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_RBBM_1_LO);
++	/*
++	 * Cheip OS: not RBBM_1. Nobody selects what that one counts, and its
++	 * default is "always on": devfreq saw a load of 100 % at all times and
++	 * never left the top step. Power counter 1 (on since hw_init) counts
++	 * the busy cycles, as in the vendor's kgsl driver
++	 */
++	busy_cycles = gpu_read64(gpu, REG_A3XX_RBBM_PERFCTR_PWR_1_LO);
+ 	*out_sample_rate = clk_get_rate(gpu->core_clk);
+ 
+ 	return busy_cycles;
