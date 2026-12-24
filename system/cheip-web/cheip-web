@@ -36,12 +36,40 @@ GPU_TRYING = os.path.join(DATA_HOME, "cheip-web", "gpu-trying")
 GPU_DEFAULT = True
 
 
+def standby_cut_short():
+    """A browser started ahead of time and closed before anyone opened it (the
+    shell started again, a switch changed in the settings) says nothing about
+    the GPU: only the third in a row counts as a GPU that does not start"""
+    try:
+        with open(GPU_TRYING) as f:
+            return 0 < int(f.read().strip() or 0) < 3
+    except (OSError, ValueError):
+        return False
+
+
+def gpu_trying():
+    # standby starts are counted, empty for one the user is waiting for
+    n = ""
+    if os.environ.get("CHEIP_WEB_STANDBY") == "1":
+        try:
+            with open(GPU_TRYING) as f:
+                n = str(int(f.read().strip() or 0) + 1)
+        except (OSError, ValueError):
+            n = "1"
+    try:
+        os.makedirs(os.path.dirname(GPU_TRYING), exist_ok=True)
+        with open(GPU_TRYING, "w") as f:
+            f.write(n)
+    except OSError:
+        pass
+
+
 def gpu_wanted():
     # the shell must show GPU buffers as textures (CHEIP_WL_GPU=1, set by
     # the shell) and the GPU must be up (render node from cheip-gpu)
     if os.environ.get("CHEIP_WL_GPU") != "1" or not os.path.exists("/dev/dri/renderD128"):
         return False
-    if os.path.exists(GPU_TRYING):
+    if os.path.exists(GPU_TRYING) and not standby_cut_short():
         # the last GPU start never showed a page: back to the CPU for good
         # (the option is off again in the settings)
         print("cheip-web: the last GPU start failed, drawing on the CPU", file=sys.stderr)
@@ -71,11 +99,7 @@ if GPU:
     # work on this GPU), composited and scrolled on the GPU: scrolling moves
     # textures instead of copying the page
     os.environ.setdefault("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1")
-    try:
-        os.makedirs(os.path.dirname(GPU_TRYING), exist_ok=True)
-        open(GPU_TRYING, "w").close()
-    except OSError:
-        pass
+    gpu_trying()
 else:
     # CPU drawing into shared memory: the shell copies only the damaged
     # rectangles of each frame
@@ -1192,6 +1216,9 @@ class Engine(Gtk.ApplicationWindow):
     def command(self, m):
         if self.asleep:
             self.asleep = False
+            if GPU and not GPU_SEEN:
+                # from here on someone is waiting for a page
+                DISK.put(lambda: open(GPU_TRYING, "w").close())
             if not any(k in m for k in ("go", "new_tab", "select")):
                 self.show_tab(self.cur)
         if "wake" in m:
