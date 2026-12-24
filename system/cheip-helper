@@ -1,12 +1,6 @@
 #!/bin/sh
 # Azioni privilegiate richieste dalla shell, via doas.
 # Accetta solo i comandi elencati qui sotto, con argomenti fissi.
-# Temporary files in a private directory: fixed names in /tmp could be
-# planted as symlinks by any user and root would write through them
-# (security report, 11/12)
-TMPD=$(mktemp -d /tmp/cheip.XXXXXXXX) || exit 1
-trap 'rm -rf "$TMPD"' EXIT
-
 set -eu
 
 # Android commands without Java: "cmd" talks to the services directly, where
@@ -28,8 +22,13 @@ oc_dtb() {
 	esac
 	D=/boot/$N
 	[ -s "$D" ] || return 0
+	# Temporary files in a private directory: fixed names in /tmp could be
+	# planted as symlinks by any user and root would write through them
+	# (security report, 11/12). Made here, the only place that needs it: made
+	# at every start it stayed behind after each "exec" below, thousands a day
+	TMPD=$(mktemp -d /tmp/cheip.XXXXXXXX) || return 1
 	python3 /usr/libexec/cheip/dtb-lumia.py "$D" "$TMPD"/cheip-oc.dtb >/dev/null 2>&1 && grep -q mppark "$TMPD"/cheip-oc.dtb && cp "$TMPD"/cheip-oc.dtb "$D" && cp "$TMPD"/cheip-oc.dtb "$S"
-	rm -f "$TMPD"/cheip-oc.dtb
+	rm -rf "$TMPD"
 }
 
 case "${1:-}" in
