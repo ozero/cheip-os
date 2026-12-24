@@ -62,6 +62,7 @@ fn options(ui: &AppWindow, id: &str) -> Vec<OptRow> {
             switch("lite", "Lite mode", "No ads or trackers, pages open faster", ui.global::<crate::WebG>().get_lite()),
             switch("web_gpu", "Faster scrolling (GPU)", "Pages drawn by the graphics chip. If pages look wrong, turn it off", web_gpu_file().map(|f| std::fs::read_to_string(f).map(|v| v.trim() != "0").unwrap_or(true)).unwrap_or(true)),
             switch("web_lowres", "Faster pages", "Pages drawn at half the resolution: much less work for the processor, softer text", std::fs::read_to_string(web_file("lowres").unwrap_or_default()).map(|v| v.trim() == "1").unwrap_or(false)),
+            switch("web_simple", "More faster pages", "No shadows or blur, less motion", std::fs::read_to_string(web_file("simple").unwrap_or_default()).map(|v| v.trim() == "1").unwrap_or(false)),
             action("clear_history", "Clear history", "Forget every visited page"),
         ],
         "files" => vec![switch("files_hidden", "Show hidden files", "System files, to look at only: they can't be deleted or changed", pref("files_hidden").as_deref() == Some("1"))],
@@ -180,8 +181,8 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 save("p_vibrate_ring", (on as i32).to_string());
             }
             "lite" => ui.global::<crate::WebG>().invoke_set_lite(on),
-            "web_lowres" => {
-                if let Some(f) = web_file("lowres") {
+            "web_lowres" | "web_simple" => {
+                if let Some(f) = web_file(key.trim_start_matches("web_")) {
                     let _ = std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new("/tmp")));
                     let _ = std::fs::write(&f, if on { "1" } else { "0" });
                 }
@@ -354,7 +355,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
     });
 }
 
-/// Cheip Web's option files (gpu, lowres) in its data folder
+/// Cheip Web's option files (gpu, lowres, simple) in its data folder
 fn web_file(name: &str) -> Option<std::path::PathBuf> {
     web_gpu_file().map(|f| f.with_file_name(name))
 }

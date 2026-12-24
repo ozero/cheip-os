@@ -27,6 +27,8 @@ os.environ.setdefault("NO_AT_BRIDGE", "1")
 os.environ.setdefault("GTK_IM_MODULE", "wayland")
 DATA_HOME = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
 GPU_FILE = os.path.join(DATA_HOME, "cheip-web", "gpu")
+# "More faster pages" in the browser settings: "1" on, "0" or no file off
+SIMPLE_FILE = os.path.join(DATA_HOME, "cheip-web", "simple")
 # set while a GPU start has not shown a page yet: still there at the next
 # start means the GPU run died, and the browser goes back to the CPU
 GPU_TRYING = os.path.join(DATA_HOME, "cheip-web", "gpu-trying")
@@ -145,6 +147,25 @@ def mem_total_mb():
 
 
 LOW_MEMORY = mem_total_mb() < 1024
+
+
+def simple_wanted():
+    try:
+        with open(SIMPLE_FILE) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+SIMPLE = simple_wanted()
+# shadows and blur are most of the work of a page with many effects: without
+# both a Snapdragon 400 scrolls it at 25 frames a second instead of 8. A user
+# style with !important wins over the page's own, inline styles too
+SIMPLE_CSS = """*, *::before, *::after, *::backdrop {
+  box-shadow: none !important; text-shadow: none !important;
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  filter: none !important;
+}"""
 # started ahead of time by the shell: no page until the browser is opened
 STANDBY = os.environ.get("CHEIP_WEB_STANDBY") == "1"
 
@@ -675,6 +696,9 @@ class Engine(Gtk.ApplicationWindow):
         # shell what is selected, the shell shows Copy, Select all, Search
         self.ucm.add_script(WebKit.UserScript.new(SELECT_JS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
                                                   WebKit.UserScriptInjectionTime.END, None, None))
+        if SIMPLE:
+            self.ucm.add_style_sheet(WebKit.UserStyleSheet.new(SIMPLE_CSS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                                                               WebKit.UserStyleLevel.USER, None, None))
         try:
             self.ucm.register_script_message_handler("cheip", None)
         except TypeError:
@@ -1304,6 +1328,13 @@ class App(Gtk.Application):
             st.set_property("gtk-interface-color-scheme", Gtk.InterfaceColorScheme.DARK)
         except Exception:
             st.set_property("gtk-application-prefer-dark-theme", True)
+        if SIMPLE:
+            # pages see prefers-reduced-motion: reduce (gtk-enable-animations
+            # does not reach them)
+            try:
+                st.set_property("gtk-interface-reduced-motion", Gtk.ReducedMotion.REDUCE)
+            except (AttributeError, TypeError) as e:
+                print("cheip-web: reduced motion", e, file=sys.stderr)
 
     def do_activate(self):
         win = self.get_active_window()
