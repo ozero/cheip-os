@@ -11,6 +11,7 @@
 import html
 import json
 import os
+import queue
 import re
 import socket
 import sys
@@ -87,6 +88,25 @@ os.environ.setdefault("WEBKIT_SKIA_CPU_PAINTING_THREADS", "3")
 # Its helper program cannot run inside WebKit's sandbox ("External plugin
 # loader failed"), so no decoder was found and videos never opened (05/12)
 os.environ.setdefault("GST_REGISTRY_FORK", "no")
+
+
+# Files are written and removed on a thread of their own, in order. On a slow
+# microSD one small write can take many seconds, and whatever else touches the
+# same folder waits with it: on the main thread the page stood still, up to 16
+# seconds on a Lumia 636, right after it had loaded
+DISK = queue.SimpleQueue()
+
+
+def disk_worker():
+    while True:
+        job = DISK.get()
+        try:
+            job()
+        except OSError as e:
+            print("cheip-web: disk", e, file=sys.stderr)
+
+
+threading.Thread(target=disk_worker, daemon=True).start()
 
 
 def mem_total_mb():
@@ -642,6 +662,8 @@ class Engine(Gtk.ApplicationWindow):
         self.set_child(self.stack)
         self.tabs = []
         self.cur = 0
+        self.tabs_now = ""
+        self.tabs_done = ""
         self.load_filter()
         # the tabs of last time, then the link that opened us (if any)
         try:
@@ -1097,13 +1119,20 @@ class Engine(Gtk.ApplicationWindow):
         self.send({"state": st})
         # remember the tabs (not while a page is still loading: fewer writes)
         if not st["loading"]:
-            try:
-                os.makedirs(DATA, exist_ok=True)
-                with open(TABS_FILE + ".tmp", "w") as f:
-                    json.dump({"tabs": st["tabs"], "cur": st["cur"]}, f)
-                os.replace(TABS_FILE + ".tmp", TABS_FILE)
-            except OSError:
-                pass
+            now = json.dumps({"tabs": st["tabs"], "cur": st["cur"]})
+            if now != self.tabs_now:
+                self.tabs_now = now
+                DISK.put(self.save_tabs)
+
+    def save_tabs(self):
+        now = self.tabs_now
+        if now == self.tabs_done:
+            return
+        os.makedirs(DATA, exist_ok=True)
+        with open(TABS_FILE + ".tmp", "w") as f:
+            f.write(now)
+        os.replace(TABS_FILE + ".tmp", TABS_FILE)
+        self.tabs_done = now
 
     def send(self, obj):
         line = (json.dumps(obj) + "\n").encode()
@@ -1217,11 +1246,14 @@ class Engine(Gtk.ApplicationWindow):
         self.changed()
 
 
+GPU_SEEN = False
+
+
 def gpu_ok(*_):
-    try:
-        os.unlink(GPU_TRYING)
-    except OSError:
-        pass
+    global GPU_SEEN
+    if not GPU_SEEN:
+        GPU_SEEN = True
+        DISK.put(lambda: os.path.exists(GPU_TRYING) and os.unlink(GPU_TRYING))
     return False
 
 

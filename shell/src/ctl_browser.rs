@@ -261,14 +261,45 @@ fn apply(ui: &AppWindow, st: &Value) {
     // history: a page that finished loading
     if !loading && url.starts_with("http") {
         let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-        h.retain(|(u, _)| *u != url);
-        h.insert(0, (url, if title.is_empty() { String::new() } else { title }));
-        h.truncate(300);
-        if let Some(p) = history_file() {
-            let _ = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new("/")));
-            let _ = std::fs::write(p, serde_json::to_string(&*h).unwrap_or_default());
+        // the browser says its state many times for one page
+        if h.first().is_some_and(|(u, t)| *u == url && *t == title) {
+            return;
         }
+        h.retain(|(u, _)| *u != url);
+        h.insert(0, (url, title));
+        h.truncate(300);
+        save_history(Some(serde_json::to_string(&*h).unwrap_or_default()));
     }
+}
+
+/// The history file written (or removed: None) on a thread of its own, in
+/// order. A write to a slow microSD can take seconds, and the whole phone
+/// stood still meanwhile, right after a page had loaded
+fn save_history(text: Option<String>) {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<Option<String>>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+        std::thread::spawn(move || {
+            while let Ok(mut v) = rx.recv() {
+                // only the newest counts
+                while let Ok(n) = rx.try_recv() {
+                    v = n;
+                }
+                let Some(p) = history_file() else { continue };
+                match v {
+                    Some(t) => {
+                        let _ = std::fs::create_dir_all(p.parent().unwrap_or(std::path::Path::new("/")));
+                        let _ = std::fs::write(p, t);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            }
+        });
+        tx
+    });
+    let _ = tx.send(text);
 }
 
 fn suggest(ui: &AppWindow, q: &str) {
@@ -293,9 +324,7 @@ fn suggest(ui: &AppWindow, q: &str) {
 /// Forget every visited page
 pub fn clear_history() {
     HISTORY.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    if let Some(p) = history_file() {
-        let _ = std::fs::remove_file(p);
-    }
+    save_history(None);
 }
 
 pub fn wire(ui: &AppWindow) {

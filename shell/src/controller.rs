@@ -1908,22 +1908,6 @@ fn push_hw(ui: &AppWindow) {
     let sim_in = hw.modem.as_ref().map(|m| m.present && m.failed != "sim-missing").unwrap_or(false);
     s.set_has_cell(hw.has_cell && sim_in);
     s.set_diag(hw.diag.clone().into());
-    let mut lines: Vec<SharedString> = hw.diag.split(" | ").map(|l| l.into()).collect();
-    if let Ok(k) = std::fs::read_to_string("/var/log/cheip-smp.txt") {
-        if !k.trim().is_empty() {
-            lines.push(format!("kernel: {}", k.trim()).into());
-        }
-    }
-    if let Ok(f) = std::fs::read_to_string("/var/log/cheip-firmware.txt") {
-        for l in f.lines().filter(|l| !l.trim().is_empty()).take(30) {
-            lines.push(format!("wifi: {l}").into());
-        }
-    }
-    if let Ok(g) = std::fs::read_to_string("/var/log/cheip-grow.txt") {
-        if let Some(l) = g.lines().last() {
-            lines.push(format!("storage grow: {l}").into());
-        }
-    }
     s.set_mem_used(hw.mem.0);
     s.set_mem_total(hw.mem.1);
     crate::ctl_mem::pressure(hw.mem.0, hw.mem.1);
