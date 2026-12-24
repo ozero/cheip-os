@@ -1110,43 +1110,6 @@ mod tests {
         assert_eq!(apps.isim, Some(vec![0xA0, 0x04]));
     }
 
-    #[test]
-    fn ps_reattach_detaches_then_attaches() {
-        let (client, modem) = fake_modem(&[]);
-        let mut proxy = ModemProxy::over(client).unwrap();
-        let nas = proxy.nas_cid;
-        proxy.reattach_ps().unwrap();
-        drop(proxy);
-        let asked = modem.join().unwrap();
-        let actions: Vec<u8> = asked
-            .iter()
-            .filter(|(s, c, m, _)| *s == SVC_NAS && *c == nas && *m == 0x0023)
-            .map(|(_, _, _, t)| parse_tlvs(t).get(&0x10).unwrap()[0])
-            .collect();
-        assert_eq!(actions, vec![2, 1]);
-    }
-
-    #[test]
-    fn stop_network_sends_the_handle() {
-        let (mut client, modem) = fake_modem(&[]);
-        stop_network(&mut client, 1, &[0x34, 0x12, 0, 0]).unwrap();
-        drop(client);
-        let asked = modem.join().unwrap();
-        let (_, _, _, t) = asked.iter().find(|(s, _, m, _)| *s == SVC_WDS && *m == 0x0021).unwrap();
-        assert_eq!(parse_tlvs(t).get(&0x01).unwrap(), &vec![0x34, 0x12, 0, 0]);
-    }
-
-    #[test]
-    fn start_failure_includes_the_call_end_reason() {
-        let mut tlvs = HashMap::new();
-        tlvs.insert(0x10, vec![0x2a, 0x00]);
-        tlvs.insert(0x11, vec![0x06, 0x00, 0x08, 0x00]);
-        let s = with_call_end_reason("modem: WDS start ims network refused, error 0xe".into(), &tlvs);
-        assert!(is_wds_call_failed(&s));
-        assert!(s.contains("call end reason 42"));
-        assert!(s.contains("verbose 6:8"));
-    }
-
     /// A modem on the other end of a socket pair: hands out client ids,
     /// answers every request (refusing the messages in `refuse`) and
     /// returns what it was asked, as (service, client, message, TLVs).
@@ -1252,6 +1215,43 @@ mod tests {
         let (client, modem) = fake_modem(&[0x0002, 0x0003]);
         assert!(ModemProxy::over(client).is_ok());
         modem.join().unwrap();
+    }
+
+    #[test]
+    fn ps_reattach_detaches_then_attaches() {
+        let (client, modem) = fake_modem(&[]);
+        let mut proxy = ModemProxy::over(client).unwrap();
+        let nas = proxy.nas_cid;
+        proxy.reattach_ps().unwrap();
+        drop(proxy);
+        let asked = modem.join().unwrap();
+        let actions: Vec<u8> = asked
+            .iter()
+            .filter(|(s, c, m, _)| *s == SVC_NAS && *c == nas && *m == 0x0023)
+            .map(|(_, _, _, t)| parse_tlvs(t).get(&0x10).unwrap()[0])
+            .collect();
+        assert_eq!(actions, vec![2, 1]);
+    }
+
+    #[test]
+    fn stop_network_sends_the_handle() {
+        let (mut client, modem) = fake_modem(&[]);
+        stop_network(&mut client, 1, &[0x34, 0x12, 0, 0]).unwrap();
+        drop(client);
+        let asked = modem.join().unwrap();
+        let (_, _, _, t) = asked.iter().find(|(s, _, m, _)| *s == SVC_WDS && *m == 0x0021).unwrap();
+        assert_eq!(parse_tlvs(t).get(&0x01).unwrap(), &vec![0x34, 0x12, 0, 0]);
+    }
+
+    #[test]
+    fn start_failure_includes_the_call_end_reason() {
+        let mut tlvs = HashMap::new();
+        tlvs.insert(0x10, vec![0x2a, 0x00]);
+        tlvs.insert(0x11, vec![0x06, 0x00, 0x08, 0x00]);
+        let s = with_call_end_reason("modem: WDS start ims network refused, error 0xe".into(), &tlvs);
+        assert!(is_wds_call_failed(&s));
+        assert!(s.contains("call end reason 42"));
+        assert!(s.contains("verbose 6:8"));
     }
 
     #[test]
