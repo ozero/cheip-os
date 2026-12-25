@@ -785,14 +785,60 @@ case "${1:-}" in
 		"$0" cpu-apply
 		;;
 	bt)
-		# Bluetooth on or off for real: the radio (rfkill) and the adapter
-		# power in BlueZ. 0.6.10 called rfkill as the user: it failed in
-		# silence and the switch went back off
+		# Bluetooth on or off for real: reset the radio, the HCI transport
+		# and the services (BlueZ and bluealsa) so off->on starts from a
+		# clean state, not from a stale adapter or PCM cache
 		case "${2:-}" in
-			on) rfkill unblock bluetooth; sleep 0.5; timeout 8 bluetoothctl power on >/dev/null 2>&1
+			off)
+				timeout 8 bluetoothctl power off >/dev/null 2>&1
+				rc-service bluealsa stop >/dev/null 2>&1 || true
+				rc-service bluetooth stop >/dev/null 2>&1 || true
+				rfkill block bluetooth
+				;;
+			on)
+				rc-service bluealsa stop >/dev/null 2>&1 || true
+				rc-service bluetooth stop >/dev/null 2>&1 || true
+				rfkill unblock bluetooth
+				# physical layer: rebind the HCI transport device behind
+				# each adapter (Lumia: btqcomsmd, other phones their own),
+				# so a controller left wedged by the soft block starts fresh
+				for h in /sys/class/bluetooth/hci*; do
+					[ -e "$h/device/driver" ] || continue
+					drv=$(readlink -f "$h/device/driver" 2>/dev/null) || continue
+					dev=$(readlink -f "$h/device" 2>/dev/null) || continue
+					[ -w "$drv/unbind" ] && [ -w "$drv/bind" ] || continue
+					echo "${dev##*/}" > "$drv/unbind" 2>/dev/null
+					sleep 1
+					echo "${dev##*/}" > "$drv/bind" 2>/dev/null
+				done
+				rfkill unblock bluetooth
+				for i in $(seq 1 20); do
+					ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && break
+					sleep 1
+				done
+				# service layer: fresh bluetoothd, adapter powered on, then
+				# bluealsa; wait for the D-Bus controller and retry power on
+				rc-service bluetooth start >/dev/null 2>&1 || true
+				for i in $(seq 1 20); do
+					timeout 5 bluetoothctl show 2>/dev/null | grep -q '^Controller ' && break
+					sleep 1
+				done
+				ok=0
+				for i in 1 2 3 4 5; do
+					if timeout 8 bluetoothctl power on >/dev/null 2>&1 ||
+					   timeout 5 bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
+						ok=1
+						break
+					fi
+					sleep 1
+				done
 				# the name chosen in Settings > About
-				[ -s /var/lib/cheip/devname ] && timeout 6 bluetoothctl system-alias "$(head -n 1 /var/lib/cheip/devname)" >/dev/null 2>&1 ;;
-			off) timeout 8 bluetoothctl power off >/dev/null 2>&1; rfkill block bluetooth ;;
+				if [ -s /var/lib/cheip/devname ]; then
+					timeout 6 bluetoothctl system-alias "$(head -n 1 /var/lib/cheip/devname)" >/dev/null 2>&1 || true
+				fi
+				rc-service bluealsa start >/dev/null 2>&1 || true
+				[ "$ok" = 1 ] || exit 1
+				;;
 			*) echo "uso: bt on|off" >&2; exit 2 ;;
 		esac
 		;;

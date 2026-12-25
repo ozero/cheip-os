@@ -998,10 +998,12 @@ pub fn radio(kind: &str, on: bool) {
             });
         }
         "bluetooth" => {
-            // through the helper (root): rfkill and the BlueZ adapter power
+            // through the helper (root): reset the radio, HCI transport and
+            // BlueZ/bluealsa services, then refresh the sound route
             let on = on;
             std::thread::spawn(move || {
                 helper(&["bt", if on { "on" } else { "off" }]);
+                audio_route();
             });
         }
         "all" => {
