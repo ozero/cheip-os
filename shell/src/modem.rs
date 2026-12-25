@@ -856,6 +856,16 @@ fn gsm_listed(out: Option<(bool, String)>) -> Option<bool> {
     Some(text.lines().any(|l| l.trim() == "gsm"))
 }
 
+/// Is there a mobile connection in `nmcli -t -f TYPE connection show`?
+/// None when the command failed, so nobody adds one on a guess
+fn gsm_listed(out: Option<(bool, String)>) -> Option<bool> {
+    let (ok, text) = out?;
+    if !ok {
+        return None;
+    }
+    Some(text.lines().any(|l| l.trim() == "gsm"))
+}
+
 /// Mobile data: NetworkManager needs a mobile connection with the operator's
 /// APN. Made once, from the operator code of the SIM and the public list of
 /// APNs (mobile-broadband-provider-info): nothing to type for the owner
@@ -863,10 +873,9 @@ pub fn ensure_data_connection() -> bool {
     let list = Command::new("nmcli").args(["-t", "-f", "TYPE", "connection", "show"]).output();
     match gsm_listed(list.as_ref().ok().map(|o| (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string()))) {
         Some(true) => return true,
-        // NetworkManager did not answer (busy at boot): not knowing is not
-        // "there is none". A second connection with the APN of another
-        // operator was added this way, and the phone had no data until it
-        // was deleted by hand
+        // NetworkManager did not answer (busy at boot or during a radio reset):
+        // not knowing is not "there is none". A second connection with the APN
+        // of another operator was added this way, and mobile data failed
         None => return false,
         Some(false) => {}
     }
@@ -991,6 +1000,17 @@ pub fn login_valid(t: &str) -> bool {
 
 #[cfg(test)]
 mod apn_tests {
+    #[test]
+    fn mobile_connection_listing() {
+        use super::gsm_listed;
+        assert_eq!(gsm_listed(Some((true, "802-11-wireless\ngsm\n".into()))), Some(true));
+        assert_eq!(gsm_listed(Some((true, "802-11-wireless\n".into()))), Some(false));
+        assert_eq!(gsm_listed(Some((true, String::new()))), Some(false));
+        // nmcli failed or could not start: unknown, never "none"
+        assert_eq!(gsm_listed(Some((false, String::new()))), None);
+        assert_eq!(gsm_listed(None), None);
+    }
+
     #[test]
     fn mobile_connection_listing() {
         use super::gsm_listed;

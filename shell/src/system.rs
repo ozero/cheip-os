@@ -975,6 +975,23 @@ pub fn android_booted() -> bool {
     false
 }
 
+fn wwan_action(on: bool) {
+    helper(&["wwan", if on { "on" } else { "off" }]);
+    if !on {
+        return;
+    }
+    for attempt in 0..6 {
+        if crate::modem::ensure_data_connection()
+            && run("nmcli", &["--wait", "10", "connection", "up", "Mobile data"])
+        {
+            break;
+        }
+        if attempt < 5 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    }
+}
+
 pub fn radio(kind: &str, on: bool) {
     // NetworkManager per wifi e dati, rfkill per il bluetooth
     match kind {
@@ -988,14 +1005,9 @@ pub fn radio(kind: &str, on: bool) {
             });
         }
         "wwan" => {
-            std::thread::spawn(move || {
-                run("nmcli", &["radio", "wwan", if on { "on" } else { "off" }]);
-                if on {
-                    // the mobile connection with the operator's APN, made once
-                    crate::modem::ensure_data_connection();
-                    run("nmcli", &["connection", "up", crate::modem::DATA_CONNECTION]);
-                }
-            });
+            // through the helper (root): reset the WWAN radio, data netdevs
+            // and ModemManager state, then activate Mobile data with retries
+            wwan_action(on);
         }
         "bluetooth" => {
             // through the helper (root): reset the radio, HCI transport and

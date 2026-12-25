@@ -31,6 +31,18 @@ oc_dtb() {
 	rm -rf "$TMPD"
 }
 
+# Mobile data netdevs (wwan*/rmnet*): bring them down and forget old
+# addresses so a fresh mobile-data session starts cleanly. QMI/AT ports
+# have no netdev entry and stay untouched.
+wwan_reset_links() {
+	for i in /sys/class/net/wwan* /sys/class/net/rmnet*; do
+		[ -e "$i" ] || continue
+		n=${i##*/}
+		ip link set dev "$n" down >/dev/null 2>&1 || true
+		ip addr flush dev "$n" >/dev/null 2>&1 || true
+	done
+}
+
 case "${1:-}" in
 	update)
 		# Progress for the shell: apk writes "done/total" lines to fd 3.
@@ -848,6 +860,97 @@ case "${1:-}" in
 		# with the arguments the shell passes
 		shift
 		exec bluetoothctl "$@"
+		;;
+	wwan)
+		# Mobile data on or off: reset NetworkManager's WWAN radio, the
+		# WWAN/rmnet data netdevs and the modem/NetworkManager data state,
+		# keeping calls, SMS and IMS on the modem alive
+		case "${2:-}" in
+			off)
+				# release the active data bearer before disabling the radio
+				# (skip the slow nmcli down when no data session is active)
+				if nmcli -t -f NAME,TYPE con show --active 2>/dev/null | grep -q '^Mobile data:gsm$'; then
+					timeout 15 nmcli connection down "Mobile data" >/dev/null 2>&1 || true
+				fi
+				timeout 20 nmcli radio wwan off >/dev/null 2>&1 || true
+				for i in $(seq 1 10); do
+					[ "$(nmcli radio wwan 2>/dev/null || true)" = disabled ] && break
+					sleep 1
+				done
+				# a data bearer left behind (NetworkManager missed it) would
+				# block the next activation: clear it now without touching
+				# IMS/voice (a missing SIM/bearer is a no-op)
+				if timeout 5 mmcli -m any -K 2>/dev/null | grep -q 'modem.generic.bearers *: /'; then
+					timeout 15 mmcli -m any --simple-disconnect >/dev/null 2>&1 || true
+				fi
+				wwan_reset_links
+				;;
+			on)
+				# physical data path: clear old addresses/routes if the radio
+				# was off before bringing WWAN back up
+				if [ "$(nmcli radio wwan 2>/dev/null || true)" != enabled ]; then
+					wwan_reset_links
+				fi
+				# rmtfs is the modem's storage; if it is gone the modem
+				# cannot answer QMI/data, so start it (never restart it)
+				if ! pidof rmtfs >/dev/null 2>&1 && command -v rc-service >/dev/null 2>&1; then
+					rc-service rmtfs start >/dev/null 2>&1 || true
+					sleep 2
+				fi
+				# service layer: NetworkManager must be answering
+				if ! timeout 5 nmcli -t general status >/dev/null 2>&1; then
+					if rc-service networkmanager status >/dev/null 2>&1; then
+						rc-service networkmanager restart >/dev/null 2>&1 || true
+					else
+						rc-service networkmanager start >/dev/null 2>&1 || true
+					fi
+					for i in $(seq 1 15); do
+						timeout 5 nmcli -t general status >/dev/null 2>&1 && break
+						sleep 1
+					done
+				fi
+				# NetworkManager WWAN radio on, wait until accepted
+				timeout 20 nmcli radio wwan on >/dev/null 2>&1 || true
+				for i in $(seq 1 10); do
+					[ "$(nmcli radio wwan 2>/dev/null || true)" = enabled ] && break
+					sleep 1
+				done
+				rfkill unblock wwan 2>/dev/null || true
+				# ModemManager: make sure it sees the modem, restarting it
+				# only when it is missing or not answering
+				if ! timeout 10 mmcli -L 2>/dev/null | grep -q 'ModemManager1/Modem/'; then
+					if rc-service modemmanager status >/dev/null 2>&1; then
+						rc-service modemmanager restart >/dev/null 2>&1 || true
+					else
+						killall ModemManager >/dev/null 2>&1 || true
+						sleep 1
+					fi
+					for i in $(seq 1 15); do
+						timeout 5 mmcli -L 2>/dev/null | grep -q 'ModemManager1/Modem/' && break
+						sleep 1
+					done
+				fi
+				# ModemManager may leave the modem disabled after a PIN:
+				# enable it for data (a missing SIM is left as it is)
+				mstate=$(timeout 5 mmcli -m any -K 2>/dev/null | sed -n 's/^modem.generic.state *: //p' || true)
+				if [ "$mstate" = disabled ]; then
+					timeout 15 mmcli -m any -e >/dev/null 2>&1 || true
+				fi
+				# wait briefly for the gsm device to leave unavailable unless
+				# the modem reports a missing SIM
+				missing=$(timeout 5 mmcli -m any -K 2>/dev/null | grep -c 'sim-missing' || true)
+				if [ "$missing" = 0 ]; then
+					for i in $(seq 1 10); do
+						gs=$(nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null | awk -F: '$2=="gsm" {print $3; exit}' || true)
+						case "$gs" in
+							""|unavailable) sleep 1 ;;
+							*) break ;;
+						esac
+					done
+				fi
+				;;
+			*) echo "uso: wwan on|off" >&2; exit 2 ;;
+		esac
 		;;
 	modem)
 		# reprobe: ModemManager looks at the modem again (a SIM put in
