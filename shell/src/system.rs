@@ -975,6 +975,17 @@ pub fn android_booted() -> bool {
     false
 }
 
+/// Radio operations go through the helper and must not race each other
+/// (toggle Wi-Fi and Bluetooth together, or exit airplane while restoring)
+static RADIO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn wifi_action(on: bool) {
+    helper(&["wifi", if on { "on" } else { "off" }]);
+    if on {
+        wifi_autoconnect();
+    }
+}
+
 fn wwan_action(on: bool) {
     helper(&["wwan", if on { "on" } else { "off" }]);
     if !on {
@@ -992,41 +1003,52 @@ fn wwan_action(on: bool) {
     }
 }
 
+fn bt_action(on: bool) {
+    helper(&["bt", if on { "on" } else { "off" }]);
+    // check the sound route at once instead of waiting for the 15 s audio loop
+    audio_route();
+}
+
 pub fn radio(kind: &str, on: bool) {
-    // NetworkManager per wifi e dati, rfkill per il bluetooth
-    match kind {
-        // off the UI thread: NetworkManager can take seconds to answer
-        "wifi" => {
-            std::thread::spawn(move || {
-                run("nmcli", &["radio", "wifi", if on { "on" } else { "off" }]);
-                if on {
-                    wifi_autoconnect();
-                }
-            });
-        }
-        "wwan" => {
-            // through the helper (root): reset the WWAN radio, data netdevs
-            // and ModemManager state, then activate Mobile data with retries
-            wwan_action(on);
-        }
-        "bluetooth" => {
-            // through the helper (root): reset the radio, HCI transport and
-            // BlueZ/bluealsa services, then refresh the sound route
-            let on = on;
-            std::thread::spawn(move || {
-                helper(&["bt", if on { "on" } else { "off" }]);
-                audio_route();
-            });
-        }
-        "all" => {
-            // airplane mode: rfkill needs root, as for Bluetooth
-            let on = on;
-            std::thread::spawn(move || {
+    let kind = kind.to_string();
+    // off the UI thread: NetworkManager and the helpers can take seconds
+    std::thread::spawn(move || {
+        let _guard = RADIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        match kind.as_str() {
+            "wifi" => wifi_action(on),
+            "wwan" => wwan_action(on),
+            "bluetooth" => bt_action(on),
+            "all" => {
                 helper(&["airplane", if on { "off" } else { "on" }]);
-            });
+            }
+            _ => {}
         }
-        _ => {}
-    }
+    });
+}
+
+/// Enter or leave airplane mode. Leaving restarts each radio the shell
+/// remembered as on before airplane mode (`wifi`, `bt`, `dati`); the helper
+/// first resets the whole radio stack and restarts modem/IMS services.
+pub fn airplane(on: bool, wifi: bool, bt: bool, dati: bool) {
+    std::thread::spawn(move || {
+        let _guard = RADIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if on {
+            helper(&["airplane", "on"]);
+            audio_route();
+        } else {
+            helper(&["airplane", "off"]);
+            if wifi {
+                wifi_action(true);
+            }
+            if bt {
+                bt_action(true);
+            }
+            if dati {
+                wwan_action(true);
+            }
+            audio_route();
+        }
+    });
 }
 
 /// A wireless network interface exists (driver and firmware loaded)

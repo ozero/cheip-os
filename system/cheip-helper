@@ -1020,14 +1020,50 @@ case "${1:-}" in
 		esac
 		;;
 	airplane)
-		# every radio off (on) or back on (off)
+		# Airplane mode: stop every radio through its own reset path and
+		# bring the management/radio services back in the right order.
+		# Wi-Fi, Bluetooth and mobile data are restarted by the shell only
+		# if they were on before, after "airplane off" has run.
 		case "${2:-}" in
-			on) rfkill block all ;;
-			off) rfkill unblock all ;;
+			on)
+				"$0" wwan off >/dev/null 2>&1 || true
+				"$0" bt off >/dev/null 2>&1 || true
+				"$0" wifi off >/dev/null 2>&1 || true
+				# modem radio off; the modem stays discoverable by
+				# ModemManager so airplane off can re-enable it
+				timeout 15 mmcli -m any -d >/dev/null 2>&1 || true
+				# IMS/call daemon belongs to the radio stack: stop it
+				if command -v rc-service >/dev/null 2>&1; then
+					rc-service cheip-phone stop >/dev/null 2>&1 || true
+				fi
+				rfkill block all
+				[ ! -x /usr/libexec/cheip/cheip-airplane ] || /usr/libexec/cheip/cheip-airplane on
+				;;
+			off)
+				rfkill unblock all
+				rfkill unblock wifi 2>/dev/null || true
+				rfkill unblock bluetooth 2>/dev/null || true
+				rfkill unblock wwan 2>/dev/null || true
+				# modem back after disable; wait for ModemManager to see it
+				# and retry enable while it re-probes the QMI port
+				for i in $(seq 1 15); do
+					timeout 5 mmcli -L 2>/dev/null | grep -q 'ModemManager1/Modem/' && break
+					sleep 1
+				done
+				for i in 1 2 3 4 5; do
+					timeout 15 mmcli -m any -e >/dev/null 2>&1 || true
+					ms=$(timeout 5 mmcli -m any -K 2>/dev/null | sed -n 's/^modem.generic.state *: //p' || true)
+					[ -n "$ms" ] && [ "$ms" != disabled ] && break
+					sleep 1
+				done
+				# IMS/call daemon after the modem is enabled
+				if command -v rc-service >/dev/null 2>&1; then
+					rc-service cheip-phone start >/dev/null 2>&1 || true
+				fi
+				[ ! -x /usr/libexec/cheip/cheip-airplane ] || /usr/libexec/cheip/cheip-airplane off
+				;;
 			*) echo "uso: airplane on|off" >&2; exit 2 ;;
 		esac
-		# radios without an rfkill switch: the device ships its own part
-		[ ! -x /usr/libexec/cheip/cheip-airplane ] || /usr/libexec/cheip/cheip-airplane "$2"
 		;;
 	flag)
 		# Marker files the shell keeps in /var/lib/cheip (it is a normal user,
