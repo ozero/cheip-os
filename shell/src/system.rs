@@ -1192,6 +1192,29 @@ pub fn self_ticks() -> Option<u64> {
     Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
 }
 
+/// Wi-Fi is on, but the Lumia firmware refused the chip's start
+/// (`wcn36xx` hal_start status 38): NetworkManager leaves wlan0 unavailable
+/// and every scan comes back empty until the Wi-Fi core is restarted
+pub fn wifi_chip_stuck() -> bool {
+    if !wifi_on() {
+        return false;
+    }
+    let wcn = fs::read_link("/sys/class/net/wlan0/device/driver")
+        .map(|p| p.to_string_lossy().contains("wcn36xx"))
+        .unwrap_or(false);
+    if !wcn {
+        return false;
+    }
+    Command::new("nmcli")
+        .args(["-t", "-f", "DEVICE,STATE", "dev"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+            let mut f = l.splitn(2, ':');
+            f.next() == Some("wlan0") && f.next() == Some("unavailable")
+        }))
+        .unwrap_or(false)
+}
+
 pub fn wifi_on() -> bool {
     Command::new("nmcli")
         .args(["radio", "wifi"])

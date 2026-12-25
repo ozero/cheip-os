@@ -226,6 +226,60 @@ case "${1:-}" in
 		printf '%s\n' "$ERR" >&2
 		exit 1
 		;;
+	wifi)
+		# Wi-Fi on or off: NetworkManager radio state, rfkill and the
+		# wcn36xx core recovery when the firmware refuses its start
+		case "${2:-}" in
+			off)
+				timeout 20 nmcli radio wifi off >/dev/null 2>&1 || true
+				for i in $(seq 1 10); do
+					[ "$(nmcli radio wifi 2>/dev/null || true)" = disabled ] && break
+					sleep 1
+				done
+				rfkill block wifi 2>/dev/null || true
+				;;
+			on)
+				rfkill unblock wifi 2>/dev/null || true
+				timeout 20 nmcli radio wifi on >/dev/null 2>&1 || true
+				for i in $(seq 1 10); do
+					[ "$(nmcli radio wifi 2>/dev/null || true)" = enabled ] && break
+					sleep 1
+				done
+				if [ -e /sys/class/net/wlan0 ]; then
+					ws=""
+					for i in 1 2 3; do
+						ws=$(nmcli -t -f DEVICE,STATE dev 2>/dev/null | sed -n 's/^wlan0://p' || true)
+						case "$ws" in
+							""|unavailable) sleep 1 ;;
+							*) break ;;
+						esac
+					done
+					if [ "$ws" = unavailable ] && readlink -f /sys/class/net/wlan0/device/driver 2>/dev/null | grep -q wcn36xx; then
+						"$0" wifi-recover >/dev/null 2>&1 || true
+					fi
+				fi
+				;;
+			*) echo "uso: wifi on|off" >&2; exit 2 ;;
+		esac
+		;;
+	wifi-recover)
+		# Wi-Fi is on but the Lumia firmware refused the chip's start
+		# (wcn36xx hal_start status 38): restart the Wi-Fi core only, so the
+		# audio DSP keeps running
+		modprobe qcom_wcnss_pil 2>/dev/null; modprobe wcn36xx 2>/dev/null
+		for r in /sys/class/remoteproc/remoteproc*; do
+			grep -qiE "pronto|wcnss" "$r/name" "$r/firmware" 2>/dev/null || continue
+			[ "$(cat "$r/state")" = running ] && { echo stop > "$r/state"; sleep 3; }
+			echo start > "$r/state"
+		done
+		for i in $(seq 1 20); do ip link show wlan0 >/dev/null 2>&1 && break; sleep 2; done
+		ip link set wlan0 up 2>/dev/null
+		nmcli radio wifi on 2>/dev/null
+		for i in $(seq 1 15); do
+			nmcli -t -f DEVICE,STATE dev 2>/dev/null | grep -q '^wlan0:\(connected\|disconnected\)$' && break
+			sleep 1
+		done
+		;;
 	wifi-restart)
 		# Settings > Network: the Wi-Fi core is not answering. The audio DSP
 		# stops (it can hold the core's memory) and stays off, then the core

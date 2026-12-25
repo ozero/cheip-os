@@ -27,6 +27,19 @@ fn scan(ui: &AppWindow, msg: Option<String>) {
             std::thread::sleep(std::time::Duration::from_secs(3));
             nets = sys::wifi_scan();
         }
+        // On Lumias the firmware sometimes answers the start request with
+        // status 38 ("Failed to start chip"): the interface stays
+        // unavailable and no scan can find anything until the core restarts
+        if nets.is_empty() && sys::wifi_chip_stuck() {
+            sys::helper(&["wifi-recover"]);
+            for _ in 0..3 {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                nets = sys::wifi_scan();
+                if !nets.is_empty() {
+                    break;
+                }
+            }
+        }
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
             let s = ui.global::<Settings>();
