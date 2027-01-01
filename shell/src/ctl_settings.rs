@@ -115,7 +115,7 @@ fn apn_rows(a: &Option<Apns>) -> Vec<SRow> {
     }
     for (n, x) in a.listed.iter().enumerate() {
         // the operator's name and its APN are not words to translate
-        v.push(SRow { kind: 5, key: format!("apn:{n}").into(), title: (&x.operator).into(), subtitle: (&x.apn).into(), glyph: "".into(), on: same(x), value: 0.0 });
+        v.push(SRow { kind: 5, key: format!("apn:{n}").into(), title: (&x.operator).into(), subtitle: (&x.apn).into(), glyph: "".into(), on: same(x), value: 0.0, ..Default::default() });
     }
     let typed = |key: &str, title: &str, value: &str| {
         let mut r = act(key, title, "Not set", "".into());

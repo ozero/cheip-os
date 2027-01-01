@@ -1170,11 +1170,11 @@ mod real {
         pub fn grab(cam: &CamInfo, settle: u32, light: bool) -> Result<(u32, u32, Vec<u8>), String> {
             if let Some(nodes) = raw_nodes(cam) {
                 if light {
-                    set_torch(true);
+                    crate::camera::set_torch(true);
                 }
                 let res = crate::camera_raw::Still::grab(&nodes?, settle);
                 if light {
-                    set_torch(false);
+                    crate::camera::set_torch(false);
                 }
                 return res;
             }
@@ -1202,11 +1202,11 @@ mod real {
         pub fn grab_rgb(cam: &CamInfo, settle: u32, light: bool) -> Result<(u32, u32, Vec<u8>), String> {
             if let Some(nodes) = raw_nodes(cam) {
                 if light {
-                    set_torch(true);
+                    crate::camera::set_torch(true);
                 }
                 let res = crate::camera_raw::Still::grab_rgb(&nodes?, settle);
                 if light {
-                    set_torch(false);
+                    crate::camera::set_torch(false);
                 }
                 return res;
             }

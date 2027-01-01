@@ -1835,7 +1835,7 @@ fn set_soft_volume(v: f32) {
         if card == "L735" {
             run("amixer", &["-q", "--", "set", "RX3 Digital", &format!("{SPK_TOP_DB}dB")]);
             for c in ["RX1 Digital", "RX2 Digital"] {
-                run("amixer", &["-q", "--", "set", c, &format!("{HP_TOP_DB}dB")]);
+                run("amixer", &["-q", "--", "set", c, &format!("{}dB", hp_top_db())]);
             }
         } else if let Some(ctl) = mixer_control() {
             // relayed to Bluetooth headphones: their own volume at the top,
