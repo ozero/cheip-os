@@ -4,8 +4,9 @@ use crate::sip::{
     choose_security_server, clean_dial_number, extract_caller_number, extract_codecs,
     extract_media_target, extract_register_expires, extract_tag, extract_uri, extract_via_port,
     is_emergency, parse_params, sdp_answer, sdp_offer, split_uri_list, Codec, MediaTarget,
-    SecServer, SipMessage, ALLOW_METHODS, ICSI_MMTEL,
+    SecServer, SipMessage, ALLOW_METHODS, ICSI_MMTEL, SMSIP_TAG,
 };
+use crate::sms::{encode_mo_rp_data, encode_rp_ack, encode_rp_error, parse_rp_from_network, IncomingSms, RpEvent};
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv6Addr;
@@ -37,6 +38,7 @@ pub struct ImsConfig {
     pub impu: String,
     pub imei: Option<String>,
     pub pani: Option<String>,
+    pub smsc: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub enum EngineEvent {
     EarlyMedia { codecs: HashMap<u8, (Codec, bool)> },
     CallConnected { id: String, target: Option<MediaTarget>, codecs: HashMap<u8, (Codec, bool)> },
     CallEnded { id: String, reason: String },
+    SmsReceived(IncomingSms),
+    SmsSent { rp_mr: u8, ok: bool, cause: Option<u8> },
 }
 
 #[derive(Clone)]
@@ -184,6 +188,10 @@ pub struct ImsEngine {
     // Deduplication cache for incoming requests: (via0, cseq) -> (response bytes, dst_port)
     seen: HashMap<(String, String), (Vec<u8>, u16)>,
     next_call_seq: u32,
+    next_rp_mr: u8,
+    next_tp_mr: u8,
+    // Pending MO-SMS RP-MR -> (deadline, sip_call_id)
+    pending_sms: HashMap<u8, (f64, String)>,
     call: Option<ActiveCall>,
     events: Vec<EngineEvent>,
 }
@@ -218,6 +226,9 @@ impl ImsEngine {
             service_route: Vec::new(),
             seen: HashMap::new(),
             next_call_seq: 0,
+            next_rp_mr: 1,
+            next_tp_mr: 1,
+            pending_sms: HashMap::new(),
             call: None,
             events: Vec::new(),
         }
@@ -230,6 +241,7 @@ impl ImsEngine {
     /// True whenever the phone must stay awake (registering, refreshing, or in any call phase).
     pub fn needs_wake_lock(&self) -> bool {
         self.call.is_some()
+            || !self.pending_sms.is_empty()
             || matches!(
                 self.reg_phase,
                 RegPhase::InitialSent | RegPhase::AuthSent | RegPhase::Refreshing | RegPhase::Deregistering
@@ -320,7 +332,7 @@ impl ImsEngine {
                 feat.push_str(&format!(";+sip.instance=\"<urn:gsma:imei:{}-{}-0>\"", &imei[..8], &imei[8..14]));
             }
         }
-        feat.push_str(&format!(";+g.3gpp.icsi-ref=\"{ICSI_MMTEL}\""));
+        feat.push_str(&format!(";+g.3gpp.icsi-ref=\"{ICSI_MMTEL}\";{SMSIP_TAG}"));
         let auth_hdr = format!(
             "Digest username=\"{}\", realm=\"{}\", uri=\"{}\", {}",
             self.cfg.impi,
@@ -574,6 +586,19 @@ impl ImsEngine {
         if cancel_timeout {
             self.hangup(None, wire);
         }
+
+        // 3. Expire pending MO-SMS RP-ACK waits
+        let expired: Vec<u8> = self
+            .pending_sms
+            .iter()
+            .filter(|(_, (deadline, _))| now >= *deadline)
+            .map(|(mr, _)| *mr)
+            .collect();
+        for mr in expired {
+            self.pending_sms.remove(&mr);
+            log_info!("SMS MO rp_mr={mr} timed out waiting for RP-ACK");
+            self.events.push(EngineEvent::SmsSent { rp_mr: mr, ok: false, cause: None });
+        }
     }
 
     pub fn on_sip_packet(
@@ -589,6 +614,130 @@ impl ImsEngine {
             self.handle_response(msg, protected, sim, wire, now);
         } else {
             self.handle_request(msg, wire, now);
+        }
+    }
+
+    pub fn send_sms(
+        &mut self,
+        number: &str,
+        text: &str,
+        smsc_override: Option<&str>,
+        wire: &mut dyn Wire,
+        now: f64,
+    ) -> Result<u8, &'static str> {
+        if !self.is_registered() {
+            return Err("not_registered");
+        }
+        let Some(srv) = self.srv.clone() else {
+            return Err("not_registered");
+        };
+        let smsc = smsc_override
+            .filter(|s| !s.is_empty())
+            .or(self.cfg.smsc.as_deref())
+            .unwrap_or("");
+        let rp_mr = self.next_rp_mr;
+        self.next_rp_mr = self.next_rp_mr.wrapping_add(1).max(1);
+        let tp_mr = self.next_tp_mr;
+        self.next_tp_mr = self.next_tp_mr.wrapping_add(1).max(1);
+
+        let body = encode_mo_rp_data(rp_mr, tp_mr, smsc, number, text)?;
+        let ruri = if !smsc.is_empty() {
+            format!("sip:{smsc}@{};user=phone", self.cfg.domain)
+        } else {
+            format!("sip:{}", self.cfg.domain)
+        };
+        let frm = format!("<{}>;tag={}", self.ident, random_hex(5));
+        let to = format!("<{ruri}>");
+        let call_id = random_hex(12);
+        let mut l = self.common_headers("MESSAGE", &ruri, &frm, &to, &call_id, 1, &self.service_route, None);
+        l.push(format!("P-Preferred-Identity: <{}>", self.ident));
+        l.push("Request-Disposition: no-fork".into());
+        l.push("Content-Transfer-Encoding: binary".into());
+        let pkt = finish_sip_bytes(l, Some("application/vnd.3gpp.sms"), &body);
+        log_info!(
+            "-> MESSAGE (SMS MO rp_mr={rp_mr} bytes={} smsc_set={})",
+            body.len(),
+            !smsc.is_empty()
+        );
+        wire.send_esp(srv.port_s, &pkt);
+        self.pending_sms.insert(rp_mr, (now + 30.0, call_id));
+        Ok(rp_mr)
+    }
+
+    fn handle_sms_message(&mut self, msg: &SipMessage, wire: &mut dyn Wire) {
+        let ct = msg.first_header("content-type").unwrap_or("").to_ascii_lowercase();
+        if !ct.contains("application/vnd.3gpp.sms") {
+            let (resp, port) = self.build_response(msg, 415, "Unsupported Media Type", None, &[], None);
+            wire.send_esp(port, &resp);
+            return;
+        }
+        let parsed = parse_rp_from_network(&msg.raw_body);
+        let (resp, port) = self.build_response(msg, 200, "OK", None, &[format!("Allow: {ALLOW_METHODS}")], None);
+        wire.send_esp(port, &resp);
+
+        match parsed {
+            Some(RpEvent::Deliver(in_sms)) => {
+                log_info!(
+                    "<- SMS MT rp_mr={} raw_len={} smsc_set={} chars={}",
+                    in_sms.rp_mr,
+                    msg.raw_body.len(),
+                    !in_sms.smsc.is_empty(),
+                    in_sms.text.chars().count()
+                );
+                if self.cfg.smsc.is_none() && !in_sms.smsc.is_empty() {
+                    self.cfg.smsc = Some(in_sms.smsc.clone());
+                }
+                if let Some(srv) = self.srv.clone() {
+                    let ruri = msg
+                        .first_header("p-asserted-identity")
+                        .or_else(|| msg.first_header("from"))
+                        .map(extract_uri)
+                        .unwrap_or_else(|| format!("sip:{}", self.cfg.domain));
+                    let frm = format!("<{}>;tag={}", self.ident, random_hex(5));
+                    let to = format!("<{ruri}>");
+                    let call_id = random_hex(12);
+                    let mut l = self.common_headers("MESSAGE", &ruri, &frm, &to, &call_id, 1, &self.service_route, None);
+                    l.push(format!("P-Preferred-Identity: <{}>", self.ident));
+                    if let Some(in_cid) = msg.first_header("call-id") {
+                        l.push(format!("In-Reply-To: {in_cid}"));
+                    }
+                    l.push("Request-Disposition: no-fork".into());
+                    l.push("Content-Transfer-Encoding: binary".into());
+                    let ack = encode_rp_ack(in_sms.rp_mr);
+                    let pkt = finish_sip_bytes(l, Some("application/vnd.3gpp.sms"), &ack);
+                    log_info!("-> MESSAGE (SMS RP-ACK rp_mr={})", in_sms.rp_mr);
+                    wire.send_esp(srv.port_s, &pkt);
+                }
+                self.events.push(EngineEvent::SmsReceived(in_sms));
+            }
+            Some(RpEvent::Ack { rp_mr }) => {
+                self.pending_sms.remove(&rp_mr);
+                log_info!("<- SMS RP-ACK rp_mr={rp_mr}");
+                self.events.push(EngineEvent::SmsSent { rp_mr, ok: true, cause: None });
+            }
+            Some(RpEvent::Error { rp_mr, cause }) => {
+                self.pending_sms.remove(&rp_mr);
+                log_info!("<- SMS RP-ERROR rp_mr={rp_mr} cause={cause}");
+                self.events.push(EngineEvent::SmsSent { rp_mr, ok: false, cause: Some(cause) });
+            }
+            None => {
+                log_info!("<- SMS MESSAGE unrecognized RPDU (len={})", msg.raw_body.len());
+                if let (Some(srv), Some(&rp_mr)) = (self.srv.clone(), msg.raw_body.get(1)) {
+                    let ruri = msg
+                        .first_header("p-asserted-identity")
+                        .or_else(|| msg.first_header("from"))
+                        .map(extract_uri)
+                        .unwrap_or_else(|| format!("sip:{}", self.cfg.domain));
+                    let frm = format!("<{}>;tag={}", self.ident, random_hex(5));
+                    let to = format!("<{ruri}>");
+                    let call_id = random_hex(12);
+                    let mut l = self.common_headers("MESSAGE", &ruri, &frm, &to, &call_id, 1, &self.service_route, None);
+                    l.push("Content-Transfer-Encoding: binary".into());
+                    let err = encode_rp_error(rp_mr, 95); // semantically incorrect message
+                    let pkt = finish_sip_bytes(l, Some("application/vnd.3gpp.sms"), &err);
+                    wire.send_esp(srv.port_s, &pkt);
+                }
+            }
         }
     }
 
@@ -610,6 +759,16 @@ impl ImsEngine {
         }
         if method == "INVITE" {
             self.handle_invite_response(code, &msg, wire);
+            return;
+        }
+        if method == "MESSAGE" && code >= 300 {
+            if let Some(cid) = msg.first_header("call-id") {
+                if let Some((&mr, _)) = self.pending_sms.iter().find(|(_, (_, c))| c == cid) {
+                    self.pending_sms.remove(&mr);
+                    log_info!("SMS MO rp_mr={mr} rejected with SIP {code}");
+                    self.events.push(EngineEvent::SmsSent { rp_mr: mr, ok: false, cause: None });
+                }
+            }
         }
     }
 
@@ -881,23 +1040,24 @@ impl ImsEngine {
         }
         log_info!("<- request {method}");
 
+        // SMS over IMS (3GPP TS 24.341)
+        if method == "MESSAGE" {
+            self.handle_sms_message(&msg, wire);
+            return;
+        }
+
         // Non-dialog / mid-dialog housekeeping requests
-        if matches!(method.as_str(), "OPTIONS" | "NOTIFY" | "UPDATE" | "PRACK" | "INFO" | "MESSAGE") {
+        if matches!(method.as_str(), "OPTIONS" | "NOTIFY" | "UPDATE" | "PRACK" | "INFO") {
             let ans = if matches!(method.as_str(), "UPDATE" | "PRACK") && msg.body.contains("m=audio") {
                 sdp_answer(self.cfg.local_ip, RTP_PORT, &msg.body, now as u64 + 2)
             } else {
                 None
             };
-            let (code, text) = if method == "MESSAGE" {
-                (488, "Not Acceptable Here")
-            } else {
-                (200, "OK")
-            };
             let mut extra = vec![format!("Allow: {ALLOW_METHODS}")];
             if ans.is_some() {
                 extra.push(self.contact_header());
             }
-            let (resp, port) = self.build_response(&msg, code, text, None, &extra, ans.as_deref());
+            let (resp, port) = self.build_response(&msg, 200, "OK", None, &extra, ans.as_deref());
             wire.send_esp(port, &resp);
             return;
         }
@@ -1080,7 +1240,7 @@ impl ImsEngine {
             _ => String::new(),
         };
         format!(
-            "Contact: <sip:{}@[{}]:{PORT_US}>{inst};+g.3gpp.icsi-ref=\"{ICSI_MMTEL}\"",
+            "Contact: <sip:{}@[{}]:{PORT_US}>{inst};+g.3gpp.icsi-ref=\"{ICSI_MMTEL}\";{SMSIP_TAG}",
             self.user, self.cfg.local_ip
         )
     }
@@ -1133,16 +1293,19 @@ fn dedup_key(msg: &SipMessage) -> Option<(String, String)> {
     Some((msg.first_header("via")?.to_string(), msg.first_header("cseq")?.to_string()))
 }
 
-fn finish_sip(mut lines: Vec<String>, body: Option<&str>) -> Vec<u8> {
-    if body.is_some() {
-        lines.push("Content-Type: application/sdp".into());
+fn finish_sip(lines: Vec<String>, body: Option<&str>) -> Vec<u8> {
+    finish_sip_bytes(lines, body.map(|_| "application/sdp"), body.unwrap_or("").as_bytes())
+}
+
+fn finish_sip_bytes(mut lines: Vec<String>, content_type: Option<&str>, body: &[u8]) -> Vec<u8> {
+    if let Some(ct) = content_type {
+        lines.push(format!("Content-Type: {ct}"));
     }
-    let b = body.unwrap_or("");
-    lines.push(format!("Content-Length: {}", b.len()));
+    lines.push(format!("Content-Length: {}", body.len()));
     lines.push(String::new());
     lines.push(String::new());
     let mut out = lines.join("\r\n").into_bytes();
-    out.extend_from_slice(b.as_bytes());
+    out.extend_from_slice(body);
     out
 }
 
@@ -1199,6 +1362,7 @@ mod tests {
             impu: "sip:me@ims.test".into(),
             imei: Some("350000001234560".into()),
             pani: None,
+            smsc: None,
         })
     }
 
@@ -1447,5 +1611,73 @@ mod tests {
         assert_eq!(wire.last_method(), "ACK");
         assert!(eng.call_snapshot().is_none());
         assert!(!eng.needs_wake_lock());
+    }
+
+    #[test]
+    fn sms_over_ims_register_mt_and_mo() {
+        let mut eng = test_engine();
+        let mut sim = MockSim { sync_once: false };
+        let mut wire = MockWire::new();
+        eng.start_register(&mut wire, 0.0);
+        assert!(wire.sent[0].2.contains(";+g.3gpp.smsip"));
+        complete_registration(&mut eng, &mut sim, &mut wire, 10.0);
+
+        // Build MT SIP MESSAGE with binary RP-DATA (Japanese UCS-2)
+        let body_u = crate::sms::encode_ucs2("テスト");
+        let mut tpdu = vec![0x04];
+        tpdu.extend_from_slice(&crate::sms::encode_tp_addr("+819011112222").unwrap());
+        tpdu.push(0x00);
+        tpdu.push(0x08);
+        tpdu.extend_from_slice(&[0x72, 0x10, 0x10, 0x61, 0x05, 0x00, 0x63]);
+        tpdu.push(body_u.len() as u8);
+        tpdu.extend_from_slice(&body_u);
+        let mut rp = vec![0x01, 0x33];
+        rp.extend_from_slice(&crate::sms::encode_rp_addr("+819044440000").unwrap());
+        rp.push(0x00);
+        rp.push(tpdu.len() as u8);
+        rp.extend_from_slice(&tpdu);
+
+        let mut sip_in = format!(
+            "MESSAGE sip:u@[2001:db8::1]:45062 SIP/2.0\r\n\
+             Via: SIP/2.0/UDP [2001:db8::9]:6000;branch=b-sms1\r\n\
+             From: <sip:+819044440000@ims.test;user=phone>;tag=sc1\r\n\
+             To: <sip:+819000001111@ims.test>\r\n\
+             P-Asserted-Identity: <sip:+819044440000@ims.test;user=phone>\r\n\
+             Call-ID: cid-mt1\r\nCSeq: 1 MESSAGE\r\n\
+             Content-Type: application/vnd.3gpp.sms\r\n\
+             Content-Length: {}\r\n\r\n",
+            rp.len()
+        )
+        .into_bytes();
+        sip_in.extend_from_slice(&rp);
+
+        eng.on_sip_packet(&sip_in, true, &mut sim, &mut wire, 10.0);
+        let evs = eng.drain_events();
+        assert!(evs.iter().any(|e| matches!(e, EngineEvent::SmsReceived(m) if m.text == "テスト" && m.sender == "+819011112222")));
+        assert!(wire.sent.iter().any(|(_, _, s)| s.starts_with("SIP/2.0 200 OK") && s.contains("MESSAGE")));
+        assert!(wire.sent.iter().any(|(_, _, s)| s.starts_with("MESSAGE ") && s.contains("In-Reply-To: cid-mt1") && s.contains("application/vnd.3gpp.sms")));
+
+        // MO-SMS reuses learned SMSC (+819044440000)
+        let mr = eng.send_sms("09012345678", "OK", None, &mut wire, 20.0).unwrap();
+        assert!(eng.needs_wake_lock());
+        let last = &wire.sent.last().unwrap().2;
+        assert!(last.starts_with("MESSAGE sip:+819044440000@ims.test;user=phone SIP/2.0"));
+        assert!(last.contains("Content-Type: application/vnd.3gpp.sms"));
+
+        // Receive RP-ACK from network
+        let mut ack_in = format!(
+            "MESSAGE sip:u@[2001:db8::1]:45062 SIP/2.0\r\n\
+             Via: SIP/2.0/UDP [2001:db8::9]:6000;branch=b-sms2\r\n\
+             From: <sip:+819044440000@ims.test;user=phone>;tag=sc2\r\n\
+             To: <sip:+819000001111@ims.test>\r\n\
+             Call-ID: cid-ack1\r\nCSeq: 2 MESSAGE\r\n\
+             Content-Type: application/vnd.3gpp.sms\r\n\
+             Content-Length: 2\r\n\r\n"
+        )
+        .into_bytes();
+        ack_in.extend_from_slice(&[0x03, mr]);
+        eng.on_sip_packet(&ack_in, true, &mut sim, &mut wire, 21.0);
+        assert!(!eng.needs_wake_lock());
+        assert!(eng.drain_events().iter().any(|e| matches!(e, EngineEvent::SmsSent { rp_mr, ok: true, cause: None } if *rp_mr == mr)));
     }
 }

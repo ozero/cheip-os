@@ -628,6 +628,7 @@ pub struct SimIdentity {
     pub domain: String,
     pub impu: String,
     pub app_aid: Vec<u8>,
+    pub smsc: Option<String>,
 }
 
 pub struct ModemProxy {
@@ -743,17 +744,31 @@ impl ModemProxy {
         qmi_ok(&r, "UIM get card status")?;
         let apps = parse_card_status_apps(r.get(&0x10).ok_or("UIM: missing card status TLV")?);
 
+        let smsc = apps.usim.as_deref().and_then(|u| self.read_smsc(u));
         if let Some(isim_aid) = apps.isim.clone() {
-            match self.try_read_isim(&isim_aid) {
+            match self.try_read_isim(&isim_aid, smsc.clone()) {
                 Ok(id) => return Ok(id),
                 Err(e) => log_info!("ISIM not usable ({e}), falling back to USIM"),
             }
         }
         let usim_aid = apps.usim.ok_or("SIM has neither usable ISIM nor USIM")?;
-        self.read_usim(&usim_aid)
+        self.read_usim(&usim_aid, smsc)
     }
 
-    fn try_read_isim(&mut self, aid: &[u8]) -> Result<SimIdentity, String> {
+    fn read_smsc(&mut self, usim_aid: &[u8]) -> Option<String> {
+        let ch = self.open_channel(usim_aid).ok()?;
+        let found = self
+            .read_records(ch, [0x6F, 0x42])
+            .into_iter()
+            .find_map(|r| crate::sms::parse_smsp_smsc(&r));
+        self.close_channel(ch);
+        if found.is_some() {
+            log_info!("USIM SMSC loaded from EF_SMSP");
+        }
+        found
+    }
+
+    fn try_read_isim(&mut self, aid: &[u8], smsc: Option<String>) -> Result<SimIdentity, String> {
         let ch = self.open_channel(aid)?;
         let res = (|| -> Result<SimIdentity, String> {
             let impi = self
@@ -771,13 +786,13 @@ impl ModemProxy {
                 .collect();
             let impu = impus.into_iter().next().ok_or("ISIM: no IMPU")?;
             log_info!("ISIM ready: domain {domain}");
-            Ok(SimIdentity { impi, domain, impu, app_aid: aid.to_vec() })
+            Ok(SimIdentity { impi, domain, impu, app_aid: aid.to_vec(), smsc })
         })();
         self.close_channel(ch);
         res
     }
 
-    fn read_usim(&mut self, aid: &[u8]) -> Result<SimIdentity, String> {
+    fn read_usim(&mut self, aid: &[u8], smsc: Option<String>) -> Result<SimIdentity, String> {
         let ch = self.open_channel(aid)?;
         let res = (|| -> Result<SimIdentity, String> {
             let imsi_raw = self.read_binary(ch, [0x6F, 0x07]).ok_or("USIM: cannot read IMSI")?;
@@ -796,6 +811,7 @@ impl ModemProxy {
                 impu: format!("sip:{imsi}@{domain}"),
                 domain,
                 app_aid: aid.to_vec(),
+                smsc,
             })
         })();
         self.close_channel(ch);

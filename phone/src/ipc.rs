@@ -19,6 +19,15 @@ pub enum IpcRequest {
     Mute { on: bool },
     Speaker { on: bool },
     Dtmf { id: String, tone: String },
+    SendSms { number: String, text: String, smsc: Option<String> },
+    ListSms,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SmsRecord {
+    pub sender: String,
+    pub text: String,
+    pub timestamp: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -43,16 +52,22 @@ pub struct IpcResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<CallInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub sms: Option<Vec<SmsRecord>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
 impl IpcResponse {
     pub fn ok_empty() -> Self {
-        Self { ok: true, id: None, state: None, reason: None, call: None, error: None }
+        Self { ok: true, id: None, state: None, reason: None, call: None, sms: None, error: None }
     }
 
     pub fn ok_id(id: String) -> Self {
-        Self { ok: true, id: Some(id), state: None, reason: None, call: None, error: None }
+        Self { ok: true, id: Some(id), state: None, reason: None, call: None, sms: None, error: None }
+    }
+
+    pub fn ok_sms(sms: Vec<SmsRecord>) -> Self {
+        Self { ok: true, id: None, state: None, reason: None, call: None, sms: Some(sms), error: None }
     }
 
     pub fn status(state: &str, reason: &str, call: Option<CallInfo>) -> Self {
@@ -62,12 +77,13 @@ impl IpcResponse {
             state: Some(state.to_string()),
             reason: Some(reason.to_string()),
             call,
+            sms: None,
             error: None,
         }
     }
 
     pub fn err(code: &str) -> Self {
-        Self { ok: false, id: None, state: None, reason: None, call: None, error: Some(code.to_string()) }
+        Self { ok: false, id: None, state: None, reason: None, call: None, sms: None, error: Some(code.to_string()) }
     }
 }
 

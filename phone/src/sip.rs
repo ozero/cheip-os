@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::net::Ipv6Addr;
 
 pub const ICSI_MMTEL: &str = "urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel";
-pub const ALLOW_METHODS: &str = "INVITE, ACK, CANCEL, BYE, PRACK, UPDATE, OPTIONS, NOTIFY";
+pub const SMSIP_TAG: &str = "+g.3gpp.smsip";
+pub const ALLOW_METHODS: &str = "INVITE, ACK, CANCEL, BYE, PRACK, UPDATE, OPTIONS, NOTIFY, MESSAGE";
 
 /// Numbers that must never be dialled by this phone program.
 const EMERGENCY_NUMBERS: &[&str] = &["110", "118", "119", "112", "911"];
@@ -35,6 +36,7 @@ pub struct SipMessage {
     pub first_line: String,
     pub headers: HashMap<String, Vec<String>>,
     pub body: String,
+    pub raw_body: Vec<u8>,
 }
 
 impl SipMessage {
@@ -66,8 +68,9 @@ impl SipMessage {
                 headers.entry(key).or_default().push(v.trim().to_string());
             }
         }
+        let raw_body = body_bytes.to_vec();
         let body = String::from_utf8_lossy(body_bytes).to_string();
-        Some(Self { first_line, headers, body })
+        Some(Self { first_line, headers, body, raw_body })
     }
 
     pub fn is_response(&self) -> bool {
