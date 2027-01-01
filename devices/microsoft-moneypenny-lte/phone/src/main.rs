@@ -1,7 +1,7 @@
 use cheip_phone::audio::{keep_loaded, CallAudio, CALL_LIBS};
 use cheip_phone::crypto::{build_udp_v6, Esp};
 use cheip_phone::engine::{EngineEvent, ImsConfig, ImsEngine, SimAuth, Wire, PORT_UC, PORT_US, RTP_PORT};
-use cheip_phone::ipc::{CallInfo, IpcRequest, IpcResponse, IpcServer, DEFAULT_SOCK_PATH};
+use cheip_phone::ipc::{CallInfo, IpcRequest, IpcResponse, IpcServer, SmsRecord, DEFAULT_SOCK_PATH};
 use cheip_phone::lock::{boottime_secs, lock_memory, SleepLock, DEFAULT_LOCK_PATH};
 use cheip_phone::log;
 use cheip_phone::log_info;
@@ -267,6 +267,7 @@ fn start_live_session() -> Result<LiveSession, String> {
         impu: sim_id.impu.clone(),
         imei,
         pani,
+        smsc: sim_id.smsc.clone(),
     };
     let mut engine = ImsEngine::new(cfg);
     let now = boottime_secs();
@@ -297,7 +298,7 @@ impl LiveSession {
         }
     }
 
-    fn process_events(&mut self, daemon_state: &mut DaemonState, reason: &mut String) -> bool {
+    fn process_events(&mut self, daemon_state: &mut DaemonState, reason: &mut String, inbox: &mut Vec<SmsRecord>) -> bool {
         let mut failed = false;
         for ev in self.engine.drain_events() {
             match ev {
@@ -355,6 +356,20 @@ impl LiveSession {
                     self.muted = false;
                     self.speaker = false;
                 }
+                EngineEvent::SmsReceived(m) => {
+                    inbox.push(SmsRecord {
+                        sender: m.sender,
+                        text: m.text,
+                        timestamp: m.timestamp,
+                    });
+                    if inbox.len() > 50 {
+                        let drop_n = inbox.len() - 50;
+                        inbox.drain(..drop_n);
+                    }
+                }
+                EngineEvent::SmsSent { rp_mr, ok, cause } => {
+                    log_info!("sms result rp_mr={rp_mr} ok={ok} cause={cause:?}");
+                }
             }
         }
         self.sync_wake_lock();
@@ -402,6 +417,7 @@ fn handle_ipc_request(
     session: &mut Option<LiveSession>,
     daemon_state: &DaemonState,
     reason: &str,
+    inbox: &[SmsRecord],
 ) -> IpcResponse {
     match req {
         IpcRequest::Status => {
@@ -474,6 +490,20 @@ fn handle_ipc_request(
             }
             IpcResponse::ok_empty()
         }
+        IpcRequest::SendSms { number, text, smsc } => {
+            let Some(s) = session.as_mut() else {
+                return IpcResponse::err("not_registered");
+            };
+            s.engine.set_pani(s.proxy.pani());
+            match s.engine.send_sms(&number, &text, smsc.as_deref(), &mut s.wire, boottime_secs()) {
+                Ok(mr) => {
+                    s.sync_wake_lock();
+                    IpcResponse::ok_id(format!("sms:{mr}"))
+                }
+                Err(e) => IpcResponse::err(e),
+            }
+        }
+        IpcRequest::ListSms => IpcResponse::ok_sms(inbox.to_vec()),
     }
 }
 
@@ -529,7 +559,8 @@ fn run_once_test(dial_number: Option<&str>, talk_secs: f64) -> i32 {
             }
         }
         sess.engine.tick(&mut sess.wire, boottime_secs());
-        if sess.process_events(&mut state, &mut reason) {
+        let mut dummy_inbox = Vec::new();
+        if sess.process_events(&mut state, &mut reason, &mut dummy_inbox) {
             log_info!("test failed: {reason}");
             exit_code = 1;
             break;
@@ -593,6 +624,7 @@ fn run_daemon() -> i32 {
     let mut sip_buf = [0u8; 65535];
     let mut rtp_buf = [0u8; 2048];
     let mut last_health = 0.0f64;
+    let mut inbox: Vec<SmsRecord> = Vec::new();
 
     while !STOP.load(Ordering::Relaxed) {
         let now = boottime_secs();
@@ -652,7 +684,7 @@ fn run_daemon() -> i32 {
 
         if rc > 0 {
             if (pfds[0].revents & libc::POLLIN) != 0 {
-                ipc.drain(|req| handle_ipc_request(req, &mut session, &daemon_state, &reason));
+                ipc.drain(|req| handle_ipc_request(req, &mut session, &daemon_state, &reason, &inbox));
             }
             if let Some(s) = session.as_mut() {
                 if pfds.len() >= 4 && (pfds[3].revents & libc::POLLIN) != 0 {
@@ -680,7 +712,7 @@ fn run_daemon() -> i32 {
         let mut drop_session = false;
         if let Some(s) = session.as_mut() {
             s.engine.tick(&mut s.wire, boottime_secs());
-            if s.process_events(&mut daemon_state, &mut reason) {
+            if s.process_events(&mut daemon_state, &mut reason, &mut inbox) {
                 drop_session = true;
             } else if daemon_state == DaemonState::Ready {
                 backoff_idx = 0;

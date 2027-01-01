@@ -7,3 +7,4 @@ pub mod lock;
 pub mod log;
 pub mod qmi;
 pub mod sip;
+pub mod sms;
