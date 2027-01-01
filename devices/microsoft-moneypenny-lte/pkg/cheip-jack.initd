@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Lumia 636 headphone jack: switch between speaker and headphones"
+
+command=/usr/libexec/cheip/cheip-jack
+command_background=true
+pidfile=/run/cheip-jack.pid
+output_log=/var/log/cheip-jack.log
+error_log=/var/log/cheip-jack.log
+
+depend() {
+	need localmount
+	after cheip-firmware
+}
