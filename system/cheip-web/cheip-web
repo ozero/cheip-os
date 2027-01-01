@@ -117,6 +117,26 @@ os.environ.setdefault("WEBKIT_SKIA_CPU_PAINTING_THREADS", "3")
 # Its helper program cannot run inside WebKit's sandbox ("External plugin
 # loader failed"), so no decoder was found and videos never opened (05/12)
 os.environ.setdefault("GST_REGISTRY_FORK", "no")
+def msm_without_iommu():
+    """True when the Qualcomm adreno GPU has no IOMMU (msm_gem_import refuses
+    foreign dma-bufs such as /dev/udmabuf with 'cannot import without IOMMU')"""
+    drv = "/sys/bus/platform/drivers/adreno"
+    try:
+        devs = [d for d in os.listdir(drv) if d not in ("bind", "unbind", "uevent", "module")]
+    except OSError:
+        return False
+    return bool(devs) and all(
+        not os.path.exists(os.path.join(drv, d, "iommu_group"))
+        and not os.path.exists(os.path.join(drv, d, "of_node", "iommus"))
+        for d in devs
+    )
+
+
+# On GPUs without an IOMMU (Adreno 305 / msm8226, msm8926), msm_gem_import
+# refuses frames from /dev/udmabuf ("cannot import without IOMMU"), leaving
+# the video area black. Fall back to the regular GStreamer video sink there
+if msm_without_iommu():
+    os.environ.setdefault("WEBKIT_GST_DMABUF_SINK_DISABLED", "1")
 
 
 # Files are written and removed on a thread of their own, in order. On a slow
