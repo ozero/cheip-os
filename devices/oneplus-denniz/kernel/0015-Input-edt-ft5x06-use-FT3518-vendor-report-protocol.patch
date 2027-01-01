@@ -1,0 +1,237 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] Input: edt-ft5x06: use the FT3518 vendor touch report protocol
+
+The generic FT5x06 read path reads 63 bytes from register 0x00 and relies
+on the UP event in the report to release slots. On the OnePlus Nord 2 5G
+FT3518 this intermittently misses touch releases, so short taps are seen as
+long presses and slots stay active until the next touch.
+
+Match the stock OnePlus (OPLUS) Focaltech FT3518 driver:
+- read the report starting at register 0x01: first 15 bytes, then the
+  remaining 47 bytes from 0x10 if the third point slot is used, otherwise a
+  final read of byte 0x3E;
+- use TD_STATUS (register 0x02) as the number of reported points;
+- track the active slot bitmask and release any slot not present in the next
+  report, even when no explicit UP point is returned.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz) with the stock signed dtbo:
+short taps open apps reliably and the long-press menu only appears when an
+icon is actually held.
+---
+diff --git a/drivers/input/touchscreen/edt-ft5x06.c b/drivers/input/touchscreen/edt-ft5x06.c
+index af275785a..622459479 100644
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -150,6 +150,8 @@ struct edt_ft5x06_ts_data {
+ 	enum edt_ver version;
+ 	unsigned int crc_errors;
+ 	unsigned int header_errors;
++	u16 active_slots;
++	u8 *dma_buf;
+ };
+ 
+ struct edt_i2c_chip_data {
+@@ -308,41 +310,149 @@ static irqreturn_t edt_ft5x06_ts_isr(int irq, void *dev_id)
+ 	int error;
+ 
+ 	memset(rdbuf, 0, sizeof(rdbuf));
+-	error = regmap_bulk_read(tsdata->regmap, tsdata->tdata_cmd, rdbuf,
+-				 tsdata->tdata_len);
++	if (tsdata->version == GENERIC_FT) {
++		/* Match the stock OPLUS/Focaltech FT3518 read protocol:
++		 * read the report starting at register 0x01 in two chunks,
++		 * and if fewer than 3 points are present just read the final
++		 * report byte at 0x3E. */
++		u8 *buf = tsdata->dma_buf;
++		u8 *cmd = buf + 64;
++		u8 dummy;
++		struct i2c_msg xfer[2];
++		struct i2c_msg xfer2[2];
++		int retry;
++
++		error = -EIO;
++		for (retry = 0; retry < 3; retry++) {
++			memset(buf, 0xff, 62);
++			*cmd = 0x01;
++			xfer[0].addr = tsdata->client->addr;
++			xfer[0].flags = 0;
++			xfer[0].len = 1;
++			xfer[0].buf = cmd;
++			xfer[1].addr = tsdata->client->addr;
++			xfer[1].flags = I2C_M_RD;
++			xfer[1].len = 15;
++			xfer[1].buf = buf;
++			if (i2c_transfer(tsdata->client->adapter, xfer, 2) != 2)
++				continue;
++
++			if (buf[14] != 0xff) {
++				*cmd = 0x10;
++				xfer2[0].addr = tsdata->client->addr;
++				xfer2[0].flags = 0;
++				xfer2[0].len = 1;
++				xfer2[0].buf = cmd;
++				xfer2[1].addr = tsdata->client->addr;
++				xfer2[1].flags = I2C_M_RD;
++				xfer2[1].len = 47;
++				xfer2[1].buf = buf + 15;
++				if (i2c_transfer(tsdata->client->adapter, xfer2, 2) != 2)
++					continue;
++			} else {
++				*cmd = 0x3E;
++				xfer2[0].addr = tsdata->client->addr;
++				xfer2[0].flags = 0;
++				xfer2[0].len = 1;
++				xfer2[0].buf = cmd;
++				xfer2[1].addr = tsdata->client->addr;
++				xfer2[1].flags = I2C_M_RD;
++				xfer2[1].len = 1;
++				xfer2[1].buf = &dummy;
++				if (i2c_transfer(tsdata->client->adapter,
++						 xfer2, 2) != 2)
++					continue;
++			}
++			error = 0;
++			break;
++		}
++		if (!error)
++			memcpy(rdbuf, buf, tsdata->tdata_len);
++	} else {
++		error = regmap_bulk_read(tsdata->regmap, tsdata->tdata_cmd,
++					 rdbuf, tsdata->tdata_len);
++	}
+ 	if (error) {
+ 		dev_err_ratelimited(dev, "Unable to fetch data, error: %d\n",
+ 				    error);
+ 		goto out;
+ 	}
+ 
+-	for (i = 0; i < tsdata->max_support_points; i++) {
+-		u8 *buf = &rdbuf[i * tsdata->point_len + tsdata->tdata_offset];
+-
+-		type = buf[0] >> 6;
+-		/* ignore Reserved events */
+-		if (type == TOUCH_EVENT_RESERVED)
+-			continue;
+-
+-		/* M06 sometimes sends bogus coordinates in TOUCH_DOWN */
+-		if (tsdata->version == EDT_M06 && type == TOUCH_EVENT_DOWN)
+-			continue;
+-
+-		x = get_unaligned_be16(buf) & 0x0fff;
+-		y = get_unaligned_be16(buf + 2) & 0x0fff;
+-		/* The FT5x26 send the y coordinate first */
+-		if (tsdata->version == EV_FT)
+-			swap(x, y);
+-
+-		id = (buf[2] >> 4) & 0x0f;
+-		if (id >= tsdata->max_support_points)
+-			continue;
+-
+-		input_mt_slot(tsdata->input, id);
+-		if (input_mt_report_slot_state(tsdata->input, MT_TOOL_FINGER,
+-					       type != TOUCH_EVENT_UP))
+-			touchscreen_report_pos(tsdata->input, &tsdata->prop,
+-					       x, y, true);
++	if (tsdata->version == GENERIC_FT) {
++		u16 reported = 0;
++		int point_num = rdbuf[1] & 0x0f;
++
++		if (point_num > tsdata->max_support_points)
++			goto out;
++
++		for (i = 0; i < point_num; i++) {
++			u8 *buf = &rdbuf[i * tsdata->point_len +
++					 tsdata->tdata_offset];
++
++			type = buf[0] >> 6;
++			id = (buf[2] >> 4) & 0x0f;
++			if (id >= tsdata->max_support_points)
++				break;
++
++			if (type == TOUCH_EVENT_DOWN ||
++			    type == TOUCH_EVENT_ON) {
++				x = get_unaligned_be16(buf) & 0x0fff;
++				y = get_unaligned_be16(buf + 2) & 0x0fff;
++
++				input_mt_slot(tsdata->input, id);
++				if (input_mt_report_slot_state(tsdata->input,
++							       MT_TOOL_FINGER,
++							       true))
++					touchscreen_report_pos(tsdata->input,
++							       &tsdata->prop,
++							       x, y, true);
++				reported |= BIT(id);
++			}
++		}
++
++		for (i = 0; i < tsdata->max_support_points; i++) {
++			if ((tsdata->active_slots & BIT(i)) &&
++			    !(reported & BIT(i))) {
++				input_mt_slot(tsdata->input, i);
++				input_mt_report_slot_state(tsdata->input,
++							   MT_TOOL_FINGER,
++							   false);
++			}
++		}
++		tsdata->active_slots = reported;
++	} else {
++		for (i = 0; i < tsdata->max_support_points; i++) {
++			u8 *buf = &rdbuf[i * tsdata->point_len +
++					 tsdata->tdata_offset];
++
++			type = buf[0] >> 6;
++			/* ignore Reserved events */
++			if (type == TOUCH_EVENT_RESERVED)
++				continue;
++
++			/* M06 sometimes sends bogus coordinates in TOUCH_DOWN */
++			if (tsdata->version == EDT_M06 &&
++			    type == TOUCH_EVENT_DOWN)
++				continue;
++
++			x = get_unaligned_be16(buf) & 0x0fff;
++			y = get_unaligned_be16(buf + 2) & 0x0fff;
++			/* The FT5x26 send the y coordinate first */
++			if (tsdata->version == EV_FT)
++				swap(x, y);
++
++			id = (buf[2] >> 4) & 0x0f;
++			if (id >= tsdata->max_support_points)
++				continue;
++
++			input_mt_slot(tsdata->input, id);
++			if (input_mt_report_slot_state(tsdata->input,
++						       MT_TOOL_FINGER,
++						       type != TOUCH_EVENT_UP))
++				touchscreen_report_pos(tsdata->input,
++						       &tsdata->prop,
++						       x, y, true);
++		}
+ 	}
+ 
+ 	input_mt_report_pointer_emulation(tsdata->input, true);
+@@ -1060,6 +1170,11 @@ static void edt_ft5x06_ts_set_tdata_parameters(struct edt_ft5x06_ts_data *tsdata
+ 		tsdata->tdata_offset = 5;
+ 		tsdata->point_len = 4;
+ 		crclen = 1;
++	} else if (tsdata->version == GENERIC_FT) {
++		tsdata->tdata_cmd = 0x01;
++		tsdata->tdata_offset = 2;
++		tsdata->point_len = 6;
++		crclen = 0;
+ 	} else {
+ 		tsdata->tdata_cmd = 0x0;
+ 		tsdata->tdata_offset = 3;
+@@ -1163,6 +1278,12 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ 		return -ENOMEM;
+ 	}
+ 
++	/* Scratch buffer for the FT3518 touch report reads; the command
++	 * byte lives at offset 64 so it shares no cache line with the
++	 * report data. */
++	tsdata->dma_buf = PTR_ALIGN(devm_kzalloc(&client->dev, 256,
++						 GFP_KERNEL), 64);
++
+ 	/* X6710: the panel reports native 1080x2400 coordinates, so the
+ 	 * display-coords range from DT must be applied (otherwise x_max/y_max
+ 	 * stay 0 and the fallback sensor range puts touches off-screen).

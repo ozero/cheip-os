@@ -1,0 +1,79 @@
+{
+  "_": "Install steps for the Samsung Galaxy Tab S3 SM-T820 (gts3lwifi) and SM-T825 (gts3llte). lk2nd sits in the boot partition; the Cheip OS rootfs goes to userdata via lk2nd fastboot or TWRP. Android is replaced on userdata; efs, modem, apnhlos and system are read-only firmware sources and must not be wiped.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Install to internal storage (lk2nd fastboot)",
+        "es": "Instalar en memoria interna (fastboot de lk2nd)"
+      },
+      "summary": {
+        "en": "Replaces Android userdata. lk2nd in boot starts Cheip OS from userdata; keep system, apnhlos, modem and efs intact for device firmware and calibration.",
+        "es": "Reemplaza userdata de Android. lk2nd en boot arranca Cheip OS desde userdata; no borrar system, apnhlos, modem ni efs porque aportan firmware y calibración."
+      },
+      "requirements": {
+        "en": [
+          "Samsung Galaxy Tab S3 SM-T820 (Wi-Fi) or SM-T825 (LTE)",
+          "OEM unlocking enabled and bootloader unlocked (erases all data)",
+          "Stock firmware for your exact model and CSC saved on the PC to revert with Odin",
+          "lk2nd installed in the boot partition (`lk2nd-gts3lwifi-odin.tar` for SM-T820 or `lk2nd-gts3llte-odin.tar` for SM-T825)",
+          "A USB data cable and `fastboot` on the computer",
+          "Battery charged above 50%"
+        ],
+        "es": [
+          "Samsung Galaxy Tab S3 SM-T820 (Wi-Fi) o SM-T825 (LTE)",
+          "Desbloqueo OEM activado y bootloader desbloqueado (borra todos los datos)",
+          "Firmware stock exacto de tu modelo y CSC guardado en el PC para volver con Odin",
+          "lk2nd instalado en la partición boot (`lk2nd-gts3lwifi-odin.tar` para SM-T820 o `lk2nd-gts3llte-odin.tar` para SM-T825)",
+          "Cable USB de datos y `fastboot` en el PC",
+          "Batería por encima del 50 %"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Back up and install lk2nd",
+            "es": "Respaldar e instalar lk2nd"
+          },
+          "body": {
+            "en": "Back up personal data first. With the tablet off, hold Power + Volume Down + Home to enter Download mode, then Volume Up. In Odin 3.14.4 put `lk2nd-gts3llte-odin.tar` (SM-T825) or `lk2nd-gts3lwifi-odin.tar` (SM-T820) in the AP slot with Re-Partition and Nand Erase OFF, then press Start.",
+            "es": "Respaldá tus datos primero. Con la tablet apagada, mantené Encendido + Volumen Abajo + Home para entrar a modo Download y luego Volumen Arriba. En Odin 3.14.4 cargá `lk2nd-gts3llte-odin.tar` (SM-T825) o `lk2nd-gts3lwifi-odin.tar` (SM-T820) en el slot AP con Re-Partition y Nand Erase DESACTIVADOS y pulsá Start."
+          }
+        },
+        {
+          "title": {
+            "en": "Enter lk2nd fastboot",
+            "es": "Entrar al fastboot de lk2nd"
+          },
+          "body": {
+            "en": "After flashing lk2nd the tablet restarts into the lk2nd menu waiting in fastboot. Verify from the PC with `fastboot devices`.",
+            "es": "Tras flashear lk2nd la tablet reinicia en el menú de lk2nd esperando en fastboot. Comprobá desde el PC con `fastboot devices`."
+          }
+        },
+        {
+          "title": {
+            "en": "Flash Cheip OS rootfs and boot image",
+            "es": "Flashear el rootfs y la imagen boot de Cheip OS"
+          },
+          "body": {
+            "en": "Flash the rootfs to userdata with `fastboot flash userdata samsung-gts3lwifi.img` (or `pmbootstrap flasher flash_rootfs`) and the kernel/initramfs behind lk2nd with `fastboot flash boot boot.img` (or `pmbootstrap flasher flash_kernel`). lk2nd stays preserved in the first 4 MiB of boot.",
+            "es": "Flasheá el rootfs en userdata con `fastboot flash userdata samsung-gts3lwifi.img` (o `pmbootstrap flasher flash_rootfs`) y el kernel/initramfs detrás de lk2nd con `fastboot flash boot boot.img` (o `pmbootstrap flasher flash_kernel`). lk2nd se conserva en los primeros 4 MiB de boot."
+          }
+        },
+        {
+          "title": {
+            "en": "Reboot and let firmware copy",
+            "es": "Reiniciar y dejar copiar firmware"
+          },
+          "body": {
+            "en": "Run `fastboot reboot`. On first boot `gts3-firmware` copies non-redistributable Wi-Fi, GPU, Venus, ADSP, SLPI and sensor calibration files from `apnhlos`, `modem`, `system` and `efs`. Reboot once if Wi-Fi or audio is missing on the very first boot.",
+            "es": "Ejecutá `fastboot reboot`. En el primer arranque `gts3-firmware` copia el firmware no redistribuible de Wi-Fi, GPU, Venus, ADSP, SLPI y calibración de sensores desde `apnhlos`, `modem`, `system` y `efs`. Reiniciá una vez si falta Wi-Fi o audio en el primer arranque."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Enter Download mode (Power + Volume Down + Home, then Volume Up) and flash the stock SM-T825 / SM-T820 firmware with Odin 3.14.4 (BL, AP, CP, CSC slots; Re-Partition and Nand Erase OFF).",
+        "es": "Entrá a modo Download (Encendido + Volumen Abajo + Home, luego Volumen Arriba) y flasheá el firmware stock exacto de SM-T825 / SM-T820 con Odin 3.14.4 (slots BL, AP, CP, CSC; Re-Partition y Nand Erase DESACTIVADOS)."
+      }
+    }
+  }
+}

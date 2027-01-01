@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheip OS Lumia 930 port <cheip@localhost>
+Date: Mon, 28 Dec 2026 02:15:00 +0100
+Subject: [PATCH] ASoC: qcom: lumia1520-q6: TAS2552 mute switch
+
+Expose the TAS2552 CFG_1.MUTE bit as a "Loudspeaker Mute" ALSA control
+so software volume 0 silences the loudspeaker instead of leaving it at
+-7 dB. Keep "Loudspeaker Volume" capped at Windows +15 dB (0x16) gain;
+values above it mostly compress/distort in the Nokia limiter.
+
+--- a/sound/soc/qcom/lumia1520-q6.c
++++ b/sound/soc/qcom/lumia1520-q6.c
+@@ -416,14 +416,19 @@
+ };
+ 
+ /*
+- * r193: "Loudspeaker Volume" -- the TAS2552's PGA_GAIN (reg 0x12, gain + 7 dB).
+- * Raw 0..22 = -7..+15 dB in 1 dB steps; +15 dB is Windows' own setting and,
+- * until Nokia's limiter tuning is understood, the ceiling.
++ * "Loudspeaker Volume" -- the TAS2552's DAC/PGA gain (reg 0x12, 5 bits).
++ * Raw 0..22 = -7..+15 dB in 1 dB steps; +15 dB is Windows' power-on value
++ * (0x16) and the ceiling: the field accepts up to +24 dB, but the Nokia
++ * limiter boosts only ~4 dB of that while compressing/distorting the rest
++ * in the speaker, so stay at Windows' setting.  The separate "Loudspeaker
++ * Mute" control drives CFG_1.MUTE so software volume 0 is real silence.
+  */
+ static int visa_gain_get(struct visa *v);
+ static int visa_gain_set(struct visa *v, unsigned int raw);
++static int visa_mute_get(struct visa *v);
++static int visa_mute_set(struct visa *v, bool mute);
+ static const DECLARE_TLV_DB_SCALE(lumia_spk_vol_tlv, -700, 100, 0);
+-#define LUMIA_SPK_VOL_MAX	22	/* +15 dB, Windows' PGA_GAIN 0x16 */
++#define LUMIA_SPK_VOL_MAX	22	/* +15 dB, Windows' PGA_GAIN 0x16 ceiling */
+ 
+ static int lumia_spk_vol_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
+ {
+@@ -453,9 +458,37 @@
+ 	return ret ? ret : 1;
+ }
+ 
++static int lumia_spk_mute_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kc);
++	struct lumia_i2s_spk *spk = snd_soc_component_get_drvdata(c);
++
++	if (!spk->visa)
++		return -ENODEV;
++	uc->value.integer.value[0] = visa_mute_get(spk->visa);
++	return 0;
++}
++
++static int lumia_spk_mute_put(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kc);
++	struct lumia_i2s_spk *spk = snd_soc_component_get_drvdata(c);
++	bool mute = uc->value.integer.value[0] != 0;
++	int ret;
++
++	if (!spk->visa)
++		return -ENODEV;
++	if (mute == (visa_mute_get(spk->visa) != 0))
++		return 0;
++	ret = visa_mute_set(spk->visa, mute);
++	return ret ? ret : 1;
++}
++
+ static const struct snd_kcontrol_new lumia_i2s_spk_controls[] = {
+ 	SOC_SINGLE_EXT_TLV("Loudspeaker Volume", SND_SOC_NOPM, 0, LUMIA_SPK_VOL_MAX, 0,
+ 			   lumia_spk_vol_get, lumia_spk_vol_put, lumia_spk_vol_tlv),
++	SOC_SINGLE_EXT("Loudspeaker Mute", SND_SOC_NOPM, 0, 1, 0,
++		       lumia_spk_mute_get, lumia_spk_mute_put),
+ };
+ 
+ static const struct snd_soc_component_driver lumia_i2s_spk_component = {
+@@ -954,6 +987,7 @@
+  */
+ #define VISA_REG_CTRL		0x01
+ #define VISA_CTRL_STANDBY	0x02
++#define VISA_CTRL_MUTE		0x04	/* TAS2552 CFG_1 MUTE (mainline tas2552.h) */
+ #define VISA_NREGS		0x22	/* 0x00..0x21, the registers the script touches */
+ #define VISA_SETTLE_MS		10	/* after GPIO20 high; Windows raises it earlier */
+ 
+@@ -988,7 +1022,8 @@
+ 	bool dump_valid;
+ 	unsigned int dump_errors;
+ 	bool dapm_held;		/* r192: powered by the I2S component's DAPM supply */
+-	u8 gain_raw;		/* r193: PGA_GAIN 0..22 (-7..+15 dB), applied at power-on */
++	u8 gain_raw;		/* PGA_GAIN 0..22 (-7..+15 dB), applied at power-on */
++	bool muted;		/* CFG1 MUTE bit, applied at power-on and while running */
+ };
+ 
+ /* r193: TAS2552 registers this driver touches beyond Windows' script */
+@@ -1108,6 +1143,9 @@
+ 	ret = visa_update(v, VISA_REG_CFG3, VISA_CFG3_DIN_SRC, VISA_CFG3_DIN_AVG_LR);
+ 	if (!ret)
+ 		ret = visa_update(v, VISA_REG_PGA_GAIN, VISA_PGA_FIELD, v->gain_raw);
++	if (!ret)
++		ret = visa_update(v, VISA_REG_CTRL, VISA_CTRL_MUTE,
++				  v->muted ? VISA_CTRL_MUTE : 0);
+ 	if (ret) {
+ 		dev_err(&v->client->dev, "visa: post-script write failed: %d -- standby\n", ret);
+ 		visa_power_off_locked(v);
+@@ -1143,6 +1181,29 @@
+ 	return ret;
+ }
+ 
++static int visa_mute_get(struct visa *v)
++{
++	int m;
++
++	mutex_lock(&v->lock);
++	m = v->muted;
++	mutex_unlock(&v->lock);
++	return m;
++}
++
++static int visa_mute_set(struct visa *v, bool mute)
++{
++	int ret = 0;
++
++	mutex_lock(&v->lock);
++	v->muted = mute;
++	if (v->powered)
++		ret = visa_update(v, VISA_REG_CTRL, VISA_CTRL_MUTE,
++				  mute ? VISA_CTRL_MUTE : 0);
++	mutex_unlock(&v->lock);
++	return ret;
++}
++
+ /* Read-only on the chip: GPIO20 high, read 0x00..0x21, GPIO20 low. */
+ static int visa_identify_locked(struct visa *v)
+ {
+@@ -1197,8 +1258,8 @@
+ 
+ 	mutex_lock(&v->lock);
+ 	n = sysfs_emit(buf,
+-		       "gpio=%d powered=%d dapm_held=%d gain_raw=%u identifies=%u powers_on=%u powers_off=%u writes=%u i2c_errors=%u verify_mismatches=%u last_err=%d last_mismatch=%02x:%02x:%02x dump_valid=%d dump_errors=%u\n",
+-		       v->gpio_on, v->powered, v->dapm_held, v->gain_raw, v->identifies, v->powers_on, v->powers_off,
++		       "gpio=%d powered=%d dapm_held=%d gain_raw=%u muted=%d identifies=%u powers_on=%u powers_off=%u writes=%u i2c_errors=%u verify_mismatches=%u last_err=%d last_mismatch=%02x:%02x:%02x dump_valid=%d dump_errors=%u\n",
++		       v->gpio_on, v->powered, v->dapm_held, v->gain_raw, v->muted, v->identifies, v->powers_on, v->powers_off,
+ 		       v->writes, v->i2c_errors, v->verify_mismatches, v->last_err,
+ 		       v->mm_reg, v->mm_want, v->mm_got, v->dump_valid, v->dump_errors);
+ 	mutex_unlock(&v->lock);
+-- 
+2.53.0

@@ -1,0 +1,94 @@
+From e90726c874e3d900bc77209db92cd073ff3345c9 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:03:21 +0100
+Subject: [PATCH 66/67] ARM: dts: qcom: mondrianwifi: add the LP8556 backlight
+
+Brightness comes from the LP8556 register (device control 0x85), as the DCS brightness of the panel is out of reach with the bootloader framebuffer.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../qcom-apq8074-samsung-mondrianwifi.dts     | 47 ++++++++++++++++++-
+ 1 file changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 34d366a02..66de24ebd 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -14,8 +14,6 @@
+  * Not (yet) described:
+  *  - Display panel: dual-DSI 2560x1600 Renesas R63319 (video mode).
+  *    Use simple-framebuffer passed by lk2nd (lk2nd.pass-simplefb) for now.
+- *  - Backlight: TI LP8556 on i2c-gpio (gpio10/11), enable on PM8941 GPIO 19.
+- *    Left alone so the bootloader configuration stays active.
+  *  - MUIC (USB switch) part of the MAX77888; only its charger type is read.
+  *  - Cameras, light/proximity sensor (GP2A030A),
+  *    SX9500 grip sensor, IR blaster (ICE40), MHL (SiI8240).
+@@ -87,6 +85,7 @@ framebuffer@3200000 {
+ 			fb_panel: panel {
+ 				width-mm = <113>;
+ 				height-mm = <181>;
++				backlight = <&backlight>;
+ 			};
+ 		};
+ 	};
+@@ -206,6 +205,43 @@ charger: charger@66 {
+ 		};
+ 	};
+ 
++	/*
++	 * TI LP8556 backlight driver. Its enable line (PM8941 GPIO 19) is left
++	 * as the bootloader set it.
++	 *
++	 * Downstream runs it with device control 0x80: brightness follows the
++	 * PWM output of the panel, set with DCS commands. Those cannot be sent
++	 * while the bootloader's framebuffer is used, so take the brightness
++	 * from the LP8556 register instead (0x85: BRT_MODE = 2, BL_CTL = 1).
++	 */
++	i2c-backlight {
++		compatible = "i2c-gpio";
++		sda-gpios = <&tlmm 10 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		scl-gpios = <&tlmm 11 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		i2c-gpio,delay-us = <2>;
++
++		pinctrl-0 = <&backlight_i2c_pins>;
++		pinctrl-names = "default";
++
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		backlight: backlight@2c {
++			compatible = "ti,lp8556";
++			reg = <0x2c>;
++
++			bl-name = "lcd-backlight";
++			dev-ctrl = /bits/ 8 <0x85>;
++			init-brt = /bits/ 8 <200>;
++
++			/* Which LED strings are used, as downstream. */
++			rom-a5h {
++				rom-addr = /bits/ 8 <0xa5>;
++				rom-val = /bits/ 8 <0x14>;
++			};
++		};
++	};
++
+ 	/* Downstream: i2c@19, MAX17050 fuel gauge */
+ 	i2c-fuelgauge {
+ 		compatible = "i2c-gpio";
+@@ -1106,6 +1142,13 @@ fuelgauge_int_pin: fuelgauge-int-state {
+ };
+ 
+ &tlmm {
++	backlight_i2c_pins: backlight-i2c-state {
++		pins = "gpio10", "gpio11";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	sdc1_on: sdhc1-on-state {
+ 		clk-pins {
+ 			pins = "sdc1_clk";
+-- 
+2.56.1
+

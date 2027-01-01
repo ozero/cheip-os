@@ -12,7 +12,7 @@ use crate::*;
 use slint::ComponentHandle;
 use std::cell::Cell;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 const HELPER: &str = "/usr/libexec/cheip/cheip-sleep";
@@ -34,6 +34,15 @@ const MAX_SECS: i64 = 3600;
 static ASLEEP: AtomicBool = AtomicBool::new(false);
 /// The helper came back: count the quiet time again from now
 static CAME_BACK: AtomicBool = AtomicBool::new(false);
+/// When it came back (ms)
+static BACK_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Out of sleep, but the screen may not show anything yet: some panels and
+/// touch drivers take seconds to come back
+pub fn waking() -> bool {
+    let back = BACK_AT.load(Ordering::Relaxed);
+    ASLEEP.load(Ordering::SeqCst) || back > 0 && crate::keys::mono_ms() - back < 2000
+}
 
 /// The modem made quiet for the sleep (modem::set_quiet)
 static QUIET: AtomicBool = AtomicBool::new(false);
@@ -68,7 +77,7 @@ fn busy(ui: &AppWindow, st: &Shared) -> bool {
         // guiding with the screen off still needs the GPS and the voice;
         // music, radio and Novagram calls play with the screen off too
         || ui.global::<Maps>().get_navigating()
-        || ui.global::<Audio>().get_active()
+        || ui.global::<Audio>().get_active() && (ui.global::<Audio>().get_own() || ui.global::<Audio>().get_playing())
         || ui.global::<Nova>().get_call_on()
         || ui.global::<Nova>().get_call_incoming()
 }
@@ -78,7 +87,7 @@ fn due_in(st: &Shared) -> Option<i64> {
     let now = chrono::Utc::now().timestamp();
     let Ok(s) = st.try_borrow() else { return Some(0) };
     let alarm = crate::ctl_clock::next_due(&s.store.data.alarms);
-    let reminder = crate::controller::next_reminder(&s.store.data.events);
+    let reminder = crate::controller::next_reminder(&s.store.data);
     alarm.into_iter().chain(reminder).min().map(|t| t - now)
 }
 
@@ -132,6 +141,7 @@ pub fn timer(ui: &AppWindow, st: &Shared) -> slint::Timer {
                 crate::modem::set_quiet(true, gps);
             }
             crate::system::helper(&["sleep", &secs.to_string()]);
+            BACK_AT.store(crate::keys::mono_ms(), Ordering::Relaxed);
             CAME_BACK.store(true, Ordering::SeqCst);
             ASLEEP.store(false, Ordering::SeqCst);
         });

@@ -1,0 +1,74 @@
+# Extra kernel options for the realme Pad RMP2103 (MT6768 / MT8786).
+#
+# Applied on top of arch/arm64/configs/defconfig of mt6768-mainline/linux.
+# Only options that the plain defconfig does NOT already set to =y are listed:
+# its 24 lines are the ones that change something. The rest of what this board
+# needs (ARCH_MEDIATEK, clocks and pinctrl of the MT6768, MTK_PMIC_WRAP,
+# MTK_SCPSYS, MTK_IOMMU, MTK_SMI, serial 8250 + MT6577, I2C_MT65XX, MMC_MTK,
+# EXT4, USB_MTU3, PHY_MTK_TPHY, MFD_MT6397, REGULATOR_MT6358, INPUT) already
+# comes built in with arm64 defconfig.
+#
+# Every symbol below was checked to exist in branch "cleanup" and to end as =y.
+
+## SoC: these come as modules in defconfig, and a module cannot pull in its
+## dependents as built-in.
+CONFIG_MTK_MMSYS=y		# without it DRM_MEDIATEK stays a module
+CONFIG_MTK_CMDQ=y
+CONFIG_MTK_DEVAPC=y
+CONFIG_MTK_THERMAL=y
+CONFIG_MTK_SOC_THERMAL=y
+
+## Display: DSI + DRM, and the panel families of this model (HX83 is
+## HX83102-class, video mode; NT36523 for the other panel variant).
+CONFIG_DRM=y
+CONFIG_DRM_MEDIATEK=y
+CONFIG_DRM_PANEL=y
+CONFIG_DRM_PANEL_HIMAX_HX83102=y
+CONFIG_DRM_PANEL_HIMAX_HX83112B=y
+CONFIG_DRM_PANEL_NOVATEK_NT36523=y
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
+CONFIG_BACKLIGHT_PWM=y
+CONFIG_PWM_MEDIATEK=y
+## La PHY MIPI-TX registra el reloj "hs" que pide mtk-dsi (dsi0).
+CONFIG_PHY_MTK_MIPI_DSI=y
+## Backlight real del panel HX83: SGM37604A en i2c7 0x36.
+CONFIG_BACKLIGHT_SGM37604A=y
+## Bias +/-5.5V: OCP2138 en i2c7 0x3e (registros compatibles TPS65132).
+CONFIG_REGULATOR_TPS65132=y
+
+## Interconnect EMI de ovl/ovl_2l (y GPU). INTERCONNECT_MTK_MT6768 depende de
+## MTK_DVFSRC en Kconfig; con el parche 0003 mtk-dvfsrc prueba aunque el SMC
+## devuelva -1 y crea sus hijos: emi_icc y los reguladores dvfsrc.
+CONFIG_MTK_DVFSRC=y
+CONFIG_REGULATOR_MTK_DVFSRC=y
+CONFIG_INTERCONNECT_MTK=y
+CONFIG_INTERCONNECT_MTK_DVFSRC_EMI=y
+CONFIG_INTERCONNECT_MTK_MT6768=y
+
+## GPU: Mali-G52 is Bifrost, Panfrost drives it.
+CONFIG_DRM_PANFROST=y
+
+## PMIC mt6358: RTC, fuel gauge, keys, audio codec.
+CONFIG_RTC_DRV_MT6397=y
+CONFIG_BATTERY_MT6358=y
+CONFIG_KEYBOARD_MTK_PMIC=y
+CONFIG_SOUND=y			# without it SND, SND_SOC and the codec stay modules
+CONFIG_SND=y
+CONFIG_SND_SOC=y
+CONFIG_SND_SOC_MT6358=y
+
+## Touch: el panel HX83 lleva Himax HX83102E (noflash) en SPI2 (reset GPIO23,
+## IRQ GPIO2, SPI GPIO25-28), no Goodix. Driver propio himax_hx83102e, que
+## carga FW_HX83102E_TXD.bin en la SRAM. HIMAX_HX83112B solo cubre
+## hx83100a/hx83112b.
+CONFIG_TOUCHSCREEN_HIMAX_HX83102E=y
+CONFIG_TOUCHSCREEN_HIMAX_HX83112B=y
+
+## pstore: el backend bueno es pstore_blk, que escribe en la particion expdb
+## (blkdev 179:8 = mmcblk0p8). PSTORE_RAM queda APAGADO: lk anade siempre
+## ramoops.* a la cmdline, ramoops se registraria primero y pstore solo admite
+## un backend ("backend 'ramoops' already loaded: ignoring 'pstore-blk'").
+# CONFIG_PSTORE_RAM is not set
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+CONFIG_PSTORE_BLK=y

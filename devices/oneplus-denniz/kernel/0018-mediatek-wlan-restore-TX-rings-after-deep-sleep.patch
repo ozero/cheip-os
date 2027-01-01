@@ -1,0 +1,71 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] mediatek: wlan: restore TX rings after deep sleep on MT6893
+
+The connsys firmware backup/restore used across deep sleep on MT6893
+leaves some host WFDMA TX rings unprogrammed: P1T2 (priority/EAPOL) and
+P1T16 (FWDL) return with base=0 and count=0x200.  The driver already
+resets its software TX indices in asicConnac2xWfdmaReInit() but does not
+reprogram those hardware registers, so WPA2 EAPOL message 2/4 is never
+transmitted and the 4-way handshake times out (reason 15).
+
+Reprogram the base, count and CPU-index registers for every TX ring from
+the addresses recorded at probe time when recovery runs.  Do not call
+halWpdmaInitTxRing()/halWpdmaInitRing() here: they also rewrite the TX
+ring prefetch EXT_CTRL layout and reset RX rings, which stalls TX ring 0
+or breaks scanning after wake-up.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz) with the stock signed dtbo:
+after deep-sleep wake, NetworkManager scans 2.4/5 GHz, associates to a
+WPA2 AP, completes DHCP, pings the gateway and 1.1.1.1, and fetches a web
+page; disconnect/reconnect also succeeds.
+---
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/cmm_asic_connac2x.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/cmm_asic_connac2x.c
+index 00649405a..d8e619fcf 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/cmm_asic_connac2x.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/cmm_asic_connac2x.c
+@@ -393,14 +393,42 @@ void asicConnac2xWfdmaReInit(
+ 				prAdapter->prGlueInfo);
+ 
+ 		for (u4Idx = 0; u4Idx < NUM_OF_TX_RING; u4Idx++) {
++			struct RTMP_TX_RING *prTxRing = &prHifInfo->TxRing[u4Idx];
++			uint32_t u4PhyAddr, u4Cnt;
++
+ 			/* Swwfdma should not reset txring */
+ 			if (prSwWfdmaInfo->fgIsEnSwWfdma &&
+ 			    u4Idx == prSwWfdmaInfo->u4PortIdx)
+ 				continue;
+ 
+-			prHifInfo->TxRing[u4Idx].TxSwUsedIdx = 0;
+-			prHifInfo->TxRing[u4Idx].u4UsedCnt = 0;
+-			prHifInfo->TxRing[u4Idx].TxCpuIdx = 0;
++			prTxRing->TxSwUsedIdx = 0;
++			prTxRing->u4UsedCnt = 0;
++			prTxRing->TxCpuIdx = 0;
++
++			/* The firmware backup/restore used during deep sleep on
++			 * MT6893 leaves some host TX rings unprogrammed
++			 * (P1T2/priority and P1T16/FWDL come back with base 0).
++			 * Restore base/count/CPU index using the addresses already
++			 * recorded at probe time, without touching the prefetch
++			 * EXT_CTRL layout or the RX rings.
++			 */
++			if (!prTxRing->hw_desc_base || !prTxRing->Cell)
++				continue;
++
++			u4PhyAddr = (uint32_t)((uint64_t)prTxRing->Cell[0].AllocPa &
++					       0xFFFFFFFFULL);
++			u4Cnt = TX_RING_SIZE;
++			if (prBusInfo->u4DmaMask > 32) {
++				u4Cnt |= (uint32_t)(
++					(((uint64_t)prTxRing->Cell[0].AllocPa >> 32) &
++					 0xFULL) << 16);
++			}
++			kalDevRegWrite(prAdapter->prGlueInfo,
++				prTxRing->hw_desc_base, u4PhyAddr);
++			kalDevRegWrite(prAdapter->prGlueInfo,
++				prTxRing->hw_cidx_addr, prTxRing->TxCpuIdx);
++			kalDevRegWrite(prAdapter->prGlueInfo,
++				prTxRing->hw_cnt_addr, u4Cnt);
+ 		}
+ 
+ 		if (halWpdmaGetRxDmaDoneCnt(prAdapter->prGlueInfo,

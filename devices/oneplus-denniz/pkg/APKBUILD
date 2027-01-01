@@ -1,0 +1,27 @@
+# Cheip OS tweaks for the OnePlus Nord 2 5G (oneplus-denniz).
+# The kernel, device tree and postmarketOS device hooks are in the
+# linux-postmarketos-mediatek-mt6893 and device-oneplus-denniz packages.
+pkgname=cheip-device-oneplus-denniz
+pkgver=0.1
+pkgrel=2
+pkgdesc="Cheip OS: OnePlus Nord 2 5G (oneplus-denniz) audio route, display and session settings"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="MIT"
+depends="cheip-shell device-oneplus-denniz alsa-utils"
+options="!check"
+source="shell.env cheip-sleep denniz-audio.start denniz-asound.conf"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
+	install -Dm755 "$srcdir"/denniz-audio.start "$pkgdir"/etc/local.d/denniz-audio.start
+	install -Dm644 "$srcdir"/denniz-asound.conf "$pkgdir"/etc/alsa/conf.d/50-denniz.conf
+}
+
+sha512sums="
+2f2ec925e13c791844044cfdffca7add0a8a7fa123fd537d2aa65b19d6a6467155021af22d2db1e1fe3fc2f68fce445180c9db4c0af29e62d0a67b5bdac8ed21  shell.env
+303ecb4352ce88ffb6ddd85c0c5f650c4b6e09beaf31b87ec44c2c2f6e7b0af6e84b257d4db6b85dcb19eca38964dcbfb7d287de746174fa65ddc064b5485e93  cheip-sleep
+6d5cab1e0675aa466014d581bacaf7cac8ede764741c22ae305a72d849f6aead0cccd6f205d1a829c2e76913031e899319625b13b2c0beb5dac65de0405d92ae  denniz-audio.start
+4a73ee0fffa9db314855d066d3234a0769c9a0a4b8d0ef7dfd18fc4f2a49de30d20319c03dda2f26757dc6c73f76607a84ec43199f3e8c4b8df986934a00f860  denniz-asound.conf
+"

@@ -1,0 +1,31 @@
+#!/sbin/openrc-run
+# The Wi-Fi and Bluetooth chips carry placeholder addresses; the phone's own
+# are on the efs partition, which is only ever mounted read-only
+description="Factory Wi-Fi and Bluetooth addresses"
+
+depend() {
+	need localmount
+	after udev udev-settle
+	before networkmanager bluetooth
+}
+
+start() {
+	ebegin "Setting the factory addresses"
+	mac=$(/usr/libexec/b2q/efs-addr wifi 2>/dev/null)
+	if [ -n "$mac" ]; then
+		mkdir -p /run/NetworkManager/conf.d
+		printf '[connection-b2q]\nmatch-device=driver:ath11k_pci\nwifi.cloned-mac-address=%s\n' "$mac" \
+			> /run/NetworkManager/conf.d/10-b2q-mac.conf
+	fi
+	# the controller takes its address only once its firmware is loaded
+	(
+		bt=$(/usr/libexec/b2q/efs-addr bt 2>/dev/null)
+		[ -n "$bt" ] || exit 0
+		i=0
+		while [ $i -lt 30 ]; do
+			[ -e /sys/class/bluetooth/hci0 ] && timeout 5 btmgmt --index 0 public-addr "$bt" && exit 0
+			i=$((i + 1)); sleep 1
+		done
+	) </dev/null >/dev/null 2>&1 &
+	eend 0
+}

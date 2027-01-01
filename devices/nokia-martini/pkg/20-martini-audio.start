@@ -1,0 +1,85 @@
+#!/bin/sh
+# Load the ADSP (the init script martini-adsp normally does this before the
+# Cheip shell; keep the fallback here for manual starts), then expose the
+# Lumia 930 speaker path to ALSA userspace and wake the sensor proxy once the
+# ADSP sensor core has enumerated its sensors.
+if ! grep -q '^qcom_q6v5_pas ' /proc/modules 2>/dev/null; then
+	i=0
+	while [ "$i" -lt 90 ]; do
+		[ -e /sys/class/net/wlan0 ] && break
+		sleep 1
+		i=$((i + 1))
+	done
+	sleep 2
+	modprobe qcom_q6v5_pas 2>/dev/null
+fi
+# q6voice (CS-Voice): load before the sound card probes, because its DT link
+# names the q6voice-dai component.  Dependencies pull in q6core/q6afe and
+# q6mvm/q6cvp/q6cvs; the sessions are only created when a call opens the PCM.
+modprobe -q q6voice-dai 2>/dev/null || true
+
+i=0
+while [ "$i" -lt 20 ]; do
+	[ -e /proc/asound/card0 ] && break
+	sleep 1
+	i=$((i + 1))
+done
+sleep 1
+A=/usr/sbin/amixer
+[ -x "$A" ] || A=$(command -v amixer)
+if [ -n "$A" ]; then
+	{
+		echo "audio defaults: $A ($(date))"
+		# Headphone gains: the codec boots with them at 0 (silent).
+		"$A" -c 0 cset name='RX1 Digital Volume' 84
+		"$A" -c 0 cset name='HPHL Volume' 20
+		"$A" -c 0 cset name='HPHR Volume' 20
+		"$A" -c 0 cset name='Loudspeaker Volume' 22
+		# Handset microphone capture path (MultiMedia2 Capture, card 0
+		# device 3). The codec's Handset Mic pin starts off and
+		# MultiMedia2 has no backend enabled until these are set, so
+		# arecord/recording apps failed with EINVAL on open.
+		"$A" -c 0 cset name='Capture Digital Volume' 124
+		"$A" -c 0 cset name='Handset Mic Switch' 1
+		"$A" -c 0 cset name='MultiMedia2 Mixer SLIMBUS_0_TX' 1
+		# Default to the loudspeakers unless a jack is already inserted
+		# (martini-jack-watch switches both ways on jack events).
+		if ! "$A" -c 0 cget iface=CARD,name='Headphones Jack' 2>/dev/null | grep -q ': values=on'; then
+			"$A" -c 0 cset name='SEC_MI2S_RX Audio Mixer MultiMedia1' 1
+			"$A" -c 0 cset name='Loudspeaker Switch' 1
+		fi
+	} > /tmp/martini-audio.log 2>&1
+fi
+# Fallback for manual starts: make sure the softvol "Master" control exists
+# (normally martini-adsp does this before cheip-shell). After the mixer
+# defaults above the playback route is enabled, so the PCM open succeeds.
+[ -x /usr/libexec/martini-audio-open ] && /usr/libexec/martini-audio-open >/dev/null 2>&1 || true
+# Route speaker or headphones automatically as the jack is inserted/removed.
+pkill -f '/usr/bin/[m]artini-jack-watch' 2>/dev/null || true
+if [ -x /usr/bin/martini-jack-watch ]; then
+	nohup /usr/bin/martini-jack-watch </dev/null >/dev/null 2>&1 &
+fi
+
+# qcom_smgr creates the accelerometer/gyroscope/magnetometer IIO devices as
+# soon as the ADSP sensor core has read sns.reg. The shell now starts after
+# those exist (martini-adsp), so iio-sensor-proxy is not enabled at boot:
+# start it a few seconds after the shell is up, because an orientation change
+# during the shell's first frames has been seen to hang the GPU (hangcheck
+# recover loop).
+i=0
+while [ "$i" -lt 60 ]; do
+	grep -q qcom-smgr-accel /sys/bus/iio/devices/iio:device*/name 2>/dev/null && break
+	sleep 1
+	i=$((i + 1))
+done
+i=0
+while [ "$i" -lt 60 ]; do
+	pidof cheip-shell >/dev/null 2>&1 && break
+	sleep 1
+	i=$((i + 1))
+done
+sleep 12
+if command -v rc-service >/dev/null 2>&1; then
+	rc-service iio-sensor-proxy start >/dev/null 2>&1
+fi
+exit 0

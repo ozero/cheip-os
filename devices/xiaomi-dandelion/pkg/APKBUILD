@@ -1,0 +1,25 @@
+# Maintainer: zortald <10535561+zortald@users.noreply.github.com>
+pkgname=cheip-device-xiaomi-dandelion
+pkgver=0.1.0
+pkgrel=2
+pkgdesc="Cheip OS on the Redmi 9A (dandelion): screen backend, audio routing, sensors, Wi-Fi and Bluetooth settings"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell postmarketos-ui-cheip openrc eudev alsa-utils bluez-btmgmt"
+install="$pkgname.post-install $pkgname.post-upgrade"
+source="shell.env ota-packages dandelion-nm.conf dandelion-asound.conf dandelion-audio.start dandelion-bt-addr.start dandelion-sensors.start"
+options="!check"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	# what "System update" brings: without this file the helper asks for the Lumia kernel and fails
+	install -Dm644 "$srcdir"/ota-packages "$pkgdir"/usr/share/cheip/ota-packages
+	install -Dm644 "$srcdir"/dandelion-nm.conf "$pkgdir"/etc/NetworkManager/conf.d/20-dandelion.conf
+	install -Dm644 "$srcdir"/dandelion-asound.conf "$pkgdir"/etc/alsa/conf.d/50-dandelion.conf
+	for s in audio bt-addr sensors; do
+		install -Dm755 "$srcdir"/dandelion-$s.start "$pkgdir"/etc/local.d/dandelion-$s.start
+	done
+}
+
+sha512sums="SKIP"

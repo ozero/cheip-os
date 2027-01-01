@@ -1,0 +1,73 @@
+From 42f4339763110f97a3cee94e148a5ead823a9b20 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:05 +0100
+Subject: [PATCH 08/46] arm dts msm8974 let the gpu throttle
+
+Taken from MahanHD/postmarketos-amami patches/0012-arm-dts-msm8974-let-the-gpu-throttle.patch (Xperia Z1 Compact, msm8974).
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 26 ++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 445f01f2e..eb7ed260f 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -10,6 +10,7 @@
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/power/qcom-rpmpd.h>
+ #include <dt-bindings/reset/qcom,gcc-msm8974.h>
++#include <dt-bindings/thermal/thermal.h>
+ 
+ / {
+ 	#address-cells = <1>;
+@@ -2175,6 +2176,7 @@ gpu: gpu@fdb00000 {
+ 			sram = <&gmu_sram>;
+ 			power-domains = <&mmcc OXILICX_GDSC>;
+ 			operating-points-v2 = <&gpu_opp_table>;
++			#cooling-cells = <2>;
+ 
+ 			interconnects = <&mmssnoc MNOC_MAS_GRAPHICS_3D &bimc BIMC_SLV_EBI_CH0>,
+ 					<&ocmemnoc OCMEM_VNOC_MAS_GFX3D &ocmemnoc OCMEM_SLV_OCMEM>;
+@@ -2411,7 +2413,19 @@ gpu-top-thermal {
+ 
+ 			thermal-sensors = <&tsens 9>;
+ 
++			cooling-maps {
++				map0 {
++					trip = <&gpu1_passive>;
++					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++
+ 			trips {
++				gpu1_passive: gpu-passive {
++					temperature = <75000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
+ 				gpu1_alert0: trip-point0 {
+ 					temperature = <90000>;
+ 					hysteresis = <2000>;
+@@ -2426,7 +2440,19 @@ gpu-bottom-thermal {
+ 
+ 			thermal-sensors = <&tsens 10>;
+ 
++			cooling-maps {
++				map0 {
++					trip = <&gpu2_passive>;
++					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++
+ 			trips {
++				gpu2_passive: gpu-passive {
++					temperature = <75000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
+ 				gpu2_alert0: trip-point0 {
+ 					temperature = <90000>;
+ 					hysteresis = <2000>;
+-- 
+2.56.1
+

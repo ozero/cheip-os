@@ -1,0 +1,1254 @@
+From 386c57729518bda7597ab7037c4a0b384d7dbbd0 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 16:36:51 +0000
+Subject: [PATCH 64/81] WIP: drm/exynos: DisplayPort output on Exynos8895:
+ DECON-T as a second CRTC
+
+The DP TX becomes an exynosdrm component that also drives DECON-T (window
+3 on IDMA VG0, the DPU1 bus clocks taken off the oscillator, a reset
+before use), with a DisplayPort connector (EDID over AUX, HPD from the
+Type-C side, modes that fit the link) and PLL_DPU set for any pixel clock.
+USB PHY: no reset of port 0 and no MPLL override on it when releasing the
+SuperSpeed pairs; dp_ss_release parameter for bring-up.
+DECON-F: accept a linear gamma table, as X sets one with two outputs.
+---
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi    |  23 +-
+ drivers/gpu/drm/exynos/Kconfig                |   7 +-
+ drivers/gpu/drm/exynos/Makefile               |   2 +-
+ drivers/gpu/drm/exynos/exynos8895_dp.c        | 873 +++++++++++++++++-
+ drivers/gpu/drm/exynos/exynos8895_drm_decon.c |  23 +-
+ drivers/gpu/drm/exynos/exynos_drm_drv.c       |   3 +
+ drivers/gpu/drm/exynos/exynos_drm_drv.h       |   1 +
+ drivers/phy/samsung/phy-exynos5-usbdrd.c      |  31 +-
+ 8 files changed, 926 insertions(+), 37 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index 75e398eb1..97c8b90f6 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -1751,10 +1751,25 @@ pinctrl_fsys0: pinctrl@11050000 {
+ 
+ 		dp: displayport@11090000 {
+ 			compatible = "samsung,exynos8895-dp";
+-			/* the pixel clock (PLL_DPU) is in CMU_DPU1, no driver yet */
+-			reg = <0x11090000 0x10000>, <0x12a00000 0x2000>;
+-			reg-names = "dp", "cmu-dpu1";
+-			interrupts = <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>;
++			/*
++			 * The DP TX also drives DECON-T, which only feeds it: the
++			 * pixel clock (PLL_DPU of CMU_DPU1, no clock driver yet),
++			 * DECON-T, the shared window registers and DECON0 shadow
++			 * request, IDMA and DPP VG0.
++			 */
++			reg = <0x11090000 0x10000>, <0x12a00000 0x2000>,
++			      <0x12a40000 0x8000>, <0x12861000 0x1000>,
++			      <0x12860060 0x4>, <0x128b3000 0x1000>,
++			      <0x12853000 0x1000>;
++			reg-names = "dp", "cmu-dpu1", "decon-t", "windows",
++				    "decon0-shadow", "idma-vg0", "dpp-vg0";
++			/* the DP TX, then DECON-T */
++			interrupts = <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 171 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 172 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 173 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 174 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 175 IRQ_TYPE_LEVEL_HIGH>;
+ 			clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_DP_LINK_I_PCLK>,
+ 				 <&cmu_fsys0 CLK_GOUT_FSYS0_DP_LINK_I_GTC_EXT_CLK>;
+ 			clock-names = "pclk", "gtc";
+diff --git a/drivers/gpu/drm/exynos/Kconfig b/drivers/gpu/drm/exynos/Kconfig
+index db513f7e8..f0cfd844d 100644
+--- a/drivers/gpu/drm/exynos/Kconfig
++++ b/drivers/gpu/drm/exynos/Kconfig
+@@ -31,14 +31,15 @@ config DRM_EXYNOS5433_DECON
+ 	  Choose this option if you want to use Exynos5433 DECON for DRM.
+ 
+ config DRM_EXYNOS8895_DP
+-	tristate "DisplayPort transmitter on Exynos8895 (bring-up)"
++	bool "DisplayPort on Exynos8895 (DECON-T and the DP TX)"
+ 	depends on ARCH_EXYNOS || COMPILE_TEST
++	depends on TYPEC
+ 	select DRM_DISPLAY_DP_HELPER
+ 	select DRM_DISPLAY_HELPER
+ 	select MFD_SYSCON
+ 	help
+-	  The DP TX of the Exynos8895 (USB-C DisplayPort on the Galaxy S8).
+-	  For now only the power, the PHY and the AUX channel, from debugfs.
++	  The second display of the Exynos8895: DECON-T and the DP TX (USB-C
++	  DisplayPort alternate mode on the Galaxy S8).
+ 
+ config DRM_EXYNOS8895_DECON
+ 	bool "DECON-F on Exynos8895"
+diff --git a/drivers/gpu/drm/exynos/Makefile b/drivers/gpu/drm/exynos/Makefile
+index e6265cc58..bd7c58473 100644
+--- a/drivers/gpu/drm/exynos/Makefile
++++ b/drivers/gpu/drm/exynos/Makefile
+@@ -10,6 +10,7 @@ exynosdrm-$(CONFIG_DRM_FBDEV_EMULATION) += exynos_drm_fbdev.o
+ exynosdrm-$(CONFIG_DRM_EXYNOS_FIMD)	+= exynos_drm_fimd.o
+ exynosdrm-$(CONFIG_DRM_EXYNOS5433_DECON)	+= exynos5433_drm_decon.o
+ exynosdrm-$(CONFIG_DRM_EXYNOS8895_DECON)	+= exynos8895_drm_decon.o
++exynosdrm-$(CONFIG_DRM_EXYNOS8895_DP)	+= exynos8895_dp.o
+ exynosdrm-$(CONFIG_DRM_EXYNOS7_DECON)	+= exynos7_drm_decon.o
+ exynosdrm-$(CONFIG_DRM_EXYNOS_DPI)	+= exynos_drm_dpi.o
+ exynosdrm-$(CONFIG_DRM_EXYNOS_DSI)	+= exynos_drm_dsi.o
+@@ -27,4 +28,3 @@ exynosdrm-$(CONFIG_DRM_EXYNOS_MIC)     += exynos_drm_mic.o
+ 
+ obj-$(CONFIG_DRM_EXYNOS)		+= exynosdrm.o
+ 
+-obj-$(CONFIG_DRM_EXYNOS8895_DP)	+= exynos8895_dp.o
+diff --git a/drivers/gpu/drm/exynos/exynos8895_dp.c b/drivers/gpu/drm/exynos/exynos8895_dp.c
+index e3e856e31..c58acf467 100644
+--- a/drivers/gpu/drm/exynos/exynos8895_dp.c
++++ b/drivers/gpu/drm/exynos/exynos8895_dp.c
+@@ -9,11 +9,16 @@
+  * S2MM005 runs the alternate mode and the AUX channel reaches the SBU pins
+  * through an analog switch with two GPIOs (enable and orientation).
+  *
+- * For now the driver powers the block, brings up the PHY the way the
+- * vendor kernel does (displayport_reg_init) and runs AUX transfers. As a
+- * Type-C mux and orientation switch it follows the alternate mode the
++ * The driver powers the block, brings up the PHY the way the vendor kernel
++ * does (displayport_reg_init), runs AUX transfers and the link training.
++ * As a Type-C mux and orientation switch it follows the alternate mode the
+  * S2MM005 driver reports: with HPD high it powers up on its own and logs
+- * the DPCD capabilities and the EDID of the monitor. No video yet.
++ * the DPCD capabilities and the EDID of the monitor.
++ *
++ * DECON-T only feeds the DP TX, so this exynosdrm component also has it:
++ * DECON-T is the CRTC, window 3 on IDMA VG0 its primary plane, then a
++ * DisplayPort connector with the modes of the EDID. DECON-F keeps window 5
++ * and IDMA G0 for the panel.
+  *
+  * By hand, from debugfs:
+  *
+@@ -22,6 +27,9 @@
+  *   echo 1080 > /sys/kernel/debug/exynos8895-dp/bist  link training, then
+  *                                                    colour bars (720, 480)
+  *   echo 0 > /sys/kernel/debug/exynos8895-dp/bist     stop the bars
++ *   echo 0xff8000 > /sys/kernel/debug/exynos8895-dp/colour  link training,
++ *               then a plain colour from DECON-T (window 3, colour map, no
++ *               memory reads) in 1080p60; "bist 0" stops it too
+  *   echo 0 > /sys/kernel/debug/exynos8895-dp/power
+  *
+  * The colour bars come from the DP transmitter itself (BIST), without the
+@@ -49,8 +57,21 @@
+ #include <linux/usb/typec_dp.h>
+ #include <linux/usb/typec_mux.h>
+ #include <linux/workqueue.h>
++#include <linux/component.h>
++#include <linux/interrupt.h>
+ #include <drm/display/drm_dp_helper.h>
++#include <drm/drm_atomic_helper.h>
+ #include <drm/drm_edid.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_framebuffer.h>
++#include <drm/drm_probe_helper.h>
++#include <drm/drm_simple_kms_helper.h>
++#include <drm/drm_vblank.h>
++
++#include "exynos_drm_crtc.h"
++#include "exynos_drm_drv.h"
++#include "exynos_drm_fb.h"
++#include "exynos_drm_plane.h"
+ 
+ #define DP_FUNCTION_EN_1		0x0018
+ #define DP_FUNCTION_EN_2		0x001c
+@@ -164,8 +185,109 @@
+ #define PLL_DPU_MUX_SEL			BIT(4)
+ #define PLL_DPU_S			GENMASK(2, 0)
+ #define CMU_DPU1_DIV_DECON2		0x1800
++#define CMU_DPU1_BUSD_USER		0x0100
++#define CMU_DPU1_BUSP_USER		0x0120
++#define CMU_DPU1_USER_MUX_SEL		BIT(4)
+ #define DIV_DECON2_RATIO		GENMASK(2, 0)
+ 
++/*
++ * DECON-T (DECON2) in video mode towards DP. The window registers are
++ * shared by the three DECONs and only exist at DECON0 (0x12861000); each
++ * DECON enables its windows in its own DATA_PATH_CONTROL_0. DECON-F has
++ * window 5 for the panel, DECON-T takes window 3, as the vendor kernel.
++ */
++#define DECON_GLOBAL_CONTROL		0x0000
++#define DECON_SRESET			BIT(28)
++#define DECON_OPERATION_MODE_I80	BIT(8)
++#define DECON_RUN_STATUS		BIT(4)
++#define DECON_EN			BIT(1)
++#define DECON_EN_F			BIT(0)
++#define DECON_SRAM_SHARE_ENABLE		0x0030
++#define DECON_SRAM_FF1_FF2		(BIT(16) | BIT(20))
++#define DECON_INTERRUPT_ENABLE		0x0040
++#define DECON_INTERRUPT_MASK_T		0x00073711
++#define DECON_INT_DP			(BIT(17) | BIT(16) | BIT(13) | (2 << 9) | \
++					 BIT(8) | BIT(4) | BIT(0))
++#define DECON_EXTRA_INTERRUPT_ENABLE	0x0044
++#define DECON_TIME_OUT_VALUE		0x0048
++#define DECON_INTERRUPT_PENDING		0x004c
++#define DECON_EXTRA_INTERRUPT_PENDING	0x0050
++#define DECON_SHADOW_REG_UPDATE_REQ	0x0060
++#define DECON_SHADOW_GLOBAL		BIT(31)
++#define DECON_SHADOW_WIN(w)		BIT(w)
++#define DECON_INT_PEND_VSTATUS		BIT(16)
++#define DECON_HW_SW_TRIG_CONTROL	0x0070
++#define DECON_HW_TRIG_EN		BIT(0)
++#define DECON_CLOCK_CONTROL_0		0x00f0
++#define DECON_CLOCK_GATE_T		0x00511000
++#define DECON_FRAME_FIFO_0_SIZE_0	0x0120
++#define DECON_FRAME_FIFO_0_SIZE_1	0x0124
++#define DECON_FRAME_FIFO_TH		0x0130
++#define DECON_DISPIF_CONTROL		0x0140
++#define DECON_DISPIF_UNDERRUN_SCHEME	GENMASK(13, 12)
++#define DECON_DISPIF_VCLK_NOT_AFFECTED	3
++#define DECON_DISPIF_RGB_ORDER		GENMASK(10, 8)
++#define DECON_DISPIF_FREE_RUN		BIT(4)
++#define DECON_DISPIF_VSYNC_HIGH		BIT(2)
++#define DECON_DISPIF_HSYNC_HIGH		BIT(1)
++#define DECON_DISPIF_TIMING_0		0x0150	/* VBP << 16 | VFP */
++#define DECON_DISPIF_TIMING_1		0x0154	/* VSA */
++#define DECON_DISPIF_TIMING_2		0x0158	/* HBP << 16 | HFP */
++#define DECON_DISPIF_TIMING_3		0x015c	/* HSA */
++#define DECON_DISPIF_SIZE_0		0x0160
++#define DECON_DISPIF_SIZE_1		0x0164
++#define DECON_FORMATTER0_SIZE_0		0x01a0
++#define DECON_FORMATTER0_SIZE_1		0x01a4
++#define DECON_BLENDER_BG_SIZE_0		0x0200
++#define DECON_BLENDER_BG_SIZE_1		0x0204
++#define DECON_DATA_PATH_CONTROL_0	0x0214
++#define DECON_WIN_EN(w)			BIT(4 * (w))
++#define DECON_WIN_MAPCOLOR_EN(w)	BIT(4 * (w) + 1)
++#define DECON_DATA_PATH_CONTROL_1	0x0218
++#define DECON_WIN_CHMAP(w)		(0x7 << (4 * (w)))
++#define DECON_DATA_PATH_CONTROL_2	0x0230
++#define DECON_PATH_MASK			(GENMASK(22, 20) | GENMASK(18, 16) | \
++					 GENMASK(14, 12) | GENMASK(8, 0))
++#define DECON_PATH_DECON2_DISPIF	0x008	/* no compression, FF0, FMT0 */
++#define DECON_SIZE(w, h)		((h) << 16 | (w))
++
++#define DECON_T_WIN			3
++#define DECON_T_IRQS			5
++/* window registers, from 0x12861000 */
++#define WIN_CONTROL_0(w)		(0x000 + (w) * 0x30)
++#define WIN_START_POSITION(w)		(0x008 + (w) * 0x30)
++#define WIN_END_POSITION(w)		(0x00c + (w) * 0x30)
++#define WIN_COLORMAP_0(w)		(0x010 + (w) * 0x30)	/* A << 16 | R */
++#define WIN_COLORMAP_1(w)		(0x014 + (w) * 0x30)	/* G << 16 | B */
++#define WIN_START_TIME_CONTROL(w)	(0x018 + (w) * 0x30)
++#define WIN_PIXEL_COUNT(w)		(0x01c + (w) * 0x30)
++/* IDMA and DPP of the VG0 channel */
++#define IDMA_ENABLE			0x0000
++#define IDMA_CLOCK_GATE_EN		BIT(2)
++#define IDMA_IRQ			0x0004
++#define IDMA_IRQ_ENABLE_ONLY		0x00010001	/* as G0 from the bootloader */
++#define IDMA_IN_CON			0x0008
++#define IDMA_IMG_FORMAT_MASK		GENMASK(15, 11)
++#define IDMA_FMT_ARGB8888		0
++#define IDMA_FMT_ABGR8888		1
++#define IDMA_FMT_XRGB8888		4
++#define IDMA_FMT_XBGR8888		5
++#define IDMA_OUT_CON			0x000c
++#define IDMA_OUT_ALPHA_FF		0xff000000
++#define IDMA_SRC_SIZE			0x0010
++#define IDMA_SRC_OFFSET			0x0014
++#define IDMA_IMG_SIZE			0x0018
++#define IDMA_IN_QOS_LUT07_00		0x0034
++#define IDMA_IN_QOS_LUT15_08		0x0038
++#define IDMA_IN_BASE_ADDR_Y		0x0040
++#define IDMA_DYNAMIC_GATING_EN		0x0058
++#define DPP_IRQ				0x0004
++#define DPP_IMG_SIZE			0x0018
++#define DPP_DYNAMIC_GATING_EN		0x0a54
++
++/* both plane alphas 0xff, copy (no blending), alpha from the pixel */
++#define WIN_CONTROL_0_COPY		0xffff0102
++
+ /* PMU: isolation of the DP PHY */
+ #define EXYNOS8895_DP_PHY_ISO		0x072c
+ #define EXYNOS8895_DP_PHY_ISO_BYPASS	BIT(0)
+@@ -220,6 +342,13 @@ struct exynos8895_dp {
+ 	struct device *dev;
+ 	void __iomem *regs;
+ 	void __iomem *cmu;
++	void __iomem *decon;	/* DECON-T */
++	void __iomem *win;	/* the window registers, shared with DECON-F */
++	void __iomem *win_shadow;	/* DECON0's shadow update request */
++	void __iomem *idma;	/* IDMA VG0 */
++	void __iomem *dpp;	/* DPP VG0 */
++	bool decon_on;		/* configured */
++	bool decon_started;	/* running */
+ 	/* serialises link training and power changes from the HPD work */
+ 	struct mutex link_lock;
+ 	unsigned int bist;	/* lines of the running colour bars, 0 if none */
+@@ -242,6 +371,18 @@ struct exynos8895_dp {
+ 	bool altmode;
+ 	bool hpd;
+ 	bool auto_on;		/* powered for the monitor, not by hand */
++	/* sink capabilities, read at HPD */
++	u8 sink_rate;		/* DP_LINK_BW_* */
++	u8 sink_lanes;
++	/* DRM: DECON-T is the CRTC, window 3 on IDMA VG0 its plane */
++	struct drm_device *drm;
++	struct exynos_drm_crtc *crtc;
++	struct exynos_drm_plane plane;
++	struct exynos_drm_plane_config plane_config;
++	struct drm_encoder encoder;
++	struct drm_connector connector;
++	int decon_irqs[DECON_T_IRQS];
++	bool video_on;		/* the stream for the CRTC is up */
+ };
+ 
+ static void dp_write(struct exynos8895_dp *dp, u32 reg, u32 val)
+@@ -675,42 +816,343 @@ static int dp_link_train(struct exynos8895_dp *dp)
+ 	return 0;
+ }
+ 
+-static int dp_set_pixel_clock(struct exynos8895_dp *dp,
+-			      const struct dp_bist_mode *mode)
++/* a mode as DECON-T and the DP stream need it */
++struct dp_timing {
++	unsigned int khz;
++	u16 w, h, hfp, hsync, hbp, vfp, vsync, vbp;
++	bool hsync_high, vsync_high;
++};
++
++static void dp_timing_bist(const struct dp_bist_mode *m, struct dp_timing *t)
++{
++	*t = (struct dp_timing) {
++		.khz = m->khz, .w = m->hactive, .h = m->vactive,
++		.hfp = m->hfp, .hsync = m->hsync, .hbp = m->hbp,
++		.vfp = m->vfp, .vsync = m->vsync, .vbp = m->vbp,
++		.hsync_high = !m->neg_sync, .vsync_high = !m->neg_sync,
++	};
++}
++
++static void dp_timing_mode(const struct drm_display_mode *m,
++			   struct dp_timing *t)
+ {
++	*t = (struct dp_timing) {
++		.khz = m->clock, .w = m->hdisplay, .h = m->vdisplay,
++		.hfp = m->hsync_start - m->hdisplay,
++		.hsync = m->hsync_end - m->hsync_start,
++		.hbp = m->htotal - m->hsync_end,
++		.vfp = m->vsync_start - m->vdisplay,
++		.vsync = m->vsync_end - m->vsync_start,
++		.vbp = m->vtotal - m->vsync_end,
++		.hsync_high = !(m->flags & DRM_MODE_FLAG_NHSYNC),
++		.vsync_high = !(m->flags & DRM_MODE_FLAG_NVSYNC),
++	};
++}
++
++/*
++ * PLL_DPU is a PLL1052X from the 26 MHz oscillator: F = 26 MHz * M /
++ * (P * 2^S), then DIV_DECON2. The vendor table keeps the VCO between
++ * about 950 and 1200 MHz; search P, M, S and the divider for the closest
++ * rate in that range.
++ */
++#define PLL_DPU_FIN_KHZ		26000
++#define PLL_DPU_VCO_MIN_KHZ	950000
++#define PLL_DPU_VCO_MAX_KHZ	1250000
++
++static int dp_pll_dpu_calc(unsigned int khz, u8 *pp, u16 *pm, u8 *ps,
++			   u8 *pdiv)
++{
++	unsigned int best = UINT_MAX, p, s, div;
++
++	for (div = 1; div <= 8; div++)
++		for (s = 0; s <= 5; s++)
++			for (p = 1; p <= 63; p++) {
++				u64 vco = (u64)khz * div << s;
++				unsigned int m, err;
++				u64 f;
++
++				if (vco < PLL_DPU_VCO_MIN_KHZ ||
++				    vco > PLL_DPU_VCO_MAX_KHZ ||
++				    PLL_DPU_FIN_KHZ / p < 1000)
++					continue;
++				m = DIV_ROUND_CLOSEST_ULL(vco * p,
++							  PLL_DPU_FIN_KHZ);
++				if (m < 64 || m > 1023)
++					continue;
++				f = div_u64((u64)PLL_DPU_FIN_KHZ * m,
++					    p << s) / div;
++				err = abs((int)f - (int)khz);
++				if (err < best) {
++					best = err;
++					*pp = p;
++					*pm = m;
++					*ps = s;
++					*pdiv = div;
++				}
++			}
++
++	/* 0.5 % */
++	return best <= khz / 200 ? 0 : -ERANGE;
++}
++
++static int dp_set_pixel_clock(struct exynos8895_dp *dp, unsigned int khz)
++{
++	u8 p, s, div;
++	u16 m;
+ 	u32 val;
+ 	int ret;
+ 
++	ret = dp_pll_dpu_calc(khz, &p, &m, &s, &div);
++	if (ret) {
++		dev_err(dp->dev, "no PLL_DPU setting for %u kHz\n", khz);
++		return ret;
++	}
++
+ 	val = readl(dp->cmu + CMU_DPU1_DIV_DECON2) & ~DIV_DECON2_RATIO;
+-	writel(val | FIELD_PREP(DIV_DECON2_RATIO, mode->div - 1),
++	writel(val | FIELD_PREP(DIV_DECON2_RATIO, div - 1),
+ 	       dp->cmu + CMU_DPU1_DIV_DECON2);
+ 
++	/* off while the dividers change, as the PLL may already run */
+ 	val = readl(dp->cmu + CMU_DPU1_PLL_DPU_CON0);
++	val &= ~(PLL_DPU_ENABLE | PLL_DPU_MUX_SEL);
++	writel(val, dp->cmu + CMU_DPU1_PLL_DPU_CON0);
+ 	val &= ~(PLL_DPU_M | PLL_DPU_P | PLL_DPU_S);
+-	val |= FIELD_PREP(PLL_DPU_M, mode->m) | FIELD_PREP(PLL_DPU_P, mode->p) |
+-	       FIELD_PREP(PLL_DPU_S, mode->s);
++	val |= FIELD_PREP(PLL_DPU_M, m) | FIELD_PREP(PLL_DPU_P, p) |
++	       FIELD_PREP(PLL_DPU_S, s);
+ 	writel(val, dp->cmu + CMU_DPU1_PLL_DPU_CON0);
+ 	val |= PLL_DPU_ENABLE | PLL_DPU_USE_HW_LOCK_DET;
+ 	writel(val, dp->cmu + CMU_DPU1_PLL_DPU_CON0);
+ 	ret = readl_poll_timeout(dp->cmu + CMU_DPU1_PLL_DPU_CON0, val,
+ 				 val & PLL_DPU_STABLE, 10, 1000);
+ 	writel(val | PLL_DPU_MUX_SEL, dp->cmu + CMU_DPU1_PLL_DPU_CON0);
+-	dev_info(dp->dev, "PLL_DPU %u kHz: %s, con0 %#x\n", mode->khz,
+-		 ret ? "NOT stable" : "stable",
+-		 readl(dp->cmu + CMU_DPU1_PLL_DPU_CON0));
++	dev_info(dp->dev, "PLL_DPU %u kHz (P %u M %u S %u /%u): %s\n", khz,
++		 p, m, s, div, ret ? "NOT stable" : "stable");
+ 	return 0;
+ }
+ 
++static void decon_t_win_colour(struct exynos8895_dp *dp, unsigned int x,
++			       unsigned int y, unsigned int w, unsigned int h,
++			       u32 rgb);
++
+ static void dp_write_16(struct exynos8895_dp *dp, u32 reg, u16 val)
+ {
+ 	dp_write(dp, reg, val & 0xff);
+ 	dp_write(dp, reg + 4, val >> 8);
+ }
+ 
++static void decon_t_stop(struct exynos8895_dp *dp)
++{
++	u32 val;
++
++	if (!dp->decon_on)
++		return;
++	/* off at the end of the frame, then the window back to DECON-F's set */
++	val = readl(dp->decon + DECON_GLOBAL_CONTROL) & ~DECON_EN_F;
++	writel(val, dp->decon + DECON_GLOBAL_CONTROL);
++	writel(readl(dp->decon + DECON_SHADOW_REG_UPDATE_REQ) |
++	       DECON_SHADOW_GLOBAL, dp->decon + DECON_SHADOW_REG_UPDATE_REQ);
++	if (readl_poll_timeout(dp->decon + DECON_GLOBAL_CONTROL, val,
++			       !(val & DECON_RUN_STATUS), 100, 50000))
++		dev_warn(dp->dev, "DECON-T does not stop: %#x\n", val);
++	writel(readl(dp->decon + DECON_DATA_PATH_CONTROL_0) &
++	       ~(DECON_WIN_EN(DECON_T_WIN) | DECON_WIN_MAPCOLOR_EN(DECON_T_WIN)),
++	       dp->decon + DECON_DATA_PATH_CONTROL_0);
++	dp->decon_on = false;
++	dp->decon_started = false;
++}
++
++/*
++ * decon_reg_init() and configure_lcd() of the vendor kernel for id 2 and
++ * DP, without the window and the start. Before that, the DPU1 bus clocks
++ * to the CMU (their user muxes are left on the oscillator, too slow for
++ * a pixel stream: underflow) and a reset of DECON-T.
++ */
++static void decon_t_init(struct exynos8895_dp *dp, const struct dp_timing *t)
++{
++	void __iomem *d = dp->decon;
++	unsigned int w = t->w, h = t->h;
++	u32 val;
++
++	writel(CMU_DPU1_USER_MUX_SEL, dp->cmu + CMU_DPU1_BUSD_USER);
++	writel(CMU_DPU1_USER_MUX_SEL, dp->cmu + CMU_DPU1_BUSP_USER);
++
++	writel(DECON_SRESET, d + DECON_GLOBAL_CONTROL);
++	if (readl_poll_timeout(d + DECON_GLOBAL_CONTROL, val,
++			       !(val & DECON_SRESET), 10, 10000))
++		dev_warn(dp->dev, "DECON-T reset does not end\n");
++	dp->decon_on = true;	/* configured, to be stopped */
++	dp->decon_started = false;
++
++	writel(readl(d + DECON_CLOCK_CONTROL_0) | DECON_CLOCK_GATE_T,
++	       d + DECON_CLOCK_CONTROL_0);
++	writel(DECON_SRAM_FF1_FF2, d + DECON_SRAM_SHARE_ENABLE);
++	writel(readl(d + DECON_GLOBAL_CONTROL) & ~DECON_OPERATION_MODE_I80,
++	       d + DECON_GLOBAL_CONTROL);
++	writel(DECON_SIZE(w, h), d + DECON_BLENDER_BG_SIZE_0);
++	writel(w * h, d + DECON_BLENDER_BG_SIZE_1);
++	/* software trigger (trig_mode 1 in the vendor DT) */
++	writel(readl(d + DECON_HW_SW_TRIG_CONTROL) & ~DECON_HW_TRIG_EN,
++	       d + DECON_HW_SW_TRIG_CONTROL);
++
++	writel(~0, d + DECON_INTERRUPT_PENDING);
++	writel(~0, d + DECON_EXTRA_INTERRUPT_PENDING);
++	val = readl(d + DECON_INTERRUPT_ENABLE) & ~DECON_INTERRUPT_MASK_T;
++	writel(val | DECON_INT_DP, d + DECON_INTERRUPT_ENABLE);
++	writel(BIT(8) | BIT(4) | BIT(0), d + DECON_EXTRA_INTERRUPT_ENABLE);
++
++	val = readl(d + DECON_DISPIF_CONTROL);
++	val &= ~(DECON_DISPIF_UNDERRUN_SCHEME | DECON_DISPIF_RGB_ORDER |
++		 DECON_DISPIF_VSYNC_HIGH | DECON_DISPIF_HSYNC_HIGH);
++	val |= FIELD_PREP(DECON_DISPIF_UNDERRUN_SCHEME,
++			  DECON_DISPIF_VCLK_NOT_AFFECTED) | DECON_DISPIF_FREE_RUN;
++	if (t->vsync_high)
++		val |= DECON_DISPIF_VSYNC_HIGH;
++	if (t->hsync_high)
++		val |= DECON_DISPIF_HSYNC_HIGH;
++	writel(val, d + DECON_DISPIF_CONTROL);
++
++	writel(t->vbp << 16 | t->vfp, d + DECON_DISPIF_TIMING_0);
++	writel(t->vsync, d + DECON_DISPIF_TIMING_1);
++	writel(t->hbp << 16 | t->hfp, d + DECON_DISPIF_TIMING_2);
++	writel(t->hsync, d + DECON_DISPIF_TIMING_3);
++
++	val = readl(d + DECON_DATA_PATH_CONTROL_2) & ~DECON_PATH_MASK;
++	writel(val | DECON_PATH_DECON2_DISPIF, d + DECON_DATA_PATH_CONTROL_2);
++	writel(DECON_SIZE(w, h), d + DECON_FRAME_FIFO_0_SIZE_0);
++	writel(w * h, d + DECON_FRAME_FIFO_0_SIZE_1);
++	writel((readl(d + DECON_FRAME_FIFO_TH) & ~0xffff) | w,
++	       d + DECON_FRAME_FIFO_TH);
++	writel(DECON_SIZE(w, h), d + DECON_FORMATTER0_SIZE_0);
++	writel(w * h, d + DECON_FORMATTER0_SIZE_1);
++	writel(DECON_SIZE(w, h), d + DECON_DISPIF_SIZE_0);
++	writel(w * h, d + DECON_DISPIF_SIZE_1);
++	writel(readl(d + DECON_GLOBAL_CONTROL) & ~DECON_EN_F,
++	       d + DECON_GLOBAL_CONTROL);
++	writel(~0, d + DECON_INTERRUPT_PENDING);
++	writel(~0, d + DECON_EXTRA_INTERRUPT_PENDING);
++
++	/* IDMA and DPP VG0, as the bootloader leaves G0 for DECON-F */
++	writel(IDMA_IRQ_ENABLE_ONLY, dp->idma + IDMA_IRQ);
++	writel(IDMA_CLOCK_GATE_EN, dp->idma + IDMA_ENABLE);
++	writel(IDMA_OUT_ALPHA_FF, dp->idma + IDMA_OUT_CON);
++	writel(0x44444444, dp->idma + IDMA_IN_QOS_LUT07_00);
++	writel(0x44444444, dp->idma + IDMA_IN_QOS_LUT15_08);
++	writel(0xff, dp->idma + IDMA_DYNAMIC_GATING_EN);
++	writel(IDMA_IRQ_ENABLE_ONLY, dp->dpp + DPP_IRQ);
++	writel(0x5f, dp->dpp + DPP_DYNAMIC_GATING_EN);
++
++	/* the window starts black, from the colour map: no memory reads */
++	writel(WIN_CONTROL_0_COPY, dp->win + WIN_CONTROL_0(DECON_T_WIN));
++	writel(0, dp->win + WIN_START_TIME_CONTROL(DECON_T_WIN));
++	decon_t_win_colour(dp, 0, 0, w, h, 0);
++	/* window 3 takes the channel of IDMA VG0 */
++	writel(readl(d + DECON_DATA_PATH_CONTROL_1) &
++	       ~DECON_WIN_CHMAP(DECON_T_WIN), d + DECON_DATA_PATH_CONTROL_1);
++	writel(0x0fffffff, d + DECON_TIME_OUT_VALUE);
++}
++
++static void decon_t_win_pos(struct exynos8895_dp *dp, unsigned int x,
++			    unsigned int y, unsigned int w, unsigned int h)
++{
++	writel(DECON_SIZE(x, y), dp->win + WIN_START_POSITION(DECON_T_WIN));
++	writel(DECON_SIZE(x + w - 1, y + h - 1),
++	       dp->win + WIN_END_POSITION(DECON_T_WIN));
++	writel(w * h, dp->win + WIN_PIXEL_COUNT(DECON_T_WIN));
++}
++
++/* window 3 as one colour (colour map): the IDMA does not read memory */
++static void decon_t_win_colour(struct exynos8895_dp *dp, unsigned int x,
++			       unsigned int y, unsigned int w, unsigned int h,
++			       u32 rgb)
++{
++	decon_t_win_pos(dp, x, y, w, h);
++	writel(0xff << 16 | ((rgb >> 16) & 0xff),
++	       dp->win + WIN_COLORMAP_0(DECON_T_WIN));
++	writel((rgb & 0xff00) << 8 | (rgb & 0xff),
++	       dp->win + WIN_COLORMAP_1(DECON_T_WIN));
++	writel(readl(dp->decon + DECON_DATA_PATH_CONTROL_0) |
++	       DECON_WIN_EN(DECON_T_WIN) | DECON_WIN_MAPCOLOR_EN(DECON_T_WIN),
++	       dp->decon + DECON_DATA_PATH_CONTROL_0);
++}
++
++/* window 3 from a buffer through IDMA VG0 */
++static void decon_t_win_buffer(struct exynos8895_dp *dp, u32 addr,
++			       unsigned int stride, unsigned int height,
++			       unsigned int src_x, unsigned int src_y,
++			       unsigned int x, unsigned int y, unsigned int w,
++			       unsigned int h, u32 fmt)
++{
++	u32 val;
++
++	val = readl(dp->idma + IDMA_IN_CON) & ~IDMA_IMG_FORMAT_MASK;
++	writel(val | FIELD_PREP(IDMA_IMG_FORMAT_MASK, fmt),
++	       dp->idma + IDMA_IN_CON);
++	writel(DECON_SIZE(stride, height), dp->idma + IDMA_SRC_SIZE);
++	writel(DECON_SIZE(src_x, src_y), dp->idma + IDMA_SRC_OFFSET);
++	writel(DECON_SIZE(w, h), dp->idma + IDMA_IMG_SIZE);
++	writel(addr, dp->idma + IDMA_IN_BASE_ADDR_Y);
++	writel(DECON_SIZE(w, h), dp->dpp + DPP_IMG_SIZE);
++
++	decon_t_win_pos(dp, x, y, w, h);
++	val = readl(dp->decon + DECON_DATA_PATH_CONTROL_0);
++	val &= ~DECON_WIN_MAPCOLOR_EN(DECON_T_WIN);
++	writel(val | DECON_WIN_EN(DECON_T_WIN),
++	       dp->decon + DECON_DATA_PATH_CONTROL_0);
++}
++
++/*
++ * Latch the new window and IDMA setup at the next frame, or start DECON-T
++ * the first time. The window registers live at DECON0, so its shadow bit
++ * of window 3 is requested too (DECON-F does not use that window).
++ */
++static int decon_t_commit(struct exynos8895_dp *dp)
++{
++	void __iomem *d = dp->decon;
++	u32 val;
++	int ret;
++
++	val = readl(dp->win_shadow);
++	writel(val | DECON_SHADOW_WIN(DECON_T_WIN), dp->win_shadow);
++
++	if (dp->decon_started) {
++		writel(readl(d + DECON_SHADOW_REG_UPDATE_REQ) |
++		       DECON_SHADOW_WIN(DECON_T_WIN) | DECON_SHADOW_GLOBAL,
++		       d + DECON_SHADOW_REG_UPDATE_REQ);
++		return 0;
++	}
++
++	writel(readl(d + DECON_SHADOW_REG_UPDATE_REQ) | 0x1f,
++	       d + DECON_SHADOW_REG_UPDATE_REQ);
++	writel(readl(d + DECON_GLOBAL_CONTROL) | DECON_EN | DECON_EN_F,
++	       d + DECON_GLOBAL_CONTROL);
++	writel(readl(d + DECON_SHADOW_REG_UPDATE_REQ) | DECON_SHADOW_GLOBAL,
++	       d + DECON_SHADOW_REG_UPDATE_REQ);
++	ret = readl_poll_timeout(d + DECON_GLOBAL_CONTROL, val,
++				 val & DECON_RUN_STATUS, 100, 20000);
++	dp->decon_started = !ret;
++	dev_info(dp->dev, "DECON-T %s: global %#x, pending %#x %#x\n",
++		 ret ? "NOT running" : "running", val,
++		 readl(d + DECON_INTERRUPT_PENDING),
++		 readl(d + DECON_EXTRA_INTERRUPT_PENDING));
++	return ret;
++}
++
++/* the stream from DECON-T: auto timing (F_SEL 0), M/N computed by the TX */
++static void dp_video_on(struct exynos8895_dp *dp)
++{
++	dp_update(dp, DP_VIDEO_CTL_2,
++		  DP_IN_D_RANGE_CEA | DP_IN_BPC | DP_IN_COLOR_F,
++		  FIELD_PREP(DP_IN_BPC, DP_IN_BPC_8));
++	dp_update(dp, DP_VIDEO_CTL_10, DP_F_SEL, 0);
++	dp_update(dp, DP_SYS_CTL_4, DP_FIX_M_VID, 0);
++	dp_update(dp, DP_VIDEO_CTL_1, DP_VIDEO_EN, DP_VIDEO_EN);
++}
++
+ static void dp_bist_stop(struct exynos8895_dp *dp)
+ {
+ 	if (!dp->bist)
+ 		return;
++	decon_t_stop(dp);
+ 	dp_update(dp, DP_VIDEO_CTL_1, DP_VIDEO_EN, 0);
+ 	dp_update(dp, DP_VIDEO_CTL_4, DP_BIST_EN, 0);
+ 	dp_update(dp, DP_SYS_CTL_3, DP_F_VALID | DP_VALID_CTRL, 0);
+@@ -730,7 +1172,7 @@ static int dp_bist_start(struct exynos8895_dp *dp,
+ 	if (!dp->powered)
+ 		return -ENODEV;
+ 
+-	dp_set_pixel_clock(dp, mode);
++	dp_set_pixel_clock(dp, mode->khz);
+ 
+ 	dp_update(dp, DP_VIDEO_CTL_2,
+ 		  DP_IN_D_RANGE_CEA | DP_IN_BPC | DP_IN_COLOR_F,
+@@ -760,6 +1202,52 @@ static int dp_bist_start(struct exynos8895_dp *dp,
+ 	return 0;
+ }
+ 
++/* debugfs: a plain colour from DECON-T */
++static int dp_colour_start(struct exynos8895_dp *dp,
++			   const struct dp_bist_mode *mode, u32 rgb)
++{
++	struct dp_timing t;
++	int ret;
++
++	ret = dp_link_train(dp);
++	if (ret)
++		return ret;
++
++	guard(mutex)(&dp->lock);
++	if (!dp->powered)
++		return -ENODEV;
++
++	dp_timing_bist(mode, &t);
++	dp_set_pixel_clock(dp, t.khz);
++	dp_video_on(dp);
++	dp->bist = mode->lines;
++
++	decon_t_init(dp, &t);
++	decon_t_win_colour(dp, 0, 0, t.w, t.h, rgb);
++	ret = decon_t_commit(dp);
++	dev_info(dp->dev, "colour %06x from DECON-T, %ux%u: %d\n", rgb,
++		 mode->hactive, mode->vactive, ret);
++	return 0;
++}
++
++static int dp_colour_set(void *data, u64 val)
++{
++	struct exynos8895_dp *dp = data;
++
++	if (val > 0xffffff)
++		return -EINVAL;
++
++	guard(mutex)(&dp->link_lock);
++	if (!dp->powered)
++		return -ENODEV;
++
++	scoped_guard(mutex, &dp->lock)
++		dp_bist_stop(dp);
++	return dp_colour_start(dp, &dp_bist_modes[ARRAY_SIZE(dp_bist_modes) - 1],
++			       val);
++}
++DEFINE_DEBUGFS_ATTRIBUTE(dp_colour_fops, NULL, dp_colour_set, "%llx\n");
++
+ static int dp_bist_get(void *data, u64 *val)
+ {
+ 	*val = ((struct exynos8895_dp *)data)->bist;
+@@ -959,6 +1447,8 @@ static void dp_probe_sink(struct exynos8895_dp *dp)
+ 		 (dpcd[DP_MAX_LANE_COUNT] & DP_ENHANCED_FRAME_CAP) ?
+ 		 ", enhanced framing" : "");
+ 	dev_info(dp->dev, "DPCD %16ph\n", dpcd);
++	dp->sink_rate = dpcd[DP_MAX_LINK_RATE];
++	dp->sink_lanes = dpcd[DP_MAX_LANE_COUNT] & DP_MAX_LANE_COUNT_MASK;
+ 
+ 	if (!dp_aux_xfer(dp, DP_AUX_NATIVE_READ, DP_SINK_COUNT, &count, 1))
+ 		dev_info(dp->dev, "sink count %u\n", DP_GET_SINK_COUNT(count));
+@@ -995,6 +1485,8 @@ static void dp_hpd_work(struct work_struct *work)
+ 
+ 	if (probe)
+ 		dp_probe_sink(dp);
++	if (dp->drm)
++		drm_kms_helper_hotplug_event(dp->drm);
+ }
+ 
+ static int dp_mux_set(struct typec_mux_dev *mux, struct typec_mux_state *state)
+@@ -1091,11 +1583,321 @@ static int dp_register_typec(struct exynos8895_dp *dp)
+ 	return 0;
+ }
+ 
++/* ---- DRM ---- */
++
++static const u32 dp_plane_formats[] = {
++	DRM_FORMAT_XRGB8888,
++	DRM_FORMAT_ARGB8888,
++	DRM_FORMAT_XBGR8888,
++	DRM_FORMAT_ABGR8888,
++};
++
++static u32 dp_idma_format(u32 format)
++{
++	switch (format) {
++	case DRM_FORMAT_ARGB8888:
++		return IDMA_FMT_ARGB8888;
++	case DRM_FORMAT_ABGR8888:
++		return IDMA_FMT_ABGR8888;
++	case DRM_FORMAT_XBGR8888:
++		return IDMA_FMT_XBGR8888;
++	default:
++		return IDMA_FMT_XRGB8888;
++	}
++}
++
++static enum drm_mode_status dp_crtc_mode_valid(struct exynos_drm_crtc *crtc,
++					       const struct drm_display_mode *mode)
++{
++	u8 p, s, div;
++	u16 m;
++
++	if (mode->flags & DRM_MODE_FLAG_INTERLACE)
++		return MODE_NO_INTERLACE;
++	if (mode->hdisplay > 4096 || mode->vdisplay > 4096)
++		return MODE_BAD;
++	if (dp_pll_dpu_calc(mode->clock, &p, &m, &s, &div))
++		return MODE_CLOCK_RANGE;
++	return MODE_OK;
++}
++
++static void dp_crtc_atomic_enable(struct exynos_drm_crtc *crtc)
++{
++	struct exynos8895_dp *dp = crtc->ctx;
++	struct dp_timing t;
++
++	dp_timing_mode(&crtc->base.state->adjusted_mode, &t);
++
++	guard(mutex)(&dp->lock);
++	dp_bist_stop(dp);
++	dp_set_pixel_clock(dp, t.khz);
++	decon_t_init(dp, &t);
++}
++
++static void dp_crtc_atomic_disable(struct exynos_drm_crtc *crtc)
++{
++	struct exynos8895_dp *dp = crtc->ctx;
++
++	guard(mutex)(&dp->lock);
++	decon_t_stop(dp);
++}
++
++static int dp_crtc_enable_vblank(struct exynos_drm_crtc *crtc)
++{
++	struct exynos8895_dp *dp = crtc->ctx;
++	int i;
++
++	for (i = 0; i < DECON_T_IRQS; i++)
++		enable_irq(dp->decon_irqs[i]);
++	return 0;
++}
++
++static void dp_crtc_disable_vblank(struct exynos_drm_crtc *crtc)
++{
++	struct exynos8895_dp *dp = crtc->ctx;
++	int i;
++
++	for (i = 0; i < DECON_T_IRQS; i++)
++		disable_irq_nosync(dp->decon_irqs[i]);
++}
++
++static void dp_crtc_update_plane(struct exynos_drm_crtc *crtc,
++				 struct exynos_drm_plane *plane)
++{
++	struct exynos_drm_plane_state *state =
++		to_exynos_plane_state(plane->base.state);
++	struct exynos8895_dp *dp = crtc->ctx;
++	struct drm_framebuffer *fb = state->base.fb;
++
++	guard(mutex)(&dp->lock);
++	decon_t_win_buffer(dp, exynos_drm_fb_dma_addr(fb, 0),
++			   fb->pitches[0] / fb->format->cpp[0], fb->height,
++			   state->src.x, state->src.y, state->crtc.x,
++			   state->crtc.y, state->src.w, state->src.h,
++			   dp_idma_format(fb->format->format));
++}
++
++static void dp_crtc_disable_plane(struct exynos_drm_crtc *crtc,
++				  struct exynos_drm_plane *plane)
++{
++	struct exynos8895_dp *dp = crtc->ctx;
++	const struct drm_display_mode *mode = &crtc->base.state->adjusted_mode;
++
++	/* black from the colour map: the IDMA lets go of the buffer */
++	guard(mutex)(&dp->lock);
++	if (dp->decon_on)
++		decon_t_win_colour(dp, 0, 0, mode->hdisplay, mode->vdisplay, 0);
++}
++
++static void dp_crtc_atomic_flush(struct exynos_drm_crtc *crtc)
++{
++	struct exynos8895_dp *dp = crtc->ctx;
++
++	scoped_guard(mutex, &dp->lock)
++		if (dp->decon_on)
++			decon_t_commit(dp);
++	exynos_crtc_handle_event(crtc);
++}
++
++static const struct exynos_drm_crtc_ops dp_crtc_ops = {
++	.mode_valid = dp_crtc_mode_valid,
++	.atomic_enable = dp_crtc_atomic_enable,
++	.atomic_disable = dp_crtc_atomic_disable,
++	.enable_vblank = dp_crtc_enable_vblank,
++	.disable_vblank = dp_crtc_disable_vblank,
++	.update_plane = dp_crtc_update_plane,
++	.disable_plane = dp_crtc_disable_plane,
++	.atomic_flush = dp_crtc_atomic_flush,
++};
++
++static irqreturn_t dp_decon_irq(int irq, void *data)
++{
++	struct exynos8895_dp *dp = data;
++	u32 pend, ext;
++
++	pend = readl(dp->decon + DECON_INTERRUPT_PENDING);
++	ext = readl(dp->decon + DECON_EXTRA_INTERRUPT_PENDING);
++	writel(pend, dp->decon + DECON_INTERRUPT_PENDING);
++	writel(ext, dp->decon + DECON_EXTRA_INTERRUPT_PENDING);
++
++	/* a vblank once the pending update has been latched */
++	if ((pend & DECON_INT_PEND_VSTATUS) && dp->crtc &&
++	    !(readl(dp->decon + DECON_SHADOW_REG_UPDATE_REQ) &
++	      (DECON_SHADOW_WIN(DECON_T_WIN) | DECON_SHADOW_GLOBAL)))
++		drm_crtc_handle_vblank(&dp->crtc->base);
++
++	return pend || ext ? IRQ_HANDLED : IRQ_NONE;
++}
++
++/* the link for the CRTC's mode, after DECON-T runs */
++static void dp_encoder_enable(struct drm_encoder *encoder)
++{
++	struct exynos8895_dp *dp = container_of(encoder, struct exynos8895_dp,
++						encoder);
++	int ret;
++
++	guard(mutex)(&dp->link_lock);
++	scoped_guard(mutex, &dp->lock) {
++		ret = dp_power_on(dp);
++		if (ret) {
++			dev_err(dp->dev, "cannot power the link: %d\n", ret);
++			return;
++		}
++	}
++
++	ret = dp_link_train(dp);
++	if (ret)
++		return;
++
++	guard(mutex)(&dp->lock);
++	dp_video_on(dp);
++	dp->video_on = true;
++}
++
++static void dp_encoder_disable(struct drm_encoder *encoder)
++{
++	struct exynos8895_dp *dp = container_of(encoder, struct exynos8895_dp,
++						encoder);
++
++	guard(mutex)(&dp->lock);
++	if (dp->video_on && dp->powered)
++		dp_update(dp, DP_VIDEO_CTL_1, DP_VIDEO_EN, 0);
++	dp->video_on = false;
++}
++
++static const struct drm_encoder_helper_funcs dp_encoder_helper_funcs = {
++	.enable = dp_encoder_enable,
++	.disable = dp_encoder_disable,
++};
++
++static enum drm_connector_status
++dp_connector_detect(struct drm_connector *connector, bool force)
++{
++	struct exynos8895_dp *dp = container_of(connector, struct exynos8895_dp,
++						connector);
++
++	guard(mutex)(&dp->lock);
++	return dp->altmode && dp->hpd && dp->powered ?
++	       connector_status_connected : connector_status_disconnected;
++}
++
++static int dp_connector_get_modes(struct drm_connector *connector)
++{
++	struct exynos8895_dp *dp = container_of(connector, struct exynos8895_dp,
++						connector);
++	const struct drm_edid *edid;
++	int n;
++
++	edid = drm_edid_read_ddc(connector, &dp->aux.ddc);
++	drm_edid_connector_update(connector, edid);
++	n = drm_edid_connector_add_modes(connector);
++	drm_edid_free(edid);
++	return n;
++}
++
++/* the stream must fit the link: 3 bytes a pixel, a byte a lane per symbol */
++static enum drm_mode_status
++dp_connector_mode_valid(struct drm_connector *connector,
++			const struct drm_display_mode *mode)
++{
++	struct exynos8895_dp *dp = container_of(connector, struct exynos8895_dp,
++						connector);
++	unsigned int lanes = min_t(unsigned int, dp->sink_lanes, dp->lanes);
++	u8 bw = min_t(u8, dp->sink_rate, DP_LINK_BW_5_4);
++
++	if (!lanes || !bw)
++		return MODE_OK;
++	if ((u64)mode->clock * 3 >
++	    (u64)lanes * drm_dp_bw_code_to_link_rate(bw))
++		return MODE_CLOCK_HIGH;
++	return MODE_OK;
++}
++
++static const struct drm_connector_helper_funcs dp_connector_helper_funcs = {
++	.get_modes = dp_connector_get_modes,
++	.mode_valid = dp_connector_mode_valid,
++};
++
++static const struct drm_connector_funcs dp_connector_funcs = {
++	.detect = dp_connector_detect,
++	.fill_modes = drm_helper_probe_single_connector_modes,
++	.destroy = drm_connector_cleanup,
++	.reset = drm_atomic_helper_connector_reset,
++	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
++};
++
++static int dp_bind(struct device *dev, struct device *master, void *data)
++{
++	struct exynos8895_dp *dp = dev_get_drvdata(dev);
++	struct drm_device *drm = data;
++	int ret;
++
++	dp->plane_config.zpos = 0;
++	dp->plane_config.type = DRM_PLANE_TYPE_PRIMARY;
++	dp->plane_config.pixel_formats = dp_plane_formats;
++	dp->plane_config.num_pixel_formats = ARRAY_SIZE(dp_plane_formats);
++	ret = exynos_plane_init(drm, &dp->plane, 0, &dp->plane_config);
++	if (ret)
++		return ret;
++
++	dp->crtc = exynos_drm_crtc_create(drm, &dp->plane.base,
++					  EXYNOS_DISPLAY_TYPE_HDMI,
++					  &dp_crtc_ops, dp);
++	if (IS_ERR(dp->crtc))
++		return PTR_ERR(dp->crtc);
++
++	ret = drm_simple_encoder_init(drm, &dp->encoder, DRM_MODE_ENCODER_TMDS);
++	if (ret)
++		return ret;
++	drm_encoder_helper_add(&dp->encoder, &dp_encoder_helper_funcs);
++	ret = exynos_drm_set_possible_crtcs(&dp->encoder,
++					    EXYNOS_DISPLAY_TYPE_HDMI);
++	if (ret)
++		return ret;
++
++	dp->connector.polled = DRM_CONNECTOR_POLL_HPD;
++	ret = drm_connector_init_with_ddc(drm, &dp->connector,
++					  &dp_connector_funcs,
++					  DRM_MODE_CONNECTOR_DisplayPort,
++					  &dp->aux.ddc);
++	if (ret)
++		return ret;
++	drm_connector_helper_add(&dp->connector, &dp_connector_helper_funcs);
++	ret = drm_connector_attach_encoder(&dp->connector, &dp->encoder);
++	if (ret)
++		return ret;
++
++	dp->aux.drm_dev = drm;
++	ret = drm_dp_aux_register(&dp->aux);
++	if (ret)
++		return ret;
++
++	dp->drm = drm;
++	return 0;
++}
++
++static void dp_unbind(struct device *dev, struct device *master, void *data)
++{
++	struct exynos8895_dp *dp = dev_get_drvdata(dev);
++
++	dp->drm = NULL;
++	drm_dp_aux_unregister(&dp->aux);
++	scoped_guard(mutex, &dp->lock)
++		decon_t_stop(dp);
++}
++
++static const struct component_ops dp_component_ops = {
++	.bind = dp_bind,
++	.unbind = dp_unbind,
++};
++
+ static int exynos8895_dp_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct exynos8895_dp *dp;
+-	int ret;
++	struct resource *res;
++	int i, ret;
+ 
+ 	dp = devm_kzalloc(dev, sizeof(*dp), GFP_KERNEL);
+ 	if (!dp)
+@@ -1116,6 +1918,28 @@ static int exynos8895_dp_probe(struct platform_device *pdev)
+ 	dp->cmu = devm_platform_ioremap_resource_byname(pdev, "cmu-dpu1");
+ 	if (IS_ERR(dp->cmu))
+ 		return PTR_ERR(dp->cmu);
++	dp->decon = devm_platform_ioremap_resource_byname(pdev, "decon-t");
++	if (IS_ERR(dp->decon))
++		return PTR_ERR(dp->decon);
++	/* inside the region of DECON-F, which has it requested: no request */
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "windows");
++	if (!res)
++		return -EINVAL;
++	dp->win = devm_ioremap(dev, res->start, resource_size(res));
++	if (!dp->win)
++		return -ENOMEM;
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "decon0-shadow");
++	if (!res)
++		return -EINVAL;
++	dp->win_shadow = devm_ioremap(dev, res->start, resource_size(res));
++	if (!dp->win_shadow)
++		return -ENOMEM;
++	dp->idma = devm_platform_ioremap_resource_byname(pdev, "idma-vg0");
++	if (IS_ERR(dp->idma))
++		return PTR_ERR(dp->idma);
++	dp->dpp = devm_platform_ioremap_resource_byname(pdev, "dpp-vg0");
++	if (IS_ERR(dp->dpp))
++		return PTR_ERR(dp->dpp);
+ 
+ 	dp->pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
+ 						  "samsung,pmu-syscon");
+@@ -1159,14 +1983,27 @@ static int exynos8895_dp_probe(struct platform_device *pdev)
+ 	debugfs_create_file("dpcd", 0400, dp->debugfs, dp, &dp_dpcd_fops);
+ 	debugfs_create_file("state", 0400, dp->debugfs, dp, &dp_state_fops);
+ 	debugfs_create_file("bist", 0600, dp->debugfs, dp, &dp_bist_fops);
++	debugfs_create_file("colour", 0200, dp->debugfs, dp, &dp_colour_fops);
++
++	/* DECON-T: interrupts 1..5, off until the CRTC wants vblanks */
++	for (i = 0; i < DECON_T_IRQS; i++) {
++		dp->decon_irqs[i] = platform_get_irq(pdev, i + 1);
++		if (dp->decon_irqs[i] < 0)
++			return dp->decon_irqs[i];
++		ret = devm_request_irq(dev, dp->decon_irqs[i], dp_decon_irq,
++				       IRQF_NO_AUTOEN, "exynos8895-decon-t", dp);
++		if (ret)
++			return ret;
++	}
+ 
+-	return 0;
++	return component_add(dev, &dp_component_ops);
+ }
+ 
+ static void exynos8895_dp_remove(struct platform_device *pdev)
+ {
+ 	struct exynos8895_dp *dp = platform_get_drvdata(pdev);
+ 
++	component_del(&pdev->dev, &dp_component_ops);
+ 	debugfs_remove_recursive(dp->debugfs);
+ 	mutex_lock(&dp->lock);
+ 	dp_power_off(dp);
+@@ -1179,7 +2016,7 @@ static const struct of_device_id exynos8895_dp_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, exynos8895_dp_of_match);
+ 
+-static struct platform_driver exynos8895_dp_driver = {
++struct platform_driver exynos8895_dp_driver = {
+ 	.probe = exynos8895_dp_probe,
+ 	.remove = exynos8895_dp_remove,
+ 	.driver = {
+@@ -1187,7 +2024,3 @@ static struct platform_driver exynos8895_dp_driver = {
+ 		.of_match_table = exynos8895_dp_of_match,
+ 	},
+ };
+-module_platform_driver(exynos8895_dp_driver);
+-
+-MODULE_DESCRIPTION("Exynos8895 DisplayPort transmitter");
+-MODULE_LICENSE("GPL");
+diff --git a/drivers/gpu/drm/exynos/exynos8895_drm_decon.c b/drivers/gpu/drm/exynos/exynos8895_drm_decon.c
+index cc4240f89..b25ff98a0 100644
+--- a/drivers/gpu/drm/exynos/exynos8895_drm_decon.c
++++ b/drivers/gpu/drm/exynos/exynos8895_drm_decon.c
+@@ -292,13 +292,28 @@ static void decon8895_atomic_disable(struct exynos_drm_crtc *crtc)
+ static int decon8895_atomic_check(struct exynos_drm_crtc *crtc,
+ 				  struct drm_crtc_state *state)
+ {
++	const struct drm_color_lut *lut;
++	unsigned int i, n;
++
+ 	/*
+ 	 * No gamma table is programmed. The property exists because
+-	 * compositors expect to be able to reset the gamma, so accept only
+-	 * the reset (no table).
++	 * compositors expect to be able to reset the gamma, so accept the
++	 * reset (no table) and a linear table, which is what X sets when it
++	 * enables an output (with a second output, every time).
+ 	 */
+-	if (state->gamma_lut)
+-		return -EINVAL;
++	if (!state->gamma_lut)
++		return 0;
++
++	lut = state->gamma_lut->data;
++	n = drm_color_lut_size(state->gamma_lut);
++	for (i = 0; i < n; i++) {
++		u32 want = n > 1 ? i * 0xffff / (n - 1) : 0xffff;
++
++		if (abs((int)lut[i].red - (int)want) > 0x101 ||
++		    abs((int)lut[i].green - (int)want) > 0x101 ||
++		    abs((int)lut[i].blue - (int)want) > 0x101)
++			return -EINVAL;
++	}
+ 
+ 	return 0;
+ }
+diff --git a/drivers/gpu/drm/exynos/exynos_drm_drv.c b/drivers/gpu/drm/exynos/exynos_drm_drv.c
+index 3244ca005..adcb737eb 100644
+--- a/drivers/gpu/drm/exynos/exynos_drm_drv.c
++++ b/drivers/gpu/drm/exynos/exynos_drm_drv.c
+@@ -191,6 +191,9 @@ static struct exynos_drm_driver_info exynos_drm_drivers[] = {
+ 	}, {
+ 		DRV_PTR(exynos8895_decon_driver, CONFIG_DRM_EXYNOS8895_DECON),
+ 		DRM_COMPONENT_DRIVER
++	}, {
++		DRV_PTR(exynos8895_dp_driver, CONFIG_DRM_EXYNOS8895_DP),
++		DRM_COMPONENT_DRIVER
+ 	}, {
+ 		DRV_PTR(mixer_driver, CONFIG_DRM_EXYNOS_MIXER),
+ 		DRM_COMPONENT_DRIVER
+diff --git a/drivers/gpu/drm/exynos/exynos_drm_drv.h b/drivers/gpu/drm/exynos/exynos_drm_drv.h
+index b1a4bc669..48cf395f4 100644
+--- a/drivers/gpu/drm/exynos/exynos_drm_drv.h
++++ b/drivers/gpu/drm/exynos/exynos_drm_drv.h
+@@ -249,6 +249,7 @@ static inline int exynos_drm_check_fimc_device(struct device *dev)
+ extern struct platform_driver fimd_driver;
+ extern struct platform_driver exynos5433_decon_driver;
+ extern struct platform_driver exynos8895_decon_driver;
++extern struct platform_driver exynos8895_dp_driver;
+ extern struct platform_driver decon_driver;
+ extern struct platform_driver dp_driver;
+ extern struct platform_driver dsi_driver;
+diff --git a/drivers/phy/samsung/phy-exynos5-usbdrd.c b/drivers/phy/samsung/phy-exynos5-usbdrd.c
+index 067764c60..4527d8aef 100644
+--- a/drivers/phy/samsung/phy-exynos5-usbdrd.c
++++ b/drivers/phy/samsung/phy-exynos5-usbdrd.c
+@@ -1873,9 +1873,14 @@ static void exynos8895_usbdrd_ss_override(struct exynos5_usbdrd_phy *phy_drd,
+ 		reg &= ~EXYNOS8895_DRD_LINKPORT_U3_DISABLE;
+ 	writel(reg, base + EXYNOS5_DRD_LINKPORT);
+ 
+-	/* SUP.MPLL_OVRD_IN_LO: MPLL_EN_OVRD, MPLL_EN = 0 */
+-	exynos8895_cr_update(phy_drd, base, 0x0011, 0x0003,
+-			     release ? 0x0002 : 0);
++	/*
++	 * SUP.MPLL_OVRD_IN_LO: MPLL_EN_OVRD, MPLL_EN = 0. Not on port 0:
++	 * its MPLL also clocks the high-speed part, and USB 2.0 devices
++	 * stop enumerating without it.
++	 */
++	if (base != phy_drd->reg_phy)
++		exynos8895_cr_update(phy_drd, base, 0x0011, 0x0003,
++				     release ? 0x0002 : 0);
+ 	/* LANE.TX_OVRD_IN_LO: TX_CM_EN, TX_EN and TX_DATA_EN off */
+ 	exynos8895_cr_update(phy_drd, base, 0x1000, 0x03f0,
+ 			     release ? 0x02a0 : 0);
+@@ -1906,7 +1911,17 @@ static void exynos8895_usbdrd_ss_release(struct exynos5_usbdrd_phy *phy_drd)
+ 			continue;
+ 		writel(reg & ~PHYTEST_POWERDOWN_SSP, base + EXYNOS5_DRD_PHYTEST);
+ 
+-		/* then a PHY reset, as the vendor kernel does */
++		/*
++		 * Then a PHY reset, as the vendor kernel does, but never on
++		 * port 0: it also carries the high-speed part (UTMI), which
++		 * the reset takes down with the USB 2.0 device on the other
++		 * side ("usb hs of phy0 should not be reset" in the vendor
++		 * code, which only skips it when SuperSpeed was already on).
++		 */
++		if (i == 0) {
++			udelay(75);
++			continue;
++		}
+ 		reg = readl(base + EXYNOS5_DRD_PHYPARAM1);
+ 		writel(reg | EXYNOS8895_DRD_PHYPARAM1_PHY_RESET_SEL,
+ 		       base + EXYNOS5_DRD_PHYPARAM1);
+@@ -2530,11 +2545,17 @@ static int exynos5_usbdrd_orien_sw_set(struct typec_switch_dev *sw,
+  * them. Like the vendor kernel, USB then runs at high speed even with pin
+  * assignment D.
+  */
++/* bring-up: 0 keeps the SuperSpeed pairs on USB in DP mode */
++static bool dp_ss_release = true;
++module_param(dp_ss_release, bool, 0644);
++MODULE_PARM_DESC(dp_ss_release, "Release the SuperSpeed pairs for DisplayPort");
++
+ static int exynos8895_usbdrd_mux_set(struct typec_mux_dev *mux,
+ 				     struct typec_mux_state *state)
+ {
+ 	struct exynos5_usbdrd_phy *phy_drd = typec_mux_get_drvdata(mux);
+-	bool dp = state->alt && state->alt->svid == USB_TYPEC_DP_SID &&
++	bool dp = dp_ss_release && state->alt &&
++		  state->alt->svid == USB_TYPEC_DP_SID &&
+ 		  state->mode >= TYPEC_DP_STATE_C &&
+ 		  state->mode <= TYPEC_DP_STATE_E;
+ 
+-- 
+2.39.5
+

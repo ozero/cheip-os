@@ -40,6 +40,19 @@ struct File {
     items: BTreeMap<String, String>,
 }
 
+impl File {
+    /// False when there was nothing to forget
+    fn forget(&mut self, prefix: &str) -> bool {
+        let n = self.items.len();
+        self.items.retain(|k, _| !k.starts_with(prefix));
+        self.items.len() != n
+    }
+    /// The one with exactly this name. False when it is not there
+    fn forget_one(&mut self, name: &str) -> bool {
+        self.items.remove(name).is_some()
+    }
+}
+
 static KEY: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
 fn path() -> PathBuf {
@@ -219,6 +232,20 @@ pub fn set(name: &str, value: Option<&str>) -> bool {
     save(&f)
 }
 
+/// Forgets every secret whose name starts with `prefix`. Needs no key: it
+/// works with the vault locked too
+pub fn forget(prefix: &str) -> bool {
+    let Some(mut f) = load() else { return true };
+    !f.forget(prefix) || save(&f)
+}
+
+/// Forgets the secret with exactly this name. Needs no key either. False:
+/// it is still there, the file could not be written
+pub fn forget_one(name: &str) -> bool {
+    let Some(mut f) = load() else { return true };
+    !f.forget_one(name) || save(&f)
+}
+
 /// Bytes sealed with the vault's key, for files other parts keep themselves
 /// (the Telegram session). None while the vault is locked
 pub fn seal_bytes(plain: &[u8]) -> Option<Vec<u8>> {
@@ -248,6 +275,27 @@ mod tests {
         let n = bent.len() - 1;
         bent[n] ^= 1;
         assert!(open(&k, &bent).is_none());
+    }
+
+    #[test]
+    fn forgets_by_prefix() {
+        let items = ["account_pass:a1", "account_pass:a2", "cal_link:l1", "mail"].map(|k| (k.to_string(), "00".to_string()));
+        let mut f = File { items: items.into(), ..Default::default() };
+        assert!(f.forget("account_pass:"));
+        assert!(!f.forget("account_pass:"), "nothing left to forget");
+        assert_eq!(f.items.keys().collect::<Vec<_>>(), ["cal_link:l1", "mail"]);
+    }
+
+    #[test]
+    fn forgets_one_by_its_whole_name() {
+        // no key anywhere here: a locked vault forgets as well
+        let items = ["account_pass:a1", "account_pass:a10", "mail"].map(|k| (k.to_string(), "00".to_string()));
+        let mut f = File { items: items.into(), ..Default::default() };
+        assert!(f.forget_one("account_pass:a1"));
+        assert_eq!(f.items.keys().collect::<Vec<_>>(), ["account_pass:a10", "mail"]);
+        assert!(!f.forget_one("account_pass:a1"), "gone already");
+        assert!(!f.forget_one("account_pass:"), "a name, not the start of one");
+        assert_eq!(f.items.len(), 2);
     }
 
     #[test]

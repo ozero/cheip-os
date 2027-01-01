@@ -89,7 +89,10 @@ Back to MIUI: flash a stock MIUI fastboot ROM with Mi Flash.
     `linuxkms-*` backends: Skia OpenGL when the shell was built with Skia,
     else FemtoVG (also after one GPU failure, or with `femtovg` in
     `/var/lib/cheip/renderer`), the CPU after two; scale factor 2 (360
-    points wide).
+    points wide). It also tells the shell that it draws with the GPU
+    (`CHEIP_RENDERER=gpu`; these backends do not say so): without it the
+    processor copies every frame of the browser, of Android and of Linux
+    apps, and a GL app scrolls at 20 fps or less.
   - `rolex-audio.start` (`/etc/local.d`): enables the UCM profile at boot
     and follows the headphone jack (see Status).
   - `rolex-asound.conf` (`/etc/alsa/conf.d/50-rolex.conf`): what apps play
@@ -170,12 +173,9 @@ the right channel. The speaker is an AW8738 amplifier fed from HPHR (RX2).
 The card also says it takes 24 bit (S24_LE) and seems to play it, but
 nothing is heard. ALSA picks that for apps that hand over floating point
 samples, so `rolex-asound.conf` sends everything as 16 bit.
-Cheip's volume slider is tuned for the Lumia (speaker on RX3), so here it
-moves RX1/RX2 only up to -4 dB and the speaker stays quieter than it can
-be. Tested on the phone: 0 dB on RX2 is loud and clean, +10 dB already
-distorts; headphones are comfortable up to +15 dB. A shell change with
-these limits (0 dB speaker, +15 dB headphones, chosen by the jack) works
-in the porter's builds and comes in its own pull request.
+Cheip's volume slider ends at -4 dB on the codec, for the Lumia's
+amplifiers. This phone is loud and clean up to 0 dB (+10 dB already
+distorts), so `shell.env` ends it there, with `CHEIP_HP_TOP_DB=0`.
 
 Charging and battery: the rolex charger is an external SMB358
 (I2C 0x57 on `i2c@7af5000`, IRQ GPIO 61) with a CW2015 fuel gauge

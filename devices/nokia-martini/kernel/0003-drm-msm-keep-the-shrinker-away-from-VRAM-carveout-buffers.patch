@@ -1,0 +1,47 @@
+From 6374d7bc1e118f44a4c3860628c885d6a1ee49e2 Mon Sep 17 00:00:00 2001
+From: KorelisLabs <info@korelislabs.com>
+Date: Sat, 19 Dec 2026 08:30:05 -0500
+Subject: [PATCH] drm/msm: keep the shrinker away from VRAM carveout buffers
+
+Buffers allocated from the msm.vram= carveout have no shmem file
+(obj->filp is NULL), but they sit on the same LRUs as shmem buffers.
+Once userspace marks one MSM_MADV_DONTNEED, the shrinker picks it for
+msm_gem_purge(), which calls file_inode(obj->filp) and oopses in the
+middle of reclaim. Nokia Lumia 1520, on writing 3 to drop_caches:
+
+  Unable to handle kernel NULL pointer dereference at virtual address 00000014
+  PC is at msm_gem_purge+0x11c/0x178
+  msm_gem_purge from purge+0x64/0x70
+  purge from drm_gem_lru_scan+0x13c/0x2f4
+  drm_gem_lru_scan from msm_gem_shrinker_scan+0x158/0x20c
+
+Eviction is wrong for them too: with swap present, msm_gem_evict() would
+release the carveout range of an idle buffer without saving its contents.
+
+Neither can free system memory, so treat carveout buffers as unpurgeable,
+which also makes them unevictable.
+---
+ drivers/gpu/drm/msm/msm_gem.h | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.h b/drivers/gpu/drm/msm/msm_gem.h
+index ea001b0a6..9e87ccd76 100644
+--- a/drivers/gpu/drm/msm/msm_gem.h
++++ b/drivers/gpu/drm/msm/msm_gem.h
+@@ -230,7 +230,12 @@ msm_gem_assert_locked(struct drm_gem_object *obj)
+ /* imported/exported objects are not purgeable: */
+ static inline bool is_unpurgeable(struct msm_gem_object *msm_obj)
+ {
+-	return drm_gem_is_imported(&msm_obj->base) || msm_obj->pin_count;
++	/*
++	 * Buffers in the VRAM carveout have no shmem file behind them: there is
++	 * nothing to truncate or swap out, and no memory to give back.
++	 */
++	return drm_gem_is_imported(&msm_obj->base) || msm_obj->pin_count ||
++	       msm_obj->vram_node;
+ }
+ 
+ static inline bool is_purgeable(struct msm_gem_object *msm_obj)
+-- 
+2.53.0
+

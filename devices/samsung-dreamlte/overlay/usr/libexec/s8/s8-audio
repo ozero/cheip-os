@@ -1,0 +1,18 @@
+#!/bin/sh
+# Galaxy S8 on mainline: codec routing for the main microphone (DMIC1 on IN3L,
+# like the vendor kernel) and the loudspeaker as the output.
+for i in $(seq 1 30); do amixer -c0 cget name="AIF1TX1 Input 1" >/dev/null 2>&1 && break; sleep 1; done
+amixer -q -c0 cset name="Output" Speaker
+amixer -q -c0 cset name="AIF1TX1 Input 1" IN3L
+amixer -q -c0 cset name="AIF1TX2 Input 1" IN3L
+amixer -q -c0 cset name="IN3L HPF Switch" on
+amixer -q -c0 cset name="IN3L Digital Volume" 140
+# second digital mic (DMIC2, top) on IN2L, ready but not routed: AIF1TX2 Input 1 = IN2L to record it
+amixer -q -c0 cset name="IN2 Mode" Digital
+amixer -q -c0 cset name="IN2L HPF Switch" on
+amixer -q -c0 cset name="IN2L Digital Volume" 140
+# Master (softvol, /etc/alsa/conf.d/50-s8.conf) appears with the first playback
+if ! amixer -c0 sget Master >/dev/null 2>&1; then
+	head -c 19200 /dev/zero | aplay -q -t raw -f S16_LE -c 2 -r 48000 2>/dev/null
+	amixer -q -c0 -M sset Master 60% 2>/dev/null
+fi

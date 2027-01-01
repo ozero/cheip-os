@@ -1,0 +1,13 @@
+{
+  "name": "Xiaomi Redmi 9A",
+  "codename": "xiaomi-dandelion",
+  "arch": "aarch64",
+  "soc": "MediaTek Helio G25 (MT6762G, MT6765 family)",
+  "ram": "2 GB",
+  "status": "port",
+  "maintainer": "zortald",
+  "works": ["boot", "display", "touch", "usb", "wifi", "ota", "gpu", "gpu-ui", "battery", "charging", "cpufreq", "storage", "bluetooth", "audio-speaker", "microphone", "vibration", "flashlight", "volume-keys", "power-key", "ambient-light"],
+  "missing": ["rotation", "suspend", "android-apps", "headphone-jack", "camera", "modem", "gps"],
+  "install": "fastboot",
+  "notes": "Cheip OS 0.6.46 on a mainline-based 7.4 kernel (Linux-Mainline-on-MT6765 plus the patches in kernel/), drawn by the PowerVR GE8320 (720x1600, 60 Hz). Checked under Cheip OS: boot, display, touch, GPU, Wi-Fi with moves between access points, system update over the air, speaker and volume, flashlight, brightness, battery status. Checked on the same phone and kernel, not yet through the Cheip OS apps: earpiece, vibration, sensors. build.sh builds the kernel and the GPU driver from this folder with firmware from your own phone; there is no ready image yet. Wi-Fi networks that require protected management frames do not work."
+}

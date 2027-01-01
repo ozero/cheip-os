@@ -1,0 +1,51 @@
+From b68a1ae1844c765e8dccd4ee6127521c7339fbb6 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:06 +0100
+Subject: [PATCH 31/46] drm msm clear carveout buffers when they are allocated
+
+Taken from MahanHD/postmarketos-amami patches/0106-drm-msm-clear-carveout-buffers-when-they-are-allocated.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/gpu/drm/msm/msm_gem.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index c4858c08c..0f127c711 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -165,6 +165,14 @@ static struct page **get_pages_vram(struct drm_gem_object *obj, int npages)
+ 		paddr += PAGE_SIZE;
+ 	}
+ 
++	/*
++	 * Unlike shmem pages, carveout pages come back exactly as their last
++	 * owner left them. Clear them here, through the kernel's cached alias;
++	 * get_pages() then writes the zeroes back to memory.
++	 */
++	for (i = 0; i < npages; i++)
++		clear_highpage(p[i]);
++
+ 	return p;
+ }
+ 
+@@ -206,8 +214,17 @@ static struct page **get_pages(struct drm_gem_object *obj)
+ 		/* For non-cached buffers, ensure the new pages are clean
+ 		 * because display controller, GPU, etc. are not coherent:
+ 		 */
+-		if (msm_obj->flags & MSM_BO_WC)
++		if (msm_obj->flags & MSM_BO_WC) {
+ 			sync_for_device(msm_obj);
++		} else if (!use_pages(obj)) {
++			/*
++			 * A cached carveout buffer: get the zeroes written
++			 * by get_pages_vram() to memory too, and drop the
++			 * cache lines so none is written back over them.
++			 */
++			sync_for_device(msm_obj);
++			sync_for_cpu(msm_obj);
++		}
+ 
+ 		update_lru(obj);
+ 	}
+-- 
+2.56.1
+

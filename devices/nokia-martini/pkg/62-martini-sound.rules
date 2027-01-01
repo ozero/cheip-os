@@ -1,0 +1,5 @@
+# Lumia 930: Android's audioserver (uid 1041, gid 1005) opens the host ALSA
+# nodes bind-mounted into Waydroid; let it read/write them.
+SUBSYSTEM=="sound", KERNEL=="controlC*", MODE="0666"
+SUBSYSTEM=="sound", KERNEL=="pcmC*", MODE="0666"
+SUBSYSTEM=="sound", KERNEL=="timer", MODE="0666"

@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+# Nokia Lumia 930 (nokia-martini): finish the Windows Phone modem's USIM
+# start-up.
+#
+# The Lumia MPSS leaves the USIM application DETECTED until a client opens
+# the primary GW provisioning session with the USIM AID, and keeps it in
+# CHECK_PERSONALIZATION_STATE until the client confirms the subscription
+# (QMI UIM 0x0040, added to libqmi after qmicli 1.39 so it is sent through
+# the libqmi GI bindings).  Only then does UIM reach READY and DMS/NAS expose
+# the IMSI and register; without this the SIM looks present but locked with
+# UimUninitialized and the modem stays in limited/searching.
+#
+# Same sequence as lumia-msm8974's lumia-uim-bootstrap (Lumia 1520/930
+# LineageOS port).  Never enters a PIN, writes NV or logs card identifiers.
+
+import os
+import sys
+import time
+
+import gi
+
+gi.require_version("Qmi", "1.0")
+from gi.repository import Gio, GLib, Qmi
+
+DEVICE = "/dev/wwan0qmi0"
+SESSION_PRIMARY_GW = int(Qmi.UimSessionType.PRIMARY_GW_PROVISIONING)
+SESSION_NONE = 0xFFFF
+CARD_PRESENT = int(Qmi.UimCardState.PRESENT)
+APP_USIM = int(Qmi.UimCardApplicationType.USIM)
+APP_DETECTED = int(Qmi.UimCardApplicationState.DETECTED)
+APP_PIN_REQUIRED = int(Qmi.UimCardApplicationState.PIN1_OR_UPIN_PIN_REQUIRED)
+APP_PUK_REQUIRED = int(Qmi.UimCardApplicationState.PUK1_OR_UPIN_PUK_REQUIRED)
+APP_PERSO_CHECK = int(Qmi.UimCardApplicationState.CHECK_PERSONALIZATION_STATE)
+APP_READY = int(Qmi.UimCardApplicationState.READY)
+PERSO_READY = int(Qmi.UimCardApplicationPersonalizationState.READY)
+PIN_VERIFIED = 2
+PIN_DISABLED = 3
+
+MAX_RETRIES = 3
+BACKOFF = (5, 15, 45)
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+class Retry:
+    def __init__(self):
+        self.tries = 0
+        self.next = 0.0
+        self.exhausted_logged = False
+
+    def reset(self):
+        self.tries = 0
+        self.next = 0.0
+        self.exhausted_logged = False
+
+    def due(self, what):
+        if self.tries >= MAX_RETRIES:
+            if not self.exhausted_logged:
+                log("%s rejected %u times; observing only" % (what, MAX_RETRIES))
+                self.exhausted_logged = True
+            return False
+        return time.monotonic() >= self.next
+
+    def failed(self):
+        self.next = time.monotonic() + BACKOFF[min(self.tries, len(BACKOFF) - 1)]
+        self.tries += 1
+
+
+def wait_call(start, finish, timeout):
+    """Run one async libqmi call and block until it completes."""
+    loop = GLib.MainLoop()
+    box = {}
+    fired = [False]
+
+    def callback(source, result):
+        try:
+            box["value"] = finish(source, result)
+        except Exception as exc:  # GLib.Error from the QMI layer
+            box["error"] = exc
+        loop.quit()
+
+    def on_timeout():
+        fired[0] = True
+        box["error"] = TimeoutError("QMI call timed out")
+        loop.quit()
+        return False
+
+    start(callback)
+    source_id = GLib.timeout_add_seconds(timeout, on_timeout)
+    loop.run()
+    if not fired[0]:
+        GLib.source_remove(source_id)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def open_device():
+    loop = GLib.MainLoop()
+    box = {}
+    fired = [False]
+
+    def on_new(source, result):
+        try:
+            box["device"] = Qmi.Device.new_finish(result)
+        except Exception as exc:
+            box["error"] = exc
+        loop.quit()
+
+    def on_timeout():
+        fired[0] = True
+        box["error"] = TimeoutError("QMI device open timed out")
+        loop.quit()
+        return False
+
+    Qmi.Device.new(Gio.File.new_for_path(DEVICE), None, on_new)
+    source_id = GLib.timeout_add_seconds(15, on_timeout)
+    loop.run()
+    if not fired[0]:
+        GLib.source_remove(source_id)
+    if "error" in box:
+        raise box["error"]
+    device = box["device"]
+    wait_call(
+        lambda cb: device.open(Qmi.DeviceOpenFlags.PROXY, 15, None, cb),
+        lambda src, res: device.open_finish(res),
+        20,
+    )
+    client = wait_call(
+        lambda cb: device.allocate_client(
+            Qmi.Service.UIM, Qmi.CID_NONE, 15, None, cb
+        ),
+        lambda src, res: device.allocate_client_finish(res),
+        20,
+    )
+    return device, client
+
+
+def get_usim(client):
+    output = wait_call(
+        lambda cb: client.get_card_status(None, 15, None, cb),
+        lambda src, res: client.get_card_status_finish(res),
+        20,
+    )
+    output.get_result()
+    status = output.get_card_status()
+    gw = int(status.value_card_status_index_gw_primary)
+    found = None
+    for slot, card in enumerate(status.value_card_status_cards_ptr):
+        if int(card.card_state) != CARD_PRESENT:
+            continue
+        for app_index, app in enumerate(card.applications):
+            if int(app.type) != APP_USIM:
+                continue
+            if found is None or gw == ((slot << 8) | app_index):
+                found = (slot, app_index, app)
+    return gw, found
+
+
+def change_session(client, slot, aid):
+    inp = Qmi.MessageUimChangeProvisioningSessionInput.new()
+    inp.set_session_change(SESSION_PRIMARY_GW, True)
+    inp.set_application_information(slot + 1, list(aid))
+    output = wait_call(
+        lambda cb: client.change_provisioning_session(inp, 15, None, cb),
+        lambda src, res: client.change_provisioning_session_finish(res),
+        20,
+    )
+    output.get_result()
+
+
+def subscription_ok(client):
+    inp = Qmi.MessageUimSubscriptionOkInput.new()
+    inp.set_session(Qmi.UimSessionType.PRIMARY_GW_PROVISIONING, [])
+    inp.set_ok_for_subscription(True)
+    output = wait_call(
+        lambda cb: client.subscription_ok(inp, 15, None, cb),
+        lambda src, res: client.subscription_ok_finish(res),
+        20,
+    )
+    output.get_result()
+
+
+def run():
+    activation = Retry()
+    subscription = Retry()
+    last_signature = None
+    device = None
+    client = None
+    open_failures = 0
+    status_failures = 0
+    no_usim_since = None
+
+    while True:
+        if client is None:
+            if not os.path.exists(DEVICE):
+                time.sleep(2)
+                continue
+            try:
+                device, client = open_device()
+                log("UIM client ready")
+                open_failures = 0
+                status_failures = 0
+                last_signature = None
+            except Exception as exc:
+                open_failures += 1
+                if open_failures <= 5 or open_failures % 10 == 0:
+                    log("waiting for UIM transport: %s" % exc)
+                time.sleep(2)
+                continue
+
+        try:
+            gw, usim = get_usim(client)
+        except Exception as exc:
+            status_failures += 1
+            log("card status failed: %s" % exc)
+            if status_failures >= 6:
+                log("reopening UIM client")
+                client = None
+                device = None
+            time.sleep(2)
+            continue
+        status_failures = 0
+
+        if usim is None:
+            if last_signature != "no-usim":
+                log("no present USIM application")
+                last_signature = "no-usim"
+                no_usim_since = time.monotonic()
+            elif time.monotonic() - no_usim_since >= 8:
+                log("no USIM application; exiting")
+                return 1
+            time.sleep(2)
+            continue
+        no_usim_since = None
+
+        slot, app_index, app = usim
+        state = int(app.state)
+        perso = int(app.personalization_state)
+        pin1 = int(app.pin1_state)
+        signature = (state, pin1, perso, gw)
+        if signature != last_signature:
+            log(
+                "USIM slot %u app %u: state=%u PIN1=%u personalization=%u gw=0x%04x"
+                % (slot + 1, app_index, state, pin1, perso, gw)
+            )
+            last_signature = signature
+            activation.reset()
+            subscription.reset()
+
+        if state == APP_READY:
+            log("USIM ready")
+            return 0
+
+        if state in (APP_PIN_REQUIRED, APP_PUK_REQUIRED):
+            log("USIM requires PIN/PUK; leaving unlock to ModemManager")
+            return 1
+
+        if state == APP_DETECTED and gw == SESSION_NONE:
+            aid = bytes(app.application_identifier_value or b"")
+            if not aid:
+                log("USIM without application identifier; cannot activate")
+            elif activation.due("Primary GW USIM activation"):
+                try:
+                    change_session(client, slot, aid)
+                    log("Primary GW USIM activated")
+                except Exception as exc:
+                    log("USIM activation failed: %s" % exc)
+                    activation.failed()
+        elif (
+            gw == ((slot << 8) | app_index)
+            and state == APP_PERSO_CHECK
+            and perso == PERSO_READY
+            and pin1 in (PIN_VERIFIED, PIN_DISABLED)
+        ):
+            if subscription.due("Subscription OK"):
+                try:
+                    subscription_ok(client)
+                    log("Primary GW subscription confirmed")
+                except Exception as exc:
+                    log("Subscription OK failed: %s" % exc)
+                    subscription.failed()
+
+        time.sleep(2)
+
+
+def main():
+    try:
+        return run()
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

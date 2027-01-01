@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# Lumia 930 (nokia-martini): ModemManager GNSS -> Waydroid Android location.
+# Waydroid's Android image has no GNSS HAL; the bridge feeds the modem's NMEA
+# fixes into Android's gps/network test providers while an Android app is in
+# the foreground (Waydroid unfrozen).  See /usr/bin/martini-gps-bridge.
+
+name="Lumia 930 GPS bridge"
+description="Feed Nokia Lumia 930 modem GNSS into Waydroid location"
+
+supervisor=supervise-daemon
+command="/usr/bin/martini-gps-bridge"
+output_log="/var/log/martini-gps.log"
+error_log="/var/log/martini-gps.log"
+respawn_delay=5
+respawn_max=0
+
+depend() {
+	need localmount
+	after modemmanager
+}
+
+start_pre() {
+	touch /var/log/martini-gps.log
+	chmod 644 /var/log/martini-gps.log
+}

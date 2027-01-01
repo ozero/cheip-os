@@ -1,0 +1,44 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] drm/panfrost: expose MT6893 Mali-G77 with the G57-compatible product ID
+
+Mesa 26.3.3 has no separate Mali-G77 panfrost model entry; G77 (Valhall v9)
+is handled by the G57 entries with product IDs PAN_PROD_ID(9, 0, 1) and
+(9, 0, 3). The MT6893 G77 reports raw product ID 0x9080, which the existing
+0x9800 remap still maps to an unknown model, so Mesa rejects the GPU and
+falls back to llvmpipe software rendering. Expose it as 0x9001
+(PAN_PROD_ID(9, 0, 1)) so Mesa uses Panfrost; the kernel still uses its own
+G77 model for features and errata.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz): EGL initializes on
+/dev/dri/renderD128, the shell runs with Panfrost instead of llvmpipe threads
+and load average drops from ~4.8 to ~1.3.
+---
+diff --git a/drivers/gpu/drm/panfrost/panfrost_gpu.c b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+index 32ec0414e..e506846f7 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_gpu.c
++++ b/drivers/gpu/drm/panfrost/panfrost_gpu.c
+@@ -371,16 +371,17 @@ static int panfrost_gpu_init_features(struct panfrost_device *pfdev)
+ 	dev_info(pfdev->base.dev, "mali-%s id 0x%x major 0x%x minor 0x%x status 0x%x",
+ 		 name, gpu_id, major, minor, status);
+ 
+-	/* The in-tree Mesa's model table lacked the MT6893's G77 product ID
+-	 * (0x9080) and rejected it in pan_get_model(), falling back to
+-	 * llvmpipe.  Report the equivalent G77 product encoding (9.8.0) to
+-	 * userspace; the patched Mesa now has a real G77 entry with the same
+-	 * tilebuffer geometry and rate tables as the G57 family.  The kernel
+-	 * keeps using its G77 model above for features and errata.
++	/* The in-tree Mesa 26.3.3 panfrost model table lacks a separate
++	 * Mali-G77 entry; G77 (Valhall v9) is handled by the G57 model
++	 * entries, which use product IDs PAN_PROD_ID(9, 0, 1) / (9, 0, 3).
++	 * The MT6893 G77 reports raw product ID 0x9080 (which maps to an
++	 * unknown 9.0.0 product ID), so expose it to userspace as 0x9001
++	 * (PAN_PROD_ID(9, 0, 1)).  The kernel keeps using its G77 model above
++	 * for features and errata.
+ 	 */
+ 	if (of_machine_is_compatible("mediatek,mt6893") &&
+ 	    pfdev->features.id == 0x9080)
+-		pfdev->features.id = 0x9800;
++		pfdev->features.id = 0x9001;
+ 
+ 	dev_info(pfdev->base.dev, "features: %64pb, issues: %64pb",
+ 		 pfdev->features.hw_features,

@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""s8-sensor-proxy: the Galaxy S8's sensors as net.hadess.SensorProxy.
+
+The sensors sit behind the BCM4774 hub, not in IIO: s8-sensorhubd reads them
+and writes /run/s8-sensors/. Cheip OS (and Linux apps) ask iio-sensor-proxy on
+the system bus; this answers in its place, from those files, and reads them
+only when somebody asks.
+"""
+from gi.repository import Gio, GLib
+
+DIR = "/run/s8-sensors/"
+NAME = "net.hadess.SensorProxy"
+XML = """<node><interface name="net.hadess.SensorProxy">
+<method name="ClaimAccelerometer"/><method name="ReleaseAccelerometer"/>
+<method name="ClaimLight"/><method name="ReleaseLight"/>
+<method name="ClaimProximity"/><method name="ReleaseProximity"/>
+<property name="HasAccelerometer" type="b" access="read"/>
+<property name="AccelerometerOrientation" type="s" access="read"/>
+<property name="AccelerometerTilt" type="s" access="read"/>
+<property name="HasAmbientLight" type="b" access="read"/>
+<property name="LightLevelUnit" type="s" access="read"/>
+<property name="LightLevel" type="d" access="read"/>
+<property name="HasProximity" type="b" access="read"/>
+<property name="ProximityNear" type="b" access="read"/>
+</interface></node>"""
+# the hub daemon names the turn the picture needs (xrandr), the proxy the
+# edge that points up
+UP = {"normal": "normal", "inverted": "bottom-up", "left": "right-up", "right": "left-up"}
+
+
+def words(name):
+    try:
+        with open(DIR + name) as f:
+            return f.read().split()
+    except OSError:
+        return []
+
+
+def accel():
+    try:
+        return [float(v) for v in words("accel")[:3]]
+    except ValueError:
+        return []
+
+
+def orientation():
+    a = accel()
+    if len(a) != 3:
+        return "undefined"
+    x, y, _ = a
+    # lying flat says nothing about the direction (the file keeps the last one)
+    if max(abs(x), abs(y)) < 0.6:
+        return "undefined"
+    if abs(y) >= abs(x):
+        return UP["normal" if y > 0 else "inverted"]
+    return UP["left" if x > 0 else "right"]
+
+
+def get(_c, _s, _p, _i, prop):
+    if prop == "HasAccelerometer":
+        return GLib.Variant("b", bool(words("accel")))
+    if prop == "AccelerometerOrientation":
+        return GLib.Variant("s", orientation())
+    if prop == "AccelerometerTilt":
+        return GLib.Variant("s", "undefined")
+    if prop == "HasAmbientLight":
+        return GLib.Variant("b", bool(words("light")))
+    if prop == "LightLevelUnit":
+        return GLib.Variant("s", "lux")
+    if prop == "LightLevel":
+        w = words("light")
+        return GLib.Variant("d", float(w[0]) if w else 0.0)
+    if prop == "HasProximity":
+        return GLib.Variant("b", bool(words("proximity")))
+    if prop == "ProximityNear":
+        w = words("proximity")
+        return GLib.Variant("b", bool(w) and w[0] != "0")
+    return None
+
+
+def call(_c, _s, _p, _i, _method, _args, inv):
+    inv.return_value(None)
+
+
+loop = GLib.MainLoop()
+Gio.bus_own_name(
+    Gio.BusType.SYSTEM, NAME, Gio.BusNameOwnerFlags.NONE,
+    lambda c, _n: c.register_object("/net/hadess/SensorProxy",
+                                    Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], call, get, None),
+    None, lambda *_: loop.quit())
+loop.run()

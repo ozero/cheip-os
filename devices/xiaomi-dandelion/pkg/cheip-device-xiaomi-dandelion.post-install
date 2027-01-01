@@ -1,0 +1,10 @@
+#!/bin/sh
+# Services in the default runlevel; while an image is built rc-update may not be there yet
+enable() {
+	command -v rc-update >/dev/null 2>&1 && rc-update add "$1" "$2" >/dev/null 2>&1 && return
+	[ -e "/etc/init.d/$1" ] || return 0
+	mkdir -p "/etc/runlevels/$2"; ln -sf "/etc/init.d/$1" "/etc/runlevels/$2/$1"
+}
+for s in cheip-shell networkmanager bluetooth bluealsa cheip-bootcheck local; do enable "$s" default; done
+enable udev sysinit; enable udev-trigger sysinit
+exit 0

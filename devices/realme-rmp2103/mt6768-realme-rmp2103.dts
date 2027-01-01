@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * realme Pad - RMP2103 (MediaTek MT8786 / MT6768 family)
+ *
+ * Built from three real sources:
+ *
+ *   1. the board the tablet shipped with: backups/realme Pad RMP2103/dts/
+ *      fabrica.dts (from dtbo.img), for GPIO numbers and i2c addresses;
+ *   2. the mainline tree mt6768-mainline/linux, branch "cleanup":
+ *      mt6768.dtsi and mt6768-realme-monet.dts (realme C3, same mt6358 PMIC);
+ *   3. the tablet itself, read with root on 2026-12-14.
+ *
+ * Hardware confirmed on the tablet:
+ *   panel     Himax HX83, firmware name "hx83_hdp_dsi_vdo_txd", video mode,
+ *             1200 x 2000 at 60 Hz  (lcd_name= in /proc/cmdline)
+ *   touch     Himax HX83102E (noflash) en SPI2 (driver de fabrica
+ *             "himax,hx83102e_nf"); confirmado en el DT vivo y sysfs de Android
+ *   charger   SGM41510 at i2c5 0x6b, WT6670F PD controller at i2c7 0x37
+ *   PMIC      mt6358, fuel gauge mt6358 (56 mt6358 strings in stock kernel)
+ *   amps      aw881xx at i2c6 0x34..0x37, aw883xx at 0x38..0x41
+ *   wifi/bt   MediaTek MT6631 (no mainline driver)
+ *
+ * What is still a guess is marked TODO. Nothing here is copied from a blob.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include "mt6768.dtsi"
+#include "mt6358.dtsi"
+
+/ {
+	model = "realme Pad (RMP2103)";
+	compatible = "realme,rmp2103", "mediatek,mt6768";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	lk_chosen: chosen {
+		stdout-path = "serial0:921600n8";
+		/* lk exige que exista /chosen/bootargs (assert en bootargs.c:98). */
+		bootargs = "";
+	};
+
+	/* 7100 mAh, the realme Pad's published capacity. TODO: read the real curve
+	 * from the tablet and replace the table below. */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <7100000>;
+		constant-charge-current-max-microamp = <2000000>;
+		constant-charge-voltage-max-microvolt = <4400000>;
+		precharge-current-microamp = <450000>;
+		charge-term-current-microamp = <200000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4450000>;
+		operating-range-celsius = <0 45>;
+		/* TODO: ocv-capacity-table-0 */
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 1 0>;
+	};
+
+	/* Riel LDO va09 de 900 mV, encendido desde el bootloader (stock). */
+	regulator-va09 {
+		compatible = "regulator-fixed";
+		regulator-name = "va09";
+		regulator-min-microvolt = <900000>;
+		regulator-max-microvolt = <900000>;
+		regulator-enable-ramp-delay = <264>;
+		regulator-boot-on;
+	};
+
+	/* LCD 1.8V (gpio_lcd_1v8 = GPIO107): enable del LDO externo. */
+	lcd_1v8: regulator-lcd-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pio 107 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+	};
+};
+
+/*
+ * Display: panel Himax HX83 (hx83_hdp_dsi_vdo_txd), modo video, 1200x2000.
+ * Su entrada esta en panel-himax-hx83102.c, compatible "realme,rmp2103-hx83".
+ *
+ * GPIO de fabrica (fragment@2/panel@*): reset 45, backlight enable 34,
+ * bias + 33, bias - 35, 1v8 107.
+ */
+/* El reloj "hs" de dsi0 lo registra la PHY MIPI-TX (mipi_tx0, dsi-phy@11c80000),
+ * que mt6768.dtsi deja disabled. Sin ella mtk-dsi falla al probar con
+ * "Failed to get hs clock" (-ENOENT). */
+&mipi_tx0 {
+	status = "okay";
+};
+
+&dsi0 {
+	status = "okay";
+
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	panel@0 {
+		/* Himax HX83 (hx83_hdp_dsi_vdo_txd) de fabrica: 1200x2000,
+		 * 4 lanes, RGB888, BURST_VDO_MODE. */
+		compatible = "realme,rmp2103-hx83";
+		reg = <0>;
+
+		/* GPIO45 = reset del panel; el driver lo llama enable-gpios. */
+		enable-gpios = <&pio 45 GPIO_ACTIVE_HIGH>;
+		/* OCP2138 en i2c7 0x3e: +5.5V y -5.5V (GPIO33 y GPIO35). */
+		avdd-supply = <&lcd_vpos>;
+		avee-supply = <&lcd_vneg>;
+		pp1800-supply = <&lcd_1v8>;
+
+		status = "okay";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out>;
+			};
+		};
+	};
+};
+
+
+/* The SoC dtsi leaves the DSI output endpoint empty. Wire it to our panel so
+ * the graph is bidirectional and the display pipeline can be followed. */
+&dsi_out {
+	remote-endpoint = <&panel_in>;
+};
+
+/*
+ * Touch: Himax HX83102E (noflash), TDDI en SPI2 (no es Goodix GT9886).
+ * Confirmado en el kernel de fabrica (nt36523_hx83102-spi.dtsi) y en la
+ * tablet con Android: spi2.0 ata el driver "himax,hx83102e_nf" y
+ * /proc/interrupts muestra "mt-eint 2 Edge touchpanel".
+ * Reset GPIO23, IRQ GPIO2 (activa baja, flanco de bajada), SPI GPIO25-28
+ * (CSB, MO, CLK, MI), 1200x2000, 30x48 canales, 10 MHz.
+ * El driver mainline "himax_hx83102e" carga FW_HX83102E_TXD.bin en la SRAM
+ * (la pieza no tiene flash) y reporta hasta 10 dedos.
+ */
+&spi2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&hxtp_spi_on>;
+	mediatek,pad-select = <0>;
+	status = "okay";
+
+	touch@0 {
+		compatible = "himax,hx83102e_nf";
+		reg = <0>;
+		interrupt-parent = <&pio>;
+		interrupts = <2 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 23 GPIO_ACTIVE_HIGH>;
+		spi-max-frequency = <10000000>;
+		firmware-name = "FW_HX83102E_TXD.bin";
+		touchscreen-size-x = <1200>;
+		touchscreen-size-y = <2000>;
+		touchscreen-inverted-y;
+		touchscreen-inverted-x;
+		status = "okay";
+	};
+};
+
+/*
+ * Charging. Two chips are live on this board and neither has a mainline driver:
+ *   SGM41510  battery charger          i2c5 0x6b  (logs: sgm41510_set_mivr)
+ *   WT6670F   USB PD controller        i2c7 0x37  (logs: wt6670f_dump_register)
+ * The stock tree also declares z350, bq25890h and sy6974 on i2c7, but they stay
+ * silent: they are for other variants of this board.
+ */
+&i2c5 {
+	status = "okay";
+
+	charger@6b {
+		compatible = "sgmicro,sgm41510";	/* TODO: no driver in mainline yet */
+		reg = <0x6b>;
+		interrupt-parent = <&pio>;
+		interrupts = <7 IRQ_TYPE_EDGE_FALLING>;	/* TODO: confirm */
+		monitored-battery = <&battery>;
+		/* Disabled: no driver in mainline, and the IRQ pin is a guess. */
+		status = "disabled";
+	};
+};
+
+&i2c7 {
+	status = "okay";
+
+	usb-pd@37 {
+		compatible = "weltrend,wt6670f";	/* TODO: no driver in mainline yet */
+		reg = <0x37>;
+		status = "disabled";
+	};
+
+	/* Backlight: SGM37604A con HWEN en GPIO34. E63: pinctrl explicito
+	 * para forzar modo GPIO, quitar el pull-down y subir drive a 4 mA. */
+	sgm_backlight: backlight@36 {
+		compatible = "sgmicro,sgm37604a";
+		reg = <0x36>;
+		enable-gpios = <&pio 34 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&sgm_hwen_pins>;
+		status = "okay";
+	};
+
+	/* Bias del panel: OCP2138 en 0x3e, registros como TPS65132.
+	 * El kernel de fabrica escribe 0x14 (selector 20 = 6000000 uV aqui). */
+	lcd_bias: bias@3e {
+		compatible = "orient-chip,ocp2138", "ti,tps65132";
+		reg = <0x3e>;
+		/* Dependencia del driver tps65132; el riel VIN no esta medido. */
+		vin-supply = <&mt6358_vio28_reg>;
+		status = "okay";
+
+		lcd_vpos: outp {
+			regulator-name = "lcd-vpos";
+			regulator-min-microvolt = <6000000>;
+			regulator-max-microvolt = <6000000>;
+			enable-gpios = <&pio 33 GPIO_ACTIVE_HIGH>;
+		};
+
+		lcd_vneg: outn {
+			regulator-name = "lcd-vneg";
+			regulator-min-microvolt = <6000000>;
+			regulator-max-microvolt = <6000000>;
+			enable-gpios = <&pio 35 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+/* Speaker amplifiers: four addresses each for the aw881xx and aw883xx families.
+ * Only one pair is fitted on any given unit. TODO: find out which. */
+&i2c6 {
+	status = "okay";
+
+	speaker-amp@34 {
+		compatible = "awinic,aw881xx";		/* TODO: map to aw88261/aw88399 */
+		reg = <0x34>;
+		status = "disabled";
+	};
+};
+
+/* eMMC, taken from the realme C3 board with the same SoC and PMIC. */
+&mmc0 {
+	bus-width = <8>;
+	max-frequency = <200000000>;
+	cap-mmc-highspeed;
+	mmc-ddr-1_8v;
+	mmc-hs200-1_8v;
+	mmc-hs400-1_8v;
+	cap-mmc-hw-reset;
+	no-sdio;
+	no-sd;
+	non-removable;
+	supports-cqe;
+	hs400-ds-delay = <0x12814>;
+	vmmc-supply = <&mt6358_vemc_reg>;
+	vqmmc-supply = <&mt6358_vio18_reg>;
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc0_default_pins>;
+	pinctrl-1 = <&mmc0_uhs_pins>;
+	status = "okay";
+};
+
+/* Pines del eMMC (MSDC0), copiados de la realme C3 (monet): mismo SoC.
+ * mt6768.dtsi no trae grupos de pines y mtk-sd los pide a gritos
+ * ("Cannot find pinctrl"). El DTB de fabrica usa los mismos grupos
+ * msdc0@default / msdc0@hs400 / msdc0@hs200. */
+&pio {
+	mmc0_default_pins: mmc0-default-pins {
+		pins-clk {
+			pinmux = <PINMUX_GPIO124__FUNC_MSDC0_CLK>;
+			drive-strength = <4>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_MSDC0_DAT3>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_MSDC0_DAT7>,
+				 <PINMUX_GPIO122__FUNC_MSDC0_CMD>;
+			input-enable;
+			drive-strength = <4>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-ds {
+			pinmux = <PINMUX_GPIO131__FUNC_MSDC0_DSL>;
+			drive-strength = <4>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO133__FUNC_MSDC0_RSTB>;
+			drive-strength = <4>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+
+	hxtp_spi_on: hxtp-spi-on {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO25__FUNC_SPI2_CSB>,
+				 <PINMUX_GPIO26__FUNC_SPI2_MO>,
+				 <PINMUX_GPIO27__FUNC_SPI2_CLK>,
+				 <PINMUX_GPIO28__FUNC_SPI2_MI>;
+		};
+	};
+
+	/* E63: pin 34 (HWEN del SGM37604A) en modo GPIO explicito. */
+	sgm_hwen_pins: sgm-hwen-pins {
+		pins-hwen {
+			pinmux = <PINMUX_GPIO34__FUNC_GPIO34>;
+			bias-disable;
+			drive-strength = <4>;
+		};
+	};
+
+	/* CONSYS: el DTS de fabrica usa consys_default (vacio) y GPS LNA en
+	 * GPIO91 (gpslna@0/1/2). */
+	consys_pins_default: consys-default-pins {
+	};
+
+	gpslna_pins_init: gpslna-pins-init {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO91__FUNC_GPIO91>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	gpslna_pins_oh: gpslna-pins-oh {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO91__FUNC_GPIO91>;
+			output-high;
+		};
+	};
+
+	gpslna_pins_ol: gpslna-pins-ol {
+		pins-cmd-dat {
+			pinmux = <PINMUX_GPIO91__FUNC_GPIO91>;
+			output-low;
+		};
+	};
+
+	mmc0_uhs_pins: mmc0-uhs-pins {
+		pins-clk {
+			pinmux = <PINMUX_GPIO124__FUNC_MSDC0_CLK>;
+			drive-strength = <6>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-cmd {
+			pinmux = <PINMUX_GPIO122__FUNC_MSDC0_CMD>;
+			drive-strength = <4>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+			input-enable;
+		};
+
+		pins-dat {
+			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_MSDC0_DAT3>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_MSDC0_DAT7>;
+			input-enable;
+			drive-strength = <6>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+
+		pins-ds {
+			pinmux = <PINMUX_GPIO131__FUNC_MSDC0_DSL>;
+			drive-strength = <6>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-rst {
+			pinmux = <PINMUX_GPIO133__FUNC_MSDC0_RSTB>;
+			drive-strength = <4>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+};
+
+/* microSD, if the tray is fitted. TODO: confirm the card detect pin. */
+&mmc1 {
+	bus-width = <4>;
+	max-frequency = <200000000>;
+	cap-sd-highspeed;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	no-mmc;
+	no-sdio;
+	vmmc-supply = <&mt6358_vmch_reg>;
+	vqmmc-supply = <&mt6358_vmc_reg>;
+	status = "disabled";	/* enable once the detect pin is known */
+};
+
+/* mmsys: sin vcore-supply. El ATF de esta tablet no atiende el SMC de DVFSRC
+ * (init devuelve -1). El parche 0003 de mtk-dvfsrc deja probar al driver igual
+ * (para que exista el interconnect emi de ovl), pero dvfsrc-vcore no regula de
+ * verdad; mmsys no usa esa fuente, y sin la dependencia registra clk-mt6768-mm
+ * y el dominio de energia MM (power-domain@2) encuentra sus relojes. */
+&mmsys {
+	/delete-property/ vcore-supply;
+};
+
+/* El dominio de energia CONN necesita sus 3 relojes (MD2 32K/26M y el gate
+ * PMIC_CONN de infracfg). Sin ellos el dominio enciende pero el subsistema
+ * CONN no responde (chip id leido como 0). Tomado del DTSO de
+ * mt6768-mainline/connsys. */
+&spm {
+	power-domain@MT6768_POWER_DOMAIN_CONN {
+		clocks = <&topckgen CLK_TOP_MD2_32K>,
+			 <&topckgen CLK_TOP_MD2_26M>,
+			 <&infracfg_ao CLK_INFRA_PMIC_CONN>;
+		clock-names = "conn", "conn1", "pmic";
+	};
+};
+
+&mfg {
+	domain-supply = <&mt6358_vgpu_reg>;
+};
+
+&mfg_async {
+	domain-supply = <&mt6358_vsram_gpu_reg>;
+};
+
+&mt6358gauge {
+	io-channels = <&pmic_adc MT6358_AUXADC_BATADC>;
+	io-channel-names = "voltage";
+	monitored-battery = <&battery>;
+	shunt-resistor-micro-ohms = <5000>;
+	status = "okay";
+};
+
+&mt6358keys {
+	mediatek,long-press-mode = <1>;
+	power-off-time-sec = <0>;
+
+	home {
+		linux,keycodes = <KEY_VOLUMEUP>;
+	};
+};
+
+/* PMIC rails that must stay up, copied from the realme C3 board. */
+&mt6358_vaux18_reg {
+	regulator-always-on;
+};
+
+&mt6358_vbif28_reg {
+	regulator-always-on;
+};
+
+&mt6358_vdram2_reg {
+	regulator-always-on;
+};
+
+&mt6358_vio28_reg {
+	regulator-always-on;
+};
+
+&mt6358_vgpu_reg {
+	regulator-min-microvolt = <612500>;
+	regulator-max-microvolt = <950000>;
+	regulator-coupled-with = <&mt6358_vsram_gpu_reg>;
+	regulator-coupled-max-spread = <100000>;
+};
+
+&mt6358_vsram_gpu_reg {
+	regulator-min-microvolt = <850000>;
+	regulator-max-microvolt = <1050000>;
+	regulator-coupled-with = <&mt6358_vgpu_reg>;
+	regulator-coupled-max-spread = <100000>;
+};
+
+&mt6358regulator {
+	vs1-ldo1-supply = <&mt6358_vs1_reg>;
+	vs2-ldo1-supply = <&mt6358_vdram1_reg>;
+	vs2-ldo2-supply = <&mt6358_vs2_reg>;
+	vs2-ldo3-supply = <&mt6358_vs2_reg>;
+	vs2-ldo4-supply = <&mt6358_vs2_reg>;
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&usb {
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+&u2phy {
+	status = "okay";
+};
+
+/* PMIC mt6358: interrupcion por el GPIO 144 (pio 0x90), como en el DTB de
+ * fabrica y en la realme C3 (mismo PMIC). Sin esto el mt6397 falla al probar
+ * ("IRQ index 0 not found") y el codec revienta con NULL. */
+&pmic {
+	interrupts-extended = <&pio 144 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+/* Codec de audio mt6358: no se usa aun, desactivado. */
+&mt6358codec {
+	status = "disabled";
+};
+
+
+/* Conectividad MT6631/CONSYS (port mainline de los drivers de RMP6768).
+ * Valores tomados del DT vivo de la tablet y del DTS de fabrica. */
+&soc {
+	btif@1100c000 {
+		compatible = "mediatek,btif";
+		reg = <0 0x1100c000 0 0x1000>,
+		      <0 0x11000b80 0 0x80>,
+		      <0 0x11000c00 0 0x80>;
+		interrupts = <GIC_SPI 133 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 115 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 141 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&infracfg_ao CLK_INFRA_BTIF>,
+			 <&infracfg_ao CLK_INFRA_AP_DMA>;
+		clock-names = "btifc", "apdmac";
+		status = "okay";
+	};
+
+	consys@18002000 {
+		compatible = "mediatek,mt6768-consys";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		reg = <0 0x18002000 0 0x1000>,
+		      <0 0x10007000 0 0x0100>,
+		      <0 0x10001000 0 0x1000>,
+		      <0 0x10006000 0 0x1000>,
+		      <0 0x18007000 0 0x1000>,
+		      <0 0x180b1000 0 0x1000>,
+		      <0 0x180a3000 0 0x1000>,
+		      <0 0x180a5000 0 0x800>,
+		      <0 0x180c1000 0 0x1000>,
+		      <0 0x18004000 0 0x1000>;
+		interrupts = <GIC_SPI 284 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 78 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_SPI 287 IRQ_TYPE_EDGE_RISING>;
+		power-domains = <&spm MT6768_POWER_DOMAIN_CONN>;
+		vcn18-supply = <&mt6358_vcn18_reg>;
+		vcn28-supply = <&mt6358_vcn28_reg>;
+		vcn33_bt-supply = <&mt6358_vcn33_reg>;
+		vcn33_wifi-supply = <&mt6358_vcn33_reg>;
+		memory-region = <&consys_mem>;
+		pmic = <&pmic>;
+		pinctrl-names = "default", "gps_lna_state_init",
+				"gps_lna_state_oh", "gps_lna_state_ol";
+		pinctrl-0 = <&consys_pins_default>;
+		pinctrl-1 = <&gpslna_pins_init>;
+		pinctrl-2 = <&gpslna_pins_oh>;
+		pinctrl-3 = <&gpslna_pins_ol>;
+		wifi_ant_swap_gpio = <&pio 108 0>;
+		status = "okay";
+	};
+
+	wifi@18000000 {
+		compatible = "mediatek,wifi";
+		reg = <0 0x18000000 0 0x100000>;
+		interrupts = <GIC_SPI 285 IRQ_TYPE_LEVEL_LOW>;
+		memory-region = <&wifi_mem>;
+		status = "okay";
+	};
+};
+
+/* Nodos y /__symbols__ que lk necesita para aplicar el overlay dtbo. */
+#include "mt6768-realme-rmp2103-lk-compat.dtsi"
+
+&{/reserved-memory} {
+	/* El kernel exige ranges aqui (__reserved_mem_check_root); sin el
+	 * ignora todo /reserved-memory y deja sin memoria a consys y wifi. */
+	ranges;
+
+	consys_mem: consys-reserve-memory {
+		compatible = "mediatek,consys-reserve-memory";
+		no-map;
+		size = <0 0x400000>;
+		alignment = <0 0x1000000>;
+		alloc-ranges = <0 0x40000000 0 0x80000000>;
+	};
+
+	wifi_mem: wifi-reserve-memory {
+		compatible = "shared-dma-pool";
+		no-map;
+		size = <0 0x300000>;
+		alignment = <0 0x1000000>;
+		alloc-ranges = <0 0x40000000 0 0x80000000>;
+	};
+};
+
+/* pstore/ramoops: NO se declara aqui. lk ya reserva el, la direccion
+ * 0x4d010000 (0xe0000 bytes) como "pstore" y su chequeo de conflictos
+ * (reserved_memory_conflict_check) es fatal si el DTB la repite.
+ * Registro de logs por pstore_blk a la particion expdb (cmdline). */
+
+/* E101: suministros de CPU y CCI para que probe mediatek-cpufreq
+ * (igual que mt6768-xiaomi-merlin.dts). cluster0 (A55) usa vproc12;
+ * cluster1 (A75) usa vproc11. */
+&cci {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu0 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu1 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu2 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu3 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu4 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu5 {
+	proc-supply = <&mt6358_vproc12_reg>;
+};
+
+&cpu6 {
+	proc-supply = <&mt6358_vproc11_reg>;
+};
+
+&cpu7 {
+	proc-supply = <&mt6358_vproc11_reg>;
+};
+
+/* E102: GPU Mali-G52 con Panfrost. Suministro vgpu del mt6358 (como merlin). */
+&gpu {
+	mali-supply = <&mt6358_vgpu_reg>;
+	status = "okay";
+};

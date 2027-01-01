@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheip OS Lumia 930 port <cheip@localhost>
+Date: Mon, 28 Dec 2026 17:00:00 +0100
+Subject: [PATCH] drm/panel: nokia-martini: move panel off DCS commands to disable()
+
+With prepare_prev_first set, DRM calls martini_panel_unprepare() after the
+display controller timing engine has been stopped and before the DSI host
+bridge post_disable() resets the video engine.  Sending SET_DISPLAY_OFF
+(0x28) and ENTER_SLEEP from unprepare() therefore times out on every
+suspend:
+  msm_dsi fd922800.dsi: [drm:dsi_cmds2buf_tx] *ERROR* wait for video done timed out
+  dsi_cmds2buf_tx: cmd dma tx failed, type=0x5, data0=0x28, len=4, ret=-110
+  panel-nokia-martini: sending DCS SET_DISPLAY_OFF failed: -110
+  panel-nokia-martini: panel sleep failed: -110
+
+Move the off/sleep commands into a new disable() callback so they execute
+while the DSI link is still active, and keep prepare()/unprepare() for the
+panel init and reset GPIO.  Same fix as the upstream visionox-rm69299
+panel change.
+
+--- a/drivers/gpu/drm/panel/panel-nokia-martini.c
++++ b/drivers/gpu/drm/panel/panel-nokia-martini.c
+@@ -113,43 +113,6 @@
+ 	return 0;
+ }
+ 
+-static int martini_panel_unprepare(struct drm_panel *panel)
+-{
+-	struct nokia_martini_panel *ctx = to_nokia_martini_panel(panel);
+-	int ret;
+-
+-	ctx->prepared = false;
+-	cancel_delayed_work_sync(&ctx->bl_work);
+-
+-	ret = martini_panel_off(ctx);
+-	if (ret < 0)
+-		dev_err(&ctx->dsi->dev, "panel sleep failed: %d\n", ret);
+-
+-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+-
+-	return 0;
+-}
+-
+-static int martini_panel_prepare(struct drm_panel *panel)
+-{
+-	struct nokia_martini_panel *ctx = to_nokia_martini_panel(panel);
+-	int ret;
+-
+-	cancel_delayed_work_sync(&ctx->bl_work);
+-	martini_panel_reset(ctx);
+-
+-	ret = martini_panel_on(ctx);
+-	if (ret < 0) {
+-		dev_err(&ctx->dsi->dev, "panel init failed: %d\n", ret);
+-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+-		return ret;
+-	}
+-
+-	ctx->prepared = true;
+-
+-	return 0;
+-}
+-
+ static int martini_panel_disable(struct drm_panel *panel)
+ {
+ 	struct nokia_martini_panel *ctx = to_nokia_martini_panel(panel);
+@@ -208,6 +171,7 @@
+ 
+ static const struct drm_panel_funcs martini_panel_funcs = {
+ 	.prepare = martini_panel_prepare,
++	.disable = martini_panel_disable,
+ 	.unprepare = martini_panel_unprepare,
+ 	.get_modes = martini_panel_get_modes,
+ };

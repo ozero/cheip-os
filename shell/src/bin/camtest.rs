@@ -40,7 +40,7 @@ fn main() {
             Err(e) => println!("cam{i} preview failed: {e}"),
         }
         let t = Instant::now();
-        match Still::grab_rgb(cam, 8) {
+        match Still::grab_rgb(cam, 8, false) {
             Ok((w, h, d)) => {
                 let grabbed = t.elapsed().as_secs_f32();
                 let dst = out.join(format!("camtest-still{i}.jpg"));

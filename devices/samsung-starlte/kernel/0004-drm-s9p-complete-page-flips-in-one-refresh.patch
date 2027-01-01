@@ -1,0 +1,56 @@
+From 44f1f638f70c2c140d7acf58710862c57e4a6522 Mon Sep 17 00:00:00 2001
+From: Ometh Abeyrathne <ometha12@gmail.com>
+Date: Sat, 26 Dec 2026 22:02:00 +0000
+Subject: [PATCH 4/7] drm/s9p: complete page flips in one refresh
+
+A flip programmed the new scanout address, waited for DECON to latch
+it at the next TE edge, and only then armed the vblank event for the
+next frame start: every flip took two refreshes (about 28 fps at 60 Hz
+with 3 ms rendering). The latch is the moment the flip took effect, so
+send the flip-done event immediately once the wait saw it. The wait
+stays, so the previous framebuffer is not released while DECON reads it.
+
+Source: ztOS/bigOS kernel/patch-decon-flip.py (author: Ometh Abeyrathne)
+Licence: GPL-2.0-only
+---
+ drivers/gpu/drm/s9p/s9p-decon.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/s9p/s9p-decon.c b/drivers/gpu/drm/s9p/s9p-decon.c
+index 67faaf109..ec9327ecd 100644
+--- a/drivers/gpu/drm/s9p/s9p-decon.c
++++ b/drivers/gpu/drm/s9p/s9p-decon.c
+@@ -740,6 +740,7 @@ static void s9p_decon_pipe_update(struct drm_simple_display_pipe *pipe,
+ 	struct drm_crtc *crtc = &pipe->crtc;
+ 	struct drm_gem_dma_object *obj;
+ 	struct drm_framebuffer *fb = pipe->plane.state->fb;
++	bool latched = false;
+ 
+ 	if (fb && priv->enabled) {
+ 		if (s9p_wait_shadow_idle(priv)) {
+@@ -765,6 +766,8 @@ static void s9p_decon_pipe_update(struct drm_simple_display_pipe *pipe,
+ 			if (s9p_wait_shadow_idle(priv))
+ 				drm_err_ratelimited(&priv->drm,
+ 					"flip did not latch within 50 ms\n");
++			else
++				latched = true;	/* zboot: flip latched */
+ 		}
+ 	}
+ 
+@@ -772,7 +775,12 @@ static void s9p_decon_pipe_update(struct drm_simple_display_pipe *pipe,
+ 		unsigned long flags;
+ 
+ 		spin_lock_irqsave(&crtc->dev->event_lock, flags);
+-		if (crtc->state->active &&
++		/*
++		 * A flip that has latched is on screen now: the TE edge the
++		 * wait above saw is this frame's start. Arming the event
++		 * instead would report it one refresh late, every time.
++		 */
++		if (!latched && crtc->state->active &&
+ 		    drm_crtc_vblank_get(crtc) == 0)
+ 			drm_crtc_arm_vblank_event(crtc, crtc->state->event);
+ 		else
+-- 
+2.53.0
+

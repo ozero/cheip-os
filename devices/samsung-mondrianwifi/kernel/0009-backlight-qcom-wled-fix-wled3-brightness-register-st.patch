@@ -1,0 +1,27 @@
+From 9bb44eab4a9a11243195948cdf2e6d3e51538961 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:05 +0100
+Subject: [PATCH 09/46] backlight qcom wled fix wled3 brightness register
+ stride
+
+Taken from MahanHD/postmarketos-amami patches/0013-backlight-qcom-wled-fix-wled3-brightness-register-stride.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/video/backlight/qcom-wled.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/video/backlight/qcom-wled.c b/drivers/video/backlight/qcom-wled.c
+index a63bb42c8..d2a49f198 100644
+--- a/drivers/video/backlight/qcom-wled.c
++++ b/drivers/video/backlight/qcom-wled.c
+@@ -59,7 +59,7 @@
+ #define  WLED3_SINK_REG_CURR_SINK_SHFT			5
+ 
+ /* WLED3 specific per-'string' registers below */
+-#define WLED3_SINK_REG_BRIGHT(n)			(0x40 + n)
++#define WLED3_SINK_REG_BRIGHT(n)			(0x40 + (n * 2))
+ 
+ #define WLED3_SINK_REG_STR_MOD_EN(n)			(0x60 + (n * 0x10))
+ #define  WLED3_SINK_REG_STR_MOD_MASK			BIT(7)
+-- 
+2.56.1
+

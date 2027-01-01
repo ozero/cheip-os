@@ -1,0 +1,56 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] mediatek: wlan: do not arm the WiFi host IRQ as a wakeup source
+
+The MT6893 WiFi AXI glue enables IRQ wake on both host interrupt lines
+at request_irq time.  During the first s2idle suspend the still-running
+firmware asserts the wlan0 IRQ and the PM core treats it as a hard
+wakeup, aborting suspend before it can sleep.  WoW is not implemented
+for this driver yet, so arming the IRQ as a system wakeup source only
+prevents suspend; RTC and the MT6358 PMIC keys wake the phone instead.
+Normal interrupt handling is unchanged.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz): with the WiFi associated,
+s2idle with an RTC wakealarm sleeps the full requested interval, wakes
+on the RTC alarm and WiFi passes traffic again after resume.  The PMIC
+power key also wakes it from s2idle.
+---
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/hif/axi/axi.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/hif/axi/axi.c
+index a1d66d614..8f01d96ff 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/hif/axi/axi.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/hif/axi/axi.c
+@@ -1155,7 +1155,7 @@ int32_t glBusSetIrq(void *pvData, void *pfnIsr, void *pvCookie)
+ #ifdef CONFIG_OF
+ 	struct device_node *node = NULL;
+ #endif
+-	int ret = 0, en_wake_ret = 0;
++	int ret = 0;
+ 
+ 	ASSERT(pvData);
+ 	if (!pvData)
+@@ -1197,10 +1197,10 @@ int32_t glBusSetIrq(void *pvData, void *pfnIsr, void *pvCookie)
+ 				prHifInfo->u4IrqId, ret);
+ 		goto exit;
+ 	}
+-	en_wake_ret = enable_irq_wake(prHifInfo->u4IrqId);
+-	if (en_wake_ret)
+-		DBGLOG(INIT, INFO, "enable_irq_wake(%u) ERROR(%d)\n",
+-				prHifInfo->u4IrqId, en_wake_ret);
++	/* Do not arm the host WiFi IRQ as a system wakeup source: the
++	 * firmware keeps the line asserted during s2idle and immediately
++	 * aborts suspend.  WoW is not implemented yet; RTC/power keys wake.
++	 */
+ #if (CFG_SUPPORT_CONNINFRA == 1)
+ 	ret = request_threaded_irq(prHifInfo->u4IrqId_1,
+ 		mtk_sw_int_top_handler,
+@@ -1214,10 +1214,7 @@ int32_t glBusSetIrq(void *pvData, void *pfnIsr, void *pvCookie)
+ 		goto exit;
+ 	}
+ 
+-	en_wake_ret = enable_irq_wake(prHifInfo->u4IrqId_1);
+-	if (en_wake_ret)
+-		DBGLOG(INIT, INFO, "enable_irq_wake(%u) ERROR(%d)\n",
+-				prHifInfo->u4IrqId_1, en_wake_ret);
++	/* See above: keep the WiFi IRQ out of the wakeup path until WoW. */
+ #endif
+ 
+ exit:

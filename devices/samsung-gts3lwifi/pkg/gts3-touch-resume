@@ -1,0 +1,15 @@
+#!/bin/sh
+# Helper to unbind/rebind rmi4_i2c after resume to clear a stuck touch grab.
+# Mirrors gts3lwifi-mainline/pmaports/device-samsung-gts3lwifi/gts3-touch-resume.
+DRV=/sys/bus/i2c/drivers/rmi4_i2c
+[ -d "$DRV" ] || exit 0
+for L in "$DRV"/*; do
+	N=${L##*/}
+	case "$N" in
+	bind|unbind|uevent|module|new_device|delete_device) continue ;;
+	esac
+	[ -L "$L" ] || continue
+	echo "$N" > "$DRV/unbind" 2>/dev/null || true
+	echo "$N" > "$DRV/bind" 2>/dev/null || true
+done
+exit 0

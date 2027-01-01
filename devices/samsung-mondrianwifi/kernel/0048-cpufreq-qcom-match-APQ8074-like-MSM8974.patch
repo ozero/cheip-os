@@ -1,0 +1,57 @@
+From 641860ba856a762aae3e63ea05bc54f97ba4d9d3 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 20:37:03 +0100
+Subject: [PATCH] cpufreq: qcom: match APQ8074 like MSM8974
+
+APQ8074 boards (e.g. Samsung SM-T320) only carry "qcom,apq8074" as SoC
+compatible. qcom-cpufreq-nvmem did not bind, so no supported-hw mask was
+set and the Krait OPP table came up empty ("no supported OPPs"), leaving
+the CPUs at the bootloader clock. Match apq8074 in qcom-cpufreq-nvmem, the
+cpufreq-dt-platdev blocklist and the sensor registry driver.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/cpufreq/cpufreq-dt-platdev.c | 1 +
+ drivers/cpufreq/qcom-cpufreq-nvmem.c | 1 +
+ drivers/soc/qcom/qcom_sns_reg.c      | 1 +
+ 3 files changed, 3 insertions(+)
+
+diff --git a/drivers/cpufreq/cpufreq-dt-platdev.c b/drivers/cpufreq/cpufreq-dt-platdev.c
+index a010da0f6..baedb5a47 100644
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -195,6 +195,7 @@ static const struct of_device_id blocklist[] __initconst = {
+ 	{ .compatible = "qcom,ipq8074", },
+ 	{ .compatible = "qcom,ipq9574", },
+ 	{ .compatible = "qcom,apq8064", },
++	{ .compatible = "qcom,apq8074", },
+ 	{ .compatible = "qcom,msm8974", },
+ 	{ .compatible = "qcom,msm8960", },
+ 
+diff --git a/drivers/cpufreq/qcom-cpufreq-nvmem.c b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+index 54f811710..2c6e0e391 100644
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -595,6 +595,7 @@ static const struct of_device_id qcom_cpufreq_match_list[] __initconst __maybe_u
+ 	{ .compatible = "qcom,ipq8064", .data = &match_data_ipq8064 },
+ 	{ .compatible = "qcom,ipq8074", .data = &match_data_ipq8074 },
+ 	{ .compatible = "qcom,apq8064", .data = &match_data_krait },
++	{ .compatible = "qcom,apq8074", .data = &match_data_krait },
+ 	{ .compatible = "qcom,ipq9574", .data = &match_data_kryo },
+ 	{ .compatible = "qcom,msm8974", .data = &match_data_krait },
+ 	{ .compatible = "qcom,msm8960", .data = &match_data_krait },
+diff --git a/drivers/soc/qcom/qcom_sns_reg.c b/drivers/soc/qcom/qcom_sns_reg.c
+index dfb81b972..ad8771c8f 100644
+--- a/drivers/soc/qcom/qcom_sns_reg.c
++++ b/drivers/soc/qcom/qcom_sns_reg.c
+@@ -211,6 +211,7 @@ static const struct of_device_id sns_reg_supported_socs[] __maybe_unused = {
+ 	{ .compatible = "qcom,msm8937", .data = &sns_reg_target_adsp, },
+ 	{ .compatible = "qcom,msm8940", .data = &sns_reg_target_adsp, },
+ 	{ .compatible = "qcom,msm8953", .data = &sns_reg_target_adsp, },
++	{ .compatible = "qcom,apq8074", .data = &sns_reg_target_adsp, }, /* untested */
+ 	{ .compatible = "qcom,msm8974", .data = &sns_reg_target_adsp, }, /* untested */
+ 	{ .compatible = "qcom,msm8996", .data = &sns_reg_target_slpi, },
+ 	{ .compatible = "qcom,msm8998", .data = &sns_reg_target_slpi, }, /* untested */
+-- 
+2.56.1
+

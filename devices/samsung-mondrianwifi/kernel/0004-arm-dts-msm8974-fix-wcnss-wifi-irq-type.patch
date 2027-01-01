@@ -1,0 +1,28 @@
+From 92bb82bf1bda29825b701e8d357ab836db7c26e7 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:04 +0100
+Subject: [PATCH 04/46] arm dts msm8974 fix wcnss wifi irq type
+
+Taken from MahanHD/postmarketos-amami patches/0008-arm-dts-msm8974-fix-wcnss-wifi-irq-type.patch (Xperia Z1 Compact, msm8974).
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 95be1d2e2..445f01f2e 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -813,8 +813,8 @@ bluetooth {
+ 					wifi {
+ 						compatible = "qcom,wcnss-wlan";
+ 
+-						interrupts = <GIC_SPI 145 IRQ_TYPE_EDGE_RISING>,
+-							     <GIC_SPI 146 IRQ_TYPE_EDGE_RISING>;
++						interrupts = <GIC_SPI 145 IRQ_TYPE_LEVEL_HIGH>,
++							     <GIC_SPI 146 IRQ_TYPE_LEVEL_HIGH>;
+ 						interrupt-names = "tx", "rx";
+ 
+ 						qcom,smem-states = <&apps_smsm 10>, <&apps_smsm 9>;
+-- 
+2.56.1
+

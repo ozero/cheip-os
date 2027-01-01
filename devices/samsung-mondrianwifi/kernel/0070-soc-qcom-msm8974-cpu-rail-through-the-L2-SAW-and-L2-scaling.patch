@@ -1,0 +1,730 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] soc: qcom: msm8974: drive the cpu rail through the L2 SAW and scale L2
+
+CPU up to 2265.6 MHz, L2 up to 1728 MHz. SAW and L2 parts taken from RobLymm/xperia-sirius-linux.
+---
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 66de24ebd..56151d78e 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -296,10 +296,8 @@ &cpu3 {
+  * opp-microvolt, the highest any bin needs at each rate, covers a bin
+  * stock has no table for. Each is the least the cores need at that rate:
+  * stock runs them in BHS mode, straight off VDD_APC, at these voltages.
+- * vdd_apc is fixed at 900mV, and the OPP core drops every rate whose
+- * voltage it does not cover: the SM-T320 (speed1-pvs2-v0, read from qfprom)
+- * runs to 1497.6MHz (885mV), matching Samsung's own downstream table for
+- * that bin. The rest, up to 2265.6MHz at 1.025V, needs control of the rail.
++ * The SM-T320 (speed1-pvs2-v0, read from qfprom) runs to 2265.6MHz at
++ * 1.025V, matching Samsung's own downstream table for that bin.
+  */
+ &cpu_opp_table {
+ 	opp-300000000 {
+@@ -722,25 +720,169 @@ opp-1497600000 {
+ 		opp-microvolt-speed2-pvs5-v0 = <880000 880000 1100000>;
+ 		opp-microvolt-speed2-pvs6-v0 = <870000 870000 1100000>;
+ 	};
++
++	opp-1574400000 {
++		opp-hz = /bits/ 64 <1574400000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <940000 940000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <940000 940000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <920000 920000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <900000 900000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <870000 870000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <855000 855000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <845000 845000 1100000>;
++	};
++
++	opp-1651200000 {
++		opp-hz = /bits/ 64 <1651200000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <955000 955000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <955000 955000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <935000 935000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <915000 915000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <900000 900000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <865000 865000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <850000 850000 1100000>;
++	};
++
++	opp-1728000000 {
++		opp-hz = /bits/ 64 <1728000000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <970000 970000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <970000 970000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <950000 950000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <930000 930000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <860000 860000 1100000>;
++	};
++
++	opp-1804800000 {
++		opp-hz = /bits/ 64 <1804800000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <985000 985000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <985000 985000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <965000 965000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <945000 945000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <925000 925000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <905000 905000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <870000 870000 1100000>;
++	};
++
++	opp-1881600000 {
++		opp-hz = /bits/ 64 <1881600000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <1000000 1000000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <1000000 1000000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <980000 980000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <955000 955000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <935000 935000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <915000 915000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <880000 880000 1100000>;
++	};
++
++	opp-1958400000 {
++		opp-hz = /bits/ 64 <1958400000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <1015000 1015000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <1015000 1015000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <995000 995000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <970000 970000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <945000 945000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <925000 925000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <905000 905000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <890000 890000 1100000>;
++	};
++
++	opp-2035200000 {
++		opp-hz = /bits/ 64 <2035200000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <1030000 1030000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <1030000 1030000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <1005000 1005000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <980000 980000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <960000 960000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <935000 935000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <915000 915000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <895000 895000 1100000>;
++	};
++
++	opp-2112000000 {
++		opp-hz = /bits/ 64 <2112000000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <1045000 1045000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <1045000 1045000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <1020000 1020000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <995000 995000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <970000 970000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <950000 950000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <930000 930000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <905000 905000 1100000>;
++	};
++
++	opp-2188800000 {
++		opp-hz = /bits/ 64 <2188800000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <1060000 1060000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <1060000 1060000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <1035000 1035000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <1010000 1010000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <985000 985000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <960000 960000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <940000 940000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <915000 915000 1100000>;
++	};
++
++	opp-2265600000 {
++		opp-hz = /bits/ 64 <2265600000>;
++		opp-supported-hw = <0x2>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <1075000 1075000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <1075000 1075000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <1050000 1050000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <1025000 1025000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <1000000 1000000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <975000 975000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <950000 950000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <925000 925000 1100000>;
++	};
+ };
+ 
+-&pm8841_1 {
+-	regulators {
+-		compatible = "qcom,pm8841-regulators";
++/*
++ * The HFPLLs need VDD_DIG (CX) at super turbo above 1996.8MHz. A constant
++ * vote, all four share the rail.
++ */
++&hfpll0 {
++	power-domains = <&rpmpd MSM8974_VDDCX_AO>;
++	required-opps = <&rpmpd_opp_super_turbo>;
++};
+ 
+-		/*
+-		 * VDD_APC, the Krait rail: s5 leads s6-s8. Stock sets it through
+-		 * the L2 SAW (msm_spm_set_vdd()); nothing here can do that yet,
+-		 * so it is held at the 900mV the bootloader leaves it at
+-		 * (CORE_VOLTAGE_BOOTUP in stock's krait-regulator.c; the SM-T320's
+-		 * pm8841 s5 voltage register reads 0xb4 = 900mV under lk2nd too).
+-		 */
+-		vdd_apc: s5 {
+-			regulator-min-microvolt = <900000>;
+-			regulator-max-microvolt = <900000>;
+-			regulator-always-on;
+-			regulator-boot-on;
+-		};
++/*
++ * VDD_APC, the Krait rail: pm8841 s5-s8 ganged, set through the L2 SAW like
++ * downstream does. Never below the 900mV the bootloader leaves it at; the
++ * ceiling is what Samsung's table needs for this bin at 2265.6MHz.
++ */
++&saw_l2 {
++	vdd_apc: regulator {
++		regulator-name = "vdd_apc";
++		regulator-min-microvolt = <900000>;
++		regulator-max-microvolt = <1025000>;
++		regulator-always-on;
++		regulator-boot-on;
+ 	};
+ };
+ 
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index a8a2fde97..a4078a287 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -508,6 +508,91 @@ wcnss_smsm: wcnss@7 {
+ 		};
+ 	};
+ 
++	/*
++	 * The L2 cache clock follows the fastest core, as in Qualcomm's
++	 * msm-cpufreq table for this SoC (second column of qcom,cpufreq-table
++	 * in Sony's Xperia Z2 tree). The cache sits on the CX rail; each rate's
++	 * corner comes from qcom,l2-fmax in the same tree: up to 576 MHz at
++	 * SVS_SOC, up to 1036.8 MHz at NORMAL, up to 1728 MHz at SUPER_TURBO.
++	 */
++	l2-cache-scaling {
++		compatible = "qcom,msm8974-krait-l2";
++		clocks = <&kraitcc 4>;
++		clock-names = "l2";
++		power-domains = <&rpmpd MSM8974_VDDCX_AO>;
++		operating-points-v2 = <&l2_opp_table>;
++		qcom,cpu-l2-khz = <300000 300000>,
++				  <422400 422400>,
++				  <652800 499200>,
++				  <729600 576000>,
++				  <960000 960000>,
++				  <1036800 1036800>,
++				  <1267200 1267200>,
++				  <1497600 1497600>,
++				  <1574400 1574400>,
++				  <1728000 1651200>,
++				  <1958400 1728000>;
++
++		l2_opp_table: opp-table {
++			compatible = "operating-points-v2";
++
++			opp-300000000 {
++				opp-hz = /bits/ 64 <300000000>;
++				required-opps = <&rpmpd_opp_svs_soc>;
++			};
++
++			opp-422400000 {
++				opp-hz = /bits/ 64 <422400000>;
++				required-opps = <&rpmpd_opp_svs_soc>;
++			};
++
++			opp-499200000 {
++				opp-hz = /bits/ 64 <499200000>;
++				required-opps = <&rpmpd_opp_svs_soc>;
++			};
++
++			opp-576000000 {
++				opp-hz = /bits/ 64 <576000000>;
++				required-opps = <&rpmpd_opp_svs_soc>;
++			};
++
++			opp-960000000 {
++				opp-hz = /bits/ 64 <960000000>;
++				required-opps = <&rpmpd_opp_nom>;
++			};
++
++			opp-1036800000 {
++				opp-hz = /bits/ 64 <1036800000>;
++				required-opps = <&rpmpd_opp_nom>;
++			};
++
++			opp-1267200000 {
++				opp-hz = /bits/ 64 <1267200000>;
++				required-opps = <&rpmpd_opp_super_turbo>;
++			};
++
++			opp-1497600000 {
++				opp-hz = /bits/ 64 <1497600000>;
++				required-opps = <&rpmpd_opp_super_turbo>;
++			};
++
++			opp-1574400000 {
++				opp-hz = /bits/ 64 <1574400000>;
++				required-opps = <&rpmpd_opp_super_turbo>;
++			};
++
++			opp-1651200000 {
++				opp-hz = /bits/ 64 <1651200000>;
++				required-opps = <&rpmpd_opp_super_turbo>;
++			};
++
++			opp-1728000000 {
++				opp-hz = /bits/ 64 <1728000000>;
++				required-opps = <&rpmpd_opp_super_turbo>;
++			};
++		};
++	};
++
+ 	soc: soc {
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+diff --git a/drivers/soc/qcom/Kconfig b/drivers/soc/qcom/Kconfig
+index fe8f8743c..fae5f91ce 100644
+--- a/drivers/soc/qcom/Kconfig
++++ b/drivers/soc/qcom/Kconfig
+@@ -246,6 +246,16 @@ config QCOM_SOCINFO
+ 	 Say yes here to support the Qualcomm socinfo driver, providing
+ 	 information about the SoC to user space.
+ 
++config QCOM_KRAIT_L2_CACHE
++	tristate "Qualcomm Krait L2 cache clock scaling"
++	depends on ARCH_QCOM || COMPILE_TEST
++	depends on CPU_FREQ && PM_OPP
++	help
++	  Scale the L2 cache clock of Qualcomm Krait SoCs with the fastest
++	  online CPU, using the CPU-to-L2 rate table from the device tree.
++	  Without it the cache clock stays at the rate the Krait clock
++	  controller settled at during probe, however fast the cores run.
++
+ config QCOM_SPM
+ 	tristate "Qualcomm Subsystem Power Manager (SPM)"
+ 	depends on ARCH_QCOM || COMPILE_TEST
+diff --git a/drivers/soc/qcom/Makefile b/drivers/soc/qcom/Makefile
+index 2e326d532..170801cf7 100644
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -31,6 +31,7 @@ obj-$(CONFIG_QCOM_SMP2P)	+= smp2p.o
+ obj-$(CONFIG_QCOM_SMSM)	+= smsm.o
+ obj-$(CONFIG_QCOM_SOCINFO)	+= socinfo.o
+ obj-$(CONFIG_QCOM_SPM)		+= spm.o
++obj-$(CONFIG_QCOM_KRAIT_L2_CACHE) += krait-l2-cache.o
+ obj-$(CONFIG_QCOM_STATS)	+= qcom_stats.o
+ obj-$(CONFIG_QCOM_WCNSS_CTRL) += wcnss_ctrl.o
+ obj-$(CONFIG_QCOM_APR) += apr.o
+diff --git a/drivers/soc/qcom/krait-l2-cache.c b/drivers/soc/qcom/krait-l2-cache.c
+new file mode 100644
+index 000000000..941364fe8
+--- /dev/null
++++ b/drivers/soc/qcom/krait-l2-cache.c
+@@ -0,0 +1,202 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Krait L2 cache clock scaling.
++ *
++ * On Krait SoCs the four cores share one L2 cache with its own clock (the
++ * krait-cc L2 mux, fed by the L2 HFPLL). cpufreq-dt scales the cores only, so
++ * the cache stays at whatever rate krait-cc settled at during probe - 729.6
++ * MHz on an MSM8974 - while the cores run from 300 MHz to 2265.6 MHz. Work
++ * that waits on memory then gains little from a faster core.
++ *
++ * This driver sets the cache clock from the fastest online core, using a
++ * CPU-rate to L2-rate table from the device tree (Qualcomm's downstream
++ * msm-cpufreq table for the same SoC). The cache clock is driven through an
++ * OPP table, so the OPP core raises the cache's voltage corner (required-opps
++ * on the CX power domain) before speeding the clock up and lowers it after
++ * slowing down.
++ *
++ * Device tree:
++ *	clocks = <&kraitcc 4>;
++ *	clock-names = "l2";
++ *	power-domains = <&rpmpd ...>;
++ *	operating-points-v2 = <&l2_opp_table>;
++ *	qcom,cpu-l2-khz = <cpu_khz l2_khz>, ...;	ascending by cpu_khz
++ *
++ * The cache takes the L2 rate of the highest table entry whose cpu_khz does
++ * not exceed the fastest online core.
++ */
++
++#include <linux/cpu.h>
++#include <linux/cpufreq.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_opp.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
++
++struct krait_l2 {
++	struct device *dev;
++	struct notifier_block nb;
++	struct work_struct work;
++	struct mutex lock;
++	u32 *map;		/* pairs of cpu kHz, L2 kHz */
++	unsigned int map_len;	/* number of pairs */
++	unsigned int *khz;	/* last known rate of each CPU, kHz */
++	unsigned long cur_hz;
++};
++
++static unsigned long krait_l2_target_hz(struct krait_l2 *l2)
++{
++	unsigned int cpu, khz, max_khz = 0;
++	unsigned long target = l2->map[1];
++	unsigned int i;
++
++	for_each_online_cpu(cpu) {
++		khz = READ_ONCE(l2->khz[cpu]);
++		if (khz > max_khz)
++			max_khz = khz;
++	}
++
++	for (i = 0; i < l2->map_len; i++)
++		if (l2->map[2 * i] <= max_khz)
++			target = l2->map[2 * i + 1];
++
++	return target * 1000UL;
++}
++
++static void krait_l2_update(struct work_struct *work)
++{
++	struct krait_l2 *l2 = container_of(work, struct krait_l2, work);
++	unsigned long hz;
++	int ret;
++
++	mutex_lock(&l2->lock);
++	hz = krait_l2_target_hz(l2);
++	if (hz != l2->cur_hz) {
++		ret = dev_pm_opp_set_rate(l2->dev, hz);
++		if (ret)
++			dev_err_ratelimited(l2->dev, "failed to set L2 to %lu kHz: %d\n",
++					    hz / 1000, ret);
++		else
++			l2->cur_hz = hz;
++	}
++	mutex_unlock(&l2->lock);
++}
++
++/*
++ * The core updates policy->cur only after the POSTCHANGE notifiers have run,
++ * so record the new rate here rather than reading it back later.
++ */
++static int krait_l2_cpufreq_notifier(struct notifier_block *nb,
++				     unsigned long event, void *data)
++{
++	struct krait_l2 *l2 = container_of(nb, struct krait_l2, nb);
++	struct cpufreq_freqs *freqs = data;
++	unsigned int cpu;
++
++	if (event != CPUFREQ_POSTCHANGE)
++		return NOTIFY_DONE;
++
++	for_each_cpu(cpu, freqs->policy->cpus)
++		WRITE_ONCE(l2->khz[cpu], freqs->new);
++
++	schedule_work(&l2->work);
++
++	return NOTIFY_OK;
++}
++
++static int krait_l2_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct dev_pm_opp_config config = {
++		.clk_names = (const char *[]){ "l2", NULL },
++	};
++	struct cpufreq_policy *policy;
++	struct krait_l2 *l2;
++	unsigned int cpu;
++	int n, ret;
++
++	/*
++	 * Without cpufreq every core reads 0 kHz and the cache would drop to
++	 * the lowest table rate while the cores run fast. Wait for it.
++	 */
++	policy = cpufreq_cpu_get(0);
++	if (!policy)
++		return -EPROBE_DEFER;
++	cpufreq_cpu_put(policy);
++
++	l2 = devm_kzalloc(dev, sizeof(*l2), GFP_KERNEL);
++	if (!l2)
++		return -ENOMEM;
++	l2->dev = dev;
++
++	n = of_property_count_u32_elems(dev->of_node, "qcom,cpu-l2-khz");
++	if (n < 2 || n % 2)
++		return dev_err_probe(dev, -EINVAL, "invalid qcom,cpu-l2-khz\n");
++
++	l2->map = devm_kcalloc(dev, n, sizeof(*l2->map), GFP_KERNEL);
++	l2->khz = devm_kcalloc(dev, nr_cpu_ids, sizeof(*l2->khz), GFP_KERNEL);
++	if (!l2->map || !l2->khz)
++		return -ENOMEM;
++
++	ret = of_property_read_u32_array(dev->of_node, "qcom,cpu-l2-khz", l2->map, n);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read qcom,cpu-l2-khz\n");
++	l2->map_len = n / 2;
++
++	ret = devm_pm_opp_set_config(dev, &config);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot configure the L2 clock\n");
++
++	ret = devm_pm_opp_of_add_table(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot add the L2 OPP table\n");
++
++	for_each_possible_cpu(cpu)
++		l2->khz[cpu] = cpufreq_quick_get(cpu);
++
++	mutex_init(&l2->lock);
++	INIT_WORK(&l2->work, krait_l2_update);
++	platform_set_drvdata(pdev, l2);
++
++	krait_l2_update(&l2->work);
++
++	l2->nb.notifier_call = krait_l2_cpufreq_notifier;
++	ret = cpufreq_register_notifier(&l2->nb, CPUFREQ_TRANSITION_NOTIFIER);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot register the cpufreq notifier\n");
++
++	dev_info(dev, "L2 cache at %lu kHz, following %u table entries\n",
++		 l2->cur_hz / 1000, l2->map_len);
++
++	return 0;
++}
++
++static void krait_l2_remove(struct platform_device *pdev)
++{
++	struct krait_l2 *l2 = platform_get_drvdata(pdev);
++
++	cpufreq_unregister_notifier(&l2->nb, CPUFREQ_TRANSITION_NOTIFIER);
++	cancel_work_sync(&l2->work);
++}
++
++static const struct of_device_id krait_l2_match[] = {
++	{ .compatible = "qcom,msm8974-krait-l2" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, krait_l2_match);
++
++static struct platform_driver krait_l2_driver = {
++	.probe = krait_l2_probe,
++	.remove = krait_l2_remove,
++	.driver = {
++		.name = "krait-l2-cache",
++		.of_match_table = krait_l2_match,
++	},
++};
++module_platform_driver(krait_l2_driver);
++
++MODULE_DESCRIPTION("Qualcomm Krait L2 cache clock scaling");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index 67ea90ff6..8ffe89868 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+@@ -55,6 +56,7 @@ enum spm_reg {
+ 	SPM_REG_AVS_CTL,
+ 	SPM_REG_AVS_LIMIT,
+ 	SPM_REG_RST,
++	SPM_REG_PMIC_DATA_3,
+ 	SPM_REG_NR,
+ };
+ 
+@@ -73,6 +75,11 @@ struct spm_reg_data {
+ 	u8 start_index[PM_SLEEP_MODE_NR];
+ 
+ 	smp_call_func_t set_vdd;
++	/*
++	 * The SAW drives the shared CPU supply rather than one core's, so it is
++	 * not bound to a CPU through qcom,saw (MSM8974 L2 SAW, APCS master).
++	 */
++	bool apcs_master;
+ 	/* for now we support only a single range */
+ 	struct linear_range *range;
+ 	unsigned int ramp_delay;
+@@ -210,9 +217,34 @@ static const u16 spm_reg_offset_v2_1_l2[SPM_REG_NR] = {
+ 	[SPM_REG_DLY]		= 0x34,
+ 	[SPM_REG_PMIC_DATA_0]	= 0x40,
+ 	[SPM_REG_PMIC_DATA_1]	= 0x44,
++	[SPM_REG_PMIC_DATA_3]	= 0x4C,
++	[SPM_REG_PMIC_STS]	= 0x14,
++	[SPM_REG_RST]		= 0x18,
++	[SPM_REG_VCTL]		= 0x1C,
+ 	[SPM_REG_SEQ_ENTRY]	= 0x80,
+ };
+ 
++#define SPM_8974_VCTL_DATA		GENMASK(7, 0)
++#define SPM_8974_VCTL_PORT		GENMASK(18, 16)
++#define SPM_8974_PMIC_STS_DATA		GENMASK(7, 0)
++#define SPM_8974_PMIC_STS_STATE		GENMASK(17, 16)
++#define SPM_8974_PORT_VCTL		0
++#define SPM_8974_PORT_PHASE		1
++#define SPM_8974_PORT_PFM		2
++#define SPM_8974_FTS_MODE_PWM		0x80
++/* the PMIC runs one phase more than the value written */
++#define SPM_8974_GANG_PHASES		4
++
++static void smp_set_vdd_8974_l2(void *data);
++static void smp_init_pmic_8974_l2(void *data);
++
++/*
++ * The selector is the level byte sent to the PMIC: 5 mV per step from 0 V,
++ * as downstream krait-regulator.c computes it (DIV_ROUND_UP(uV, 5000)).
++ */
++static struct linear_range spm_8974_l2_regulator_range =
++	REGULATOR_LINEAR_RANGE(350000, 70, 255, 5000);
++
+ /* SPM register data for 8974, 8084 */
+ static const struct spm_reg_data spm_reg_8974_8084_cpu  = {
+ 	.reg_offset = spm_reg_offset_v2_1,
+@@ -261,6 +293,12 @@ static const struct spm_reg_data spm_reg_8974_8084_l2 = {
+ 		0x0F },
+ 	.start_index[PM_SLEEP_MODE_RET] = 0,
+ 	.start_index[PM_SLEEP_MODE_PC] = 5,
++	.set_vdd = smp_set_vdd_8974_l2,
++	.apcs_master = true,
++	.range = &spm_8974_l2_regulator_range,
++	/* downstream's CORE_VOLTAGE_BOOTUP, what the bootloader leaves */
++	.init_uV = 900000,
++	.ramp_delay = 1250,
+ };
+ 
+ /* SPM register data for 8226 */
+@@ -383,6 +421,67 @@ static const struct regulator_ops spm_reg_ops = {
+ 	.set_voltage_time_sel	= regulator_set_voltage_time_sel,
+ };
+ 
++static int spm_8974_l2_send(struct spm_driver_data *drv, unsigned int port,
++			    unsigned int val)
++{
++	u32 vctl, sts;
++
++	vctl = spm_register_read(drv, SPM_REG_VCTL);
++	vctl = FIELD_SET(vctl, SPM_8974_VCTL_DATA, val);
++	vctl = FIELD_SET(vctl, SPM_8974_VCTL_PORT, port);
++	spm_register_write(drv, SPM_REG_VCTL, vctl);
++
++	if (port == SPM_8974_PORT_VCTL) {
++		u32 data3 = spm_register_read(drv, SPM_REG_PMIC_DATA_3);
++
++		data3 = FIELD_SET(data3, SPM_8974_VCTL_DATA, val);
++		data3 = FIELD_SET(data3, SPM_8974_VCTL_PORT, port);
++		spm_register_write(drv, SPM_REG_PMIC_DATA_3, data3);
++
++		/* PMIC_STS echoes the level only for port 0 */
++		return read_poll_timeout_atomic(spm_register_read, sts,
++				FIELD_GET(SPM_8974_PMIC_STS_DATA, sts) == val,
++				1, 200, false, drv, SPM_REG_PMIC_STS);
++	}
++
++	/* other ports: wait for the PMIC state machine to return to idle */
++	return read_poll_timeout_atomic(spm_register_read, sts,
++			FIELD_GET(SPM_8974_PMIC_STS_STATE, sts) == 0,
++			1, 200, false, drv, SPM_REG_PMIC_STS);
++}
++
++static void smp_init_pmic_8974_l2(void *data)
++{
++	struct spm_driver_data *drv = data;
++
++	/*
++	 * Downstream switches between PFM, AUTO and PWM and scales the phase
++	 * count with load. Hold the rail in PWM with every phase instead: it
++	 * costs idle power but never starves the cores of current at the top
++	 * operating points.
++	 */
++	if (spm_8974_l2_send(drv, SPM_8974_PORT_PFM, SPM_8974_FTS_MODE_PWM))
++		dev_err(drv->dev, "timeout setting PWM mode\n");
++	udelay(50);
++
++	if (spm_8974_l2_send(drv, SPM_8974_PORT_PHASE, SPM_8974_GANG_PHASES - 1))
++		dev_err(drv->dev, "timeout setting the phase count\n");
++	udelay(50);
++}
++
++static void smp_set_vdd_8974_l2(void *data)
++{
++	struct spm_driver_data *drv = data;
++	unsigned int vlevel = drv->volt_sel;
++
++	/* Kick the state machine back to idle */
++	spm_register_write(drv, SPM_REG_RST, 1);
++
++	if (spm_8974_l2_send(drv, SPM_8974_PORT_VCTL, vlevel))
++		dev_err_ratelimited(drv->dev, "timeout setting the voltage (level %#x)!\n",
++				    vlevel);
++}
++
+ static void smp_set_vdd_v1_1(void *data)
+ {
+ 	struct spm_driver_data *drv = data;
+@@ -482,6 +581,15 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 	if (!drv->reg_data->set_vdd)
+ 		return 0;
+ 
++	/* Leave the shared supply alone on boards that do not describe it */
++	if (drv->reg_data->apcs_master) {
++		struct device_node *np = of_get_child_by_name(dev->of_node, "regulator");
++
++		if (!np)
++			return 0;
++		of_node_put(np);
++	}
++
+ 	rdesc = devm_kzalloc(dev, sizeof(*rdesc), GFP_KERNEL);
+ 	if (!rdesc)
+ 		return -ENOMEM;
+@@ -498,10 +606,18 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 	rdesc->ramp_delay = drv->reg_data->ramp_delay;
+ 
+ 	ret = spm_get_cpu(dev);
+-	if (ret < 0)
+-		return ret;
++	if (ret < 0) {
++		if (!drv->reg_data->apcs_master)
++			return ret;
++		/* the APCS master's registers are not per-core */
++		ret = 0;
++	}
+ 
+ 	drv->reg_cpu = ret;
++
++	if (drv->reg_data->apcs_master)
++		smp_call_function_single(drv->reg_cpu, smp_init_pmic_8974_l2,
++					 drv, true);
+ 	dev_dbg(dev, "SAW2 bound to CPU %d\n", drv->reg_cpu);
+ 
+ 	/*

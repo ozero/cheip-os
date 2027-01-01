@@ -1,0 +1,193 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] Input: synaptics-rmi4 - add F1A capacitive buttons; mondrianwifi: menu and back keys
+---
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index d7b9ce747..8026eaa06 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -920,6 +920,12 @@ rmi4-f12@12 {
+ 			reg = <0x12>;
+ 			syna,sensor-type = <1>;
+ 		};
++
++		/* Recent apps left of the home key, back right of it. */
++		rmi4-f1a@1a {
++			reg = <0x1a>;
++			linux,keycodes = <KEY_APPSELECT KEY_BACK>;
++		};
+ 	};
+ };
+ 
+diff --git a/drivers/input/rmi4/Kconfig b/drivers/input/rmi4/Kconfig
+index c0163b983..e44c39cc1 100644
+--- a/drivers/input/rmi4/Kconfig
++++ b/drivers/input/rmi4/Kconfig
+@@ -82,6 +82,14 @@ config RMI4_F12
+ 	  touchpads. For sensors that support relative pointing, F12 also
+ 	  provides mouse input.
+ 
++config RMI4_F1A
++	bool "RMI4 Function 1A (Simple capacitive buttons)"
++	help
++	  Say Y here if you want to add support for RMI4 function 1A.
++
++	  Function 1A reports the capacitive buttons next to a touchscreen,
++	  such as menu and back. The key codes come from the device tree.
++
+ config RMI4_F30
+ 	bool "RMI4 Function 30 (GPIO LED)"
+ 	help
+diff --git a/drivers/input/rmi4/Makefile b/drivers/input/rmi4/Makefile
+index 02f14c846..70f942196 100644
+--- a/drivers/input/rmi4/Makefile
++++ b/drivers/input/rmi4/Makefile
+@@ -8,6 +8,7 @@ rmi_core-$(CONFIG_RMI4_2D_SENSOR) += rmi_2d_sensor.o
+ rmi_core-$(CONFIG_RMI4_F03) += rmi_f03.o
+ rmi_core-$(CONFIG_RMI4_F11) += rmi_f11.o
+ rmi_core-$(CONFIG_RMI4_F12) += rmi_f12.o
++rmi_core-$(CONFIG_RMI4_F1A) += rmi_f1a.o
+ rmi_core-$(CONFIG_RMI4_F30) += rmi_f30.o
+ rmi_core-$(CONFIG_RMI4_F34) += rmi_f34.o rmi_f34v7.o
+ rmi_core-$(CONFIG_RMI4_F3A) += rmi_f3a.o
+diff --git a/drivers/input/rmi4/rmi_bus.c b/drivers/input/rmi4/rmi_bus.c
+index 3aee04837..e04fd6e52 100644
+--- a/drivers/input/rmi4/rmi_bus.c
++++ b/drivers/input/rmi4/rmi_bus.c
+@@ -360,6 +360,9 @@ static struct rmi_function_handler *fn_handlers[] = {
+ #ifdef CONFIG_RMI4_F12
+ 	&rmi_f12_handler,
+ #endif
++#ifdef CONFIG_RMI4_F1A
++	&rmi_f1a_handler,
++#endif
+ #ifdef CONFIG_RMI4_F30
+ 	&rmi_f30_handler,
+ #endif
+diff --git a/drivers/input/rmi4/rmi_driver.h b/drivers/input/rmi4/rmi_driver.h
+index 3bfe90130..aefe04008 100644
+--- a/drivers/input/rmi4/rmi_driver.h
++++ b/drivers/input/rmi4/rmi_driver.h
+@@ -133,6 +133,7 @@ extern struct rmi_function_handler rmi_f01_handler;
+ extern struct rmi_function_handler rmi_f03_handler;
+ extern struct rmi_function_handler rmi_f11_handler;
+ extern struct rmi_function_handler rmi_f12_handler;
++extern struct rmi_function_handler rmi_f1a_handler;
+ extern struct rmi_function_handler rmi_f30_handler;
+ extern struct rmi_function_handler rmi_f34_handler;
+ extern struct rmi_function_handler rmi_f3a_handler;
+diff --git a/drivers/input/rmi4/rmi_f1a.c b/drivers/input/rmi4/rmi_f1a.c
+new file mode 100644
+index 000000000..860fdf2ab
+--- /dev/null
++++ b/drivers/input/rmi4/rmi_f1a.c
+@@ -0,0 +1,110 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * RMI4 function 1A: simple capacitive buttons next to the touchscreen
++ */
++
++#include <linux/bitops.h>
++#include <linux/input.h>
++#include <linux/property.h>
++#include <linux/rmi.h>
++#include <linux/slab.h>
++#include "rmi_driver.h"
++
++#define RMI_F1A_MAX_BUTTONS	8
++#define RMI_F1A_BUTTON_COUNT	GENMASK(2, 0)
++
++struct f1a_data {
++	struct input_dev *input;
++	u32 keycodes[RMI_F1A_MAX_BUTTONS];
++	unsigned int count;
++};
++
++static irqreturn_t rmi_f1a_attention(int irq, void *ctx)
++{
++	struct rmi_function *fn = ctx;
++	struct f1a_data *f1a = dev_get_drvdata(&fn->dev);
++	unsigned int i;
++	int error;
++	u8 state;
++
++	error = rmi_read(fn->rmi_dev, fn->fd.data_base_addr, &state);
++	if (error) {
++		dev_err(&fn->dev, "Failed to read button state: %d\n", error);
++		return IRQ_RETVAL(error);
++	}
++
++	rmi_dbg(RMI_DEBUG_FN, &fn->dev, "button state 0x%02x\n", state);
++
++	for (i = 0; i < f1a->count; i++)
++		if (f1a->keycodes[i] != KEY_RESERVED)
++			input_report_key(f1a->input, f1a->keycodes[i],
++					 state & BIT(i));
++	input_sync(f1a->input);
++
++	return IRQ_HANDLED;
++}
++
++static int rmi_f1a_config(struct rmi_function *fn)
++{
++	return fn->rmi_dev->driver->set_irq_bits(fn->rmi_dev, fn->irq_mask);
++}
++
++static int rmi_f1a_probe(struct rmi_function *fn)
++{
++	struct device *dev = &fn->dev;
++	struct f1a_data *f1a;
++	unsigned int i;
++	int count, error;
++	u8 query;
++
++	f1a = devm_kzalloc(dev, sizeof(*f1a), GFP_KERNEL);
++	if (!f1a)
++		return -ENOMEM;
++
++	error = rmi_read(fn->rmi_dev, fn->fd.query_base_addr, &query);
++	if (error)
++		return error;
++
++	count = device_property_count_u32(dev, "linux,keycodes");
++	if (count <= 0)
++		return dev_err_probe(dev, -ENODEV, "no linux,keycodes\n");
++
++	f1a->count = min3(count, (query & RMI_F1A_BUTTON_COUNT) + 1,
++			  RMI_F1A_MAX_BUTTONS);
++	error = device_property_read_u32_array(dev, "linux,keycodes",
++					       f1a->keycodes, f1a->count);
++	if (error)
++		return error;
++
++	/* A device of its own: user space treats touchscreens differently. */
++	f1a->input = devm_input_allocate_device(dev);
++	if (!f1a->input)
++		return -ENOMEM;
++
++	f1a->input->name = "Synaptics RMI4 buttons";
++	f1a->input->phys = "rmi4/f1a";
++	f1a->input->id.bustype = BUS_RMI;
++	for (i = 0; i < f1a->count; i++)
++		if (f1a->keycodes[i] != KEY_RESERVED)
++			input_set_capability(f1a->input, EV_KEY,
++					     f1a->keycodes[i]);
++
++	dev_set_drvdata(dev, f1a);
++
++	error = input_register_device(f1a->input);
++	if (error)
++		return error;
++
++	dev_info(dev, "query 0x%02x, %u buttons\n", query, f1a->count);
++	return 0;
++}
++
++struct rmi_function_handler rmi_f1a_handler = {
++	.driver = {
++		.name = "rmi4_f1a",
++	},
++	.func = 0x1a,
++	.probe = rmi_f1a_probe,
++	.config = rmi_f1a_config,
++	.attention = rmi_f1a_attention,
++};

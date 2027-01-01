@@ -1,0 +1,2 @@
+<?xml version='1.0' encoding='utf-8'?>
+<multistatus xmlns="DAV:"><sync-token>http://radicale.org/ns/sync/2cdb9d786e621596412cee74fcca1c3a9799c97b959bd7dd99d72b959715127a</sync-token><response><href>/test/personal/b.ics</href><status>HTTP/1.1 404 Not Found</status></response><response><href>/test/personal/a.ics</href><propstat><prop><getetag>"78929a176caefbc9463cd6bf362b0a1317036261edbd5b8e94ff50e9396dab3a"</getetag></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>

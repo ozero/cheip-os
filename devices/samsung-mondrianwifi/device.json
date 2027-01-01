@@ -1,0 +1,43 @@
+{
+  "name": "Samsung Galaxy Tab Pro 8.4 Wi-Fi (SM-T320)",
+  "codename": "samsung-mondrianwifi",
+  "arch": "armv7",
+  "pmos_device": "samsung-mondrianwifi",
+  "status": "port",
+  "maintainer": "koenieee",
+  "tested": "0.6.46",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "headphone-jack",
+    "light-sensor",
+    "microphone",
+    "vibration",
+    "ir-blaster",
+    "rotation",
+    "battery",
+    "usb",
+    "power-key",
+    "home-key",
+    "touch-keys",
+    "cpufreq",
+    "video-decoding",
+    "android-apps"
+  ],
+  "known_issues": [
+    "USB to the computer is sometimes gone after a restart until the cable is replugged",
+    "the display's 128 MB of reserved memory can run out while Android runs",
+    "the light sensor now and then returns one wrong value",
+    "GPS: the modem processor and its location service start by hand, no position fix seen yet",
+    "charging works but was not measured over a full charge"
+  ],
+  "missing": [
+    "camera"
+  ],
+  "install": "sd",
+  "notes": "APQ8074 (Snapdragon 800, 4x Krait 400), 2 GB RAM, Adreno 330, 1600x2560 dual-DSI panel (Renesas R63319). Runs from a microSD card; only lk2nd is written to the tablet. Headphones switch by themselves when plugged in; the headset microphone is not supported yet. Deep CPU idle is off (cpuidle.off=1): with it a core froze now and then. Suspend is s2idle: two test runs (26 s and 4 min) woke up by RTC with Wi-Fi back, about 245 mA against 484 mA awake with the screen off; cheip-sleep, started by the shell, slept 7 and 27 minutes without errors. A clean install from our own packages works."
+}

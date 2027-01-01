@@ -1,0 +1,137 @@
+From 3150dc43397f800b06478437f2c4212904e10297 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:59:22 +0100
+Subject: [PATCH 56/59] ASoC: wcd9320: implement the lineout PA, DAC and
+ class-H LO state
+
+The lineout PA/DAC events and the class-H lineout state were stubs, so
+the LINEOUT3/4 path to the SM-T320 speaker amp never powered up. Port
+them from the downstream taiko/wcd9xxx-common drivers: PA enable bit 6 of
+RX_LINE_n_GAIN, DAC enable bit 6, buck at 1.8 V and NCP fclk level 5.
+
+Tested on SM-T320: a 2345 Hz tone on hw:0,0 is picked up 79 dB above the
+noise floor by a microphone next to the tablet.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9320/wcd-clsh.c | 36 ++++++++++++++++++++++++-
+ sound/soc/codecs/wcd9320/wcd9320.c  | 41 +++++++++++++++++++++++++++--
+ 2 files changed, 74 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd9320/wcd-clsh.c b/sound/soc/codecs/wcd9320/wcd-clsh.c
+index 629052f18..ae44594a0 100755
+--- a/sound/soc/codecs/wcd9320/wcd-clsh.c
++++ b/sound/soc/codecs/wcd9320/wcd-clsh.c
+@@ -168,9 +168,43 @@ static void wcd_set_fclk_enable_ncp(struct snd_soc_component *comp)
+ 	usleep_range(NCP_SETTLE_TIME_US, NCP_SETTLE_TIME_US);
+ }
+ 
++/*
++ * Downstream wcd9xxx_clsh_state_lo() for a buck that is not at 1.8 V:
++ * buck VREF 1.8 V, NCP at fclk level 5, then hand the buck to the lineouts.
++ */
+ static void wcd_clsh_state_lo(struct wcd_clsh_ctrl *ctrl, int req_state, bool is_enable)
+ {
+-	printk("%s unimplemented\n", __FUNCTION__);
++	struct snd_soc_component *comp = ctrl->comp;
++	int i;
++	const struct wcd9xxx_reg_mask_val buck_1p8[] = {
++		{WCD9320_BUCK_MODE_5, 0x02, 0x02},
++		{WCD9320_BUCK_MODE_4, 0xFF, BUCK_VREF_1P8V},
++		{WCD9320_BUCK_MODE_1, 0x04, 0x04},
++		{WCD9320_BUCK_MODE_3, 0x04, 0x00},
++		{WCD9320_BUCK_MODE_3, 0x08, 0x00},
++		{WCD9320_BUCK_MODE_1, 0x80, 0x80},	/* buck on */
++	};
++
++	if (!is_enable) {
++		snd_soc_component_update_bits(comp, WCD9320_NCP_EN, 0x01, 0x00);
++		snd_soc_component_update_bits(comp, WCD9320_BUCK_MODE_1, 0x80, 0x00);
++		return;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(buck_1p8); i++)
++		snd_soc_component_update_bits(comp, buck_1p8[i].reg,
++					      buck_1p8[i].mask, buck_1p8[i].val);
++	usleep_range(BUCK_SETTLE_TIME_US, BUCK_SETTLE_TIME_US + 10);
++
++	snd_soc_component_update_bits(comp, WCD9320_NCP_STATIC, 0x10, 0x00);
++	snd_soc_component_update_bits(comp, WCD9320_NCP_STATIC, 0x0F, NCP_FCLK_LEVEL_5);
++	snd_soc_component_update_bits(comp, WCD9320_NCP_STATIC, 0x20, 0x20);
++	snd_soc_component_update_bits(comp, WCD9320_NCP_EN, 0x01, 0x01);
++	usleep_range(NCP_SETTLE_TIME_US, NCP_SETTLE_TIME_US + 10);
++
++	snd_soc_component_update_bits(comp, WCD9320_BUCK_MODE_5, 0x01, 0x01);
++	snd_soc_component_update_bits(comp, WCD9320_BUCK_MODE_5, 0xFC, 0x08);
++	snd_soc_component_update_bits(comp, WCD9320_BUCK_MODE_1, 0x04, 0x00);
+ }
+ 
+ static void wcd_clsh_state_hph_r(struct wcd_clsh_ctrl *ctrl, int req_state, bool is_enable)
+diff --git a/sound/soc/codecs/wcd9320/wcd9320.c b/sound/soc/codecs/wcd9320/wcd9320.c
+index 7636cb059..10b1f335b 100755
+--- a/sound/soc/codecs/wcd9320/wcd9320.c
++++ b/sound/soc/codecs/wcd9320/wcd9320.c
+@@ -891,10 +891,34 @@ static int taiko_hphr_dac_event(struct snd_soc_dapm_widget *w,
+ 	return 0;
+ }
+ 
++/* Downstream taiko_codec_enable_lineout(): PA enable bit in the gain register */
+ static int taiko_codec_enable_lineout(struct snd_soc_dapm_widget *w,
+ 	struct snd_kcontrol *kcontrol, int event)
+ {
+-	printk("%s unimplemented\n", __FUNCTION__);
++	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
++	struct wcd9320_codec *wcd = dev_get_drvdata(comp->dev);
++	static const u16 gain_reg[] = {
++		WCD9320_RX_LINE_1_GAIN, WCD9320_RX_LINE_2_GAIN,
++		WCD9320_RX_LINE_3_GAIN, WCD9320_RX_LINE_4_GAIN,
++	};
++
++	if (w->shift >= ARRAY_SIZE(gain_reg))
++		return -EINVAL;
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_update_bits(comp, gain_reg[w->shift], 0x40, 0x40);
++		break;
++	case SND_SOC_DAPM_POST_PMU:
++		usleep_range(5000, 5100);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		snd_soc_component_update_bits(comp, gain_reg[w->shift], 0x40, 0x00);
++		wcd_clsh_ctrl_set_state(wcd->clsh_ctrl, WCD_CLSH_EVENT_POST_PA,
++					WCD_CLSH_STATE_IDLE);
++		usleep_range(5000, 5100);
++		break;
++	}
+ 	return 0;
+ }
+ 
+@@ -931,10 +955,23 @@ static int taiko_codec_enable_dmic(struct snd_soc_dapm_widget *w,
+ 	return 0;
+ }
+ 
++/* Downstream taiko_lineout_dac_event(): DAC enable bit 6 of the DAC register */
+ static int taiko_lineout_dac_event(struct snd_soc_dapm_widget *w,
+ 	struct snd_kcontrol *kcontrol, int event)
+ {
+-	printk("%s unimplemented\n", __FUNCTION__);
++	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
++	struct wcd9320_codec *wcd = dev_get_drvdata(comp->dev);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		wcd_clsh_ctrl_set_state(wcd->clsh_ctrl, WCD_CLSH_EVENT_PRE_DAC,
++					WCD_CLSH_STATE_LO);
++		snd_soc_component_update_bits(comp, w->reg, 0x40, 0x40);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		snd_soc_component_update_bits(comp, w->reg, 0x40, 0x00);
++		break;
++	}
+ 	return 0;
+ }
+ 
+-- 
+2.56.1
+

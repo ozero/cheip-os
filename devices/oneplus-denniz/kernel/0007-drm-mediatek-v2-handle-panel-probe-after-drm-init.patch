@@ -1,0 +1,100 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] drm/mediatek_v2: handle panel probe after DRM init cleanly
+
+On denniz the panel driver probes after the DSI host has registered and
+after mtk_drm_bind() has run, because the panel device is a fw_devlink
+consumer of the DSI host.  The v2 driver already carries on with
+dsi->panel == NULL, but several paths assumed a panel/ext existed:
+- handle a NULL spr_params in mtk_dsi_default_rate()
+- report the DSI connector disconnected until a panel is resolved, and
+  refresh the panel extension after it appears
+- avoid dereferencing a NULL panel ext in mtk_dsi_config_trigger()
+- skip list_first_entry() on an empty mode list in DSI_GET_TIMING
+- use drm_kms_helper_hotplug_event() on attach/detach so fbdev reprobes
+  the connector once the panel is up
+---
+diff --git a/drivers/gpu/drm/mediatek/mediatek_v2/mtk_dsi.c b/drivers/gpu/drm/mediatek/mediatek_v2/mtk_dsi.c
+index e89c78a95..53eae44e0 100644
+--- a/drivers/gpu/drm/mediatek/mediatek_v2/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mediatek_v2/mtk_dsi.c
+@@ -981,7 +981,7 @@ static unsigned int mtk_dsi_default_rate(struct mtk_dsi *dsi)
+ 			break;
+ 		}
+ 
+-		if (spr_params->enable == 1 && spr_params->relay == 0
++		if (spr_params && spr_params->enable == 1 && spr_params->relay == 0
+ 			&& disp_spr_bypass == 0) {
+ 			switch (dsi->ext->params->spr_output_mode) {
+ 			case MTK_PANEL_PACKED_SPR_8_BITS:
+@@ -3411,10 +3411,20 @@ static void mtk_dsi_encoder_enable(struct drm_encoder *encoder)
+ #endif
+ }
+ 
++static void mtk_dsi_resolve_panel(struct mtk_dsi *dsi);
++
+ static enum drm_connector_status
+ mtk_dsi_connector_detect(struct drm_connector *connector, bool force)
+ {
+-	return connector_status_connected;
++	struct mtk_dsi *dsi = connector_to_dsi(connector);
++
++	if (IS_ERR_OR_NULL(dsi->panel))
++		mtk_dsi_resolve_panel(dsi);
++	if (dsi->panel && !dsi->ext)
++		dsi->ext = find_panel_ext(dsi->panel);
++
++	return dsi->panel ? connector_status_connected
++			  : connector_status_disconnected;
+ }
+ 
+ /*
+@@ -3483,6 +3493,8 @@ static int mtk_dsi_connector_get_modes(struct drm_connector *connector)
+ 
+ 	if (IS_ERR_OR_NULL(dsi->panel))
+ 		mtk_dsi_resolve_panel(dsi);
++	if (dsi->panel && !dsi->ext)
++		dsi->ext = find_panel_ext(dsi->panel);
+ 
+ 	return drm_panel_get_modes(dsi->panel, connector);
+ }
+@@ -4338,6 +4350,11 @@ static void mtk_dsi_config_trigger(struct mtk_ddp_comp *comp,
+ 	struct mtk_drm_crtc *mtk_crtc = comp->mtk_crtc;
+ 	struct mtk_panel_ext *ext = dsi->ext;
+ 	struct mtk_drm_private *priv = NULL;
++
++	if (!ext || !ext->params) {
++		DDPPR_ERR("DSI panel ext is NULL, skip config trigger");
++		return;
++	}
+ #ifdef CONFIG_MI_DISP_SILKY_BRIGHTNESS_CRC
+ 	static bool dc_status = false;
+ 
+@@ -4844,7 +4861,7 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
+ 	dsi->dev_for_PM = device;
+ 	/* ******end Panel Master**** */
+ 	if (dsi->conn.dev)
+-		drm_helper_hpd_irq_event(dsi->conn.dev);
++		drm_kms_helper_hotplug_event(dsi->conn.dev);
+ 
+ 	slave = dsi_find_slave(dsi);
+ 	if (IS_ERR(slave))
+@@ -4870,7 +4887,7 @@ static int mtk_dsi_host_detach(struct mipi_dsi_host *host,
+ 	struct mtk_dsi *dsi = host_to_dsi(host);
+ 
+ 	if (dsi->conn.dev)
+-		drm_helper_hpd_irq_event(dsi->conn.dev);
++		drm_kms_helper_hotplug_event(dsi->conn.dev);
+ 
+ 	return 0;
+ }
+@@ -7763,6 +7780,10 @@ static int mtk_dsi_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
+ 		mode = (struct drm_display_mode **)params;
+ 		panel_ext = mtk_dsi_get_panel_ext(comp);
+ 
++		if (list_empty(&dsi->conn.modes)) {
++			*mode = NULL;
++			break;
++		}
+ 		*mode = list_first_entry(&dsi->conn.modes,
+ 				struct drm_display_mode, head);
+ 		break;

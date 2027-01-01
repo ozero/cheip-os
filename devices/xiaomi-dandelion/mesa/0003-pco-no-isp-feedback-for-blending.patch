@@ -1,0 +1,19 @@
+Subject: [PATCH] pco: no ISP feedback for blending on single-sampled targets
+
+Reading the destination to blend made every translucent draw a punch-through one, with a sample mask check
+that has no meaning without MSAA. A plain textured layer went from 4.4 to 3.3 ms.
+
+How tested: Redmi 9A, GE8320, Cheip OS 0.6.46. Applies after the patch before it.
+---
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 4a2ec23..cd0a1fd 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1035,7 +1035,6 @@ static bool can_skip_isp_feedback(nir_shader *nir, const pco_fs_data *fs)
+             case nir_intrinsic_demote_samples:
+             case nir_intrinsic_terminate:
+             case nir_intrinsic_terminate_if:
+-            case nir_intrinsic_load_output:
+                return false;
+             case nir_intrinsic_store_output: {
+                unsigned loc = nir_intrinsic_io_semantics(intr).location;

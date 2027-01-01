@@ -1,0 +1,83 @@
+{
+  "methods": {
+    "heimdall": {
+      "name": {
+        "en": "Install to the internal memory (Download mode and USB)"
+      },
+      "summary": {
+        "en": "Replaces Android. U-Boot goes to boot, Cheip OS to userdata and its boot image to recovery. The first time takes two rounds: U-Boot and an installer from Download mode, then Cheip OS over the USB cable."
+      },
+      "requirements": {
+        "en": [
+          "Galaxy Z Flip3 SM-F711B. The Korean SM-F711N has the same hardware but this port has not run on one. The American and Canadian models (SM-F711U, U1, W) are reported to have a locked bootloader",
+          "Still on One UI 7 or older, with OEM unlocking shown in Developer options",
+          "The stock firmware of your exact build, downloaded and kept: it is the way back, and the phone's firmware files come out of it",
+          "Everything on the phone is erased, and Knox is tripped for good: Samsung Pay, Secure Folder and the like never work again, not even back on Android",
+          "An image you built yourself (README.md, Build): there is no ready one",
+          "A USB data cable, heimdall, zstd and python3 on a Mac or Linux computer, battery over 50%"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Unlock the bootloader"
+          },
+          "body": {
+            "en": "In Developer options turn on OEM unlocking. Power off, hold Volume Up + Volume Down and plug in the USB cable, then hold Volume Up on the warning screen. The phone is erased. Set Android up again and connect it to the internet."
+          }
+        },
+        {
+          "title": {
+            "en": "Wait for Samsung's second lock"
+          },
+          "body": {
+            "en": "With USB debugging on, `adb shell getprop knox.kg.state` must say `Completed`. While it says `Checking` the phone can refuse images Samsung did not sign, for a week or more: check once a day and write nothing before."
+          }
+        },
+        {
+          "title": {
+            "en": "Get U-Boot and the installer"
+          },
+          "body": {
+            "en": "From the linux-zflip3 release `arch-ports-2026.11.18` take the `u-boot`, `installer` and `dtbo-empty` images, check them with `sha256sums` and unpack them with `unzstd`."
+          }
+        },
+        {
+          "title": {
+            "en": "Turn off the signature check"
+          },
+          "body": {
+            "en": "Take `vbmeta.img` out of your stock AP file and set its flags to 3: `printf '\\003' | dd of=vbmeta.img bs=1 seek=123 conv=notrunc`."
+          }
+        },
+        {
+          "title": {
+            "en": "Write them"
+          },
+          "body": {
+            "en": "`adb reboot download`, then all four in one go: `heimdall flash --VBMETA vbmeta.img --DTBO archlinux-zflip3-2026.11.18-dtbo-empty.img --BOOT archlinux-zflip3-2026.11.18-u-boot.img --RECOVERY archlinux-zflip3-2026.11.18-installer.img`. The phone restarts into the installer, 172.16.42.1 on the USB cable."
+          }
+        },
+        {
+          "title": {
+            "en": "Check, then install"
+          },
+          "body": {
+            "en": "`python3 devices/samsung-b2q/install/install.py samsung-b2q.img boot.img` only checks. The same with `--yes-wipe` at the end writes both and reads them back."
+          }
+        },
+        {
+          "title": {
+            "en": "Restart"
+          },
+          "body": {
+            "en": "When it says `done: both verified`, type `reboot -f` in `telnet 172.16.42.1`. The first start takes longer: the system grows to the whole storage."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Hold Volume Up + Volume Down with the cable plugged in, and write the complete stock firmware (BL, AP, CP, CSC) with Odin. Never an older bootloader revision than the phone had. Knox stays tripped."
+      }
+    }
+  }
+}

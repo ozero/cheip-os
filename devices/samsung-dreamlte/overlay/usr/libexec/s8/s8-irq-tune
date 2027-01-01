@@ -1,0 +1,14 @@
+#!/bin/sh
+# Keep USB and Wi-Fi interrupts and network receive work off CPU0 (a little
+# core that otherwise takes them all): with a dock, the mouse and the dock's
+# Ethernet share the USB controller, and a network burst on one little core
+# made the pointer lag. USB on CPU4, Wi-Fi (PCIe) on CPU5, receive packet
+# steering on CPU6-7. Run at boot and when a network interface appears.
+irq() { awk -v n="$1" '$0 ~ n {sub(":","",$1); print $1; exit}' /proc/interrupts; }
+i=$(irq xhci-hcd); [ -n "$i" ] && echo 10 > /proc/irq/$i/smp_affinity
+i=$(irq brcmf_pcie); [ -n "$i" ] && echo 20 > /proc/irq/$i/smp_affinity
+for q in /sys/class/net/*/queues/rx-*; do
+	case $q in */lo/*) continue ;; esac
+	echo c0 > "$q/rps_cpus" 2>/dev/null
+done
+exit 0

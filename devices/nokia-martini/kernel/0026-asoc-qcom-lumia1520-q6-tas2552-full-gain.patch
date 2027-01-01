@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheip OS Lumia 930 port <cheip@localhost>
+Date: Mon, 28 Dec 2026 17:00:00 +0100
+Subject: [PATCH] ASoC: qcom: lumia1520-q6: allow TAS2552 PGA gain up to +24 dB
+
+The Windows power-on script leaves the TAS2552 PGA at 0x16 (+15 dB) and
+the driver capped "Loudspeaker Volume" there.  Normal music and voice
+recordings were still much quieter than on Windows at maximum volume;
+extend the control to the full TAS2552 PGA range 0..31 (-7..+24 dB) so
+the shell's media volume can use the hardware headroom.  The TAS2552
+limiter and battery-tracking AGC still protect the speaker.
+
+--- a/sound/soc/qcom/lumia1520-q6.c
++++ b/sound/soc/qcom/lumia1520-q6.c
+@@ -416,11 +416,11 @@
+ };
+ 
+ /*
+- * "Loudspeaker Volume" -- the TAS2552's DAC/PGA gain (reg 0x12, 5 bits).
+- * Raw 0..22 = -7..+15 dB in 1 dB steps; +15 dB is Windows' power-on value
+- * (0x16) and the ceiling: the field accepts up to +24 dB, but the Nokia
+- * limiter boosts only ~4 dB of that while compressing/distorting the rest
+- * in the speaker, so stay at Windows' setting.  The separate "Loudspeaker
++ * "Loudspeaker Volume" -- the TAS2552 DAC/PGA gain (reg 0x12, 5 bits).
++ * Raw 0..31 = -7..+24 dB in 1 dB steps.  Windows' power-on script sets
++ * 0x16 (+15 dB), but the full hardware range is needed to make normal
++ * music and recordings as loud as on Windows; the built-in limiter and
++ * battery-tracking AGC protect the speaker.  The separate "Loudspeaker
+  * Mute" control drives CFG_1.MUTE so software volume 0 is real silence.
+  */
+ static int visa_gain_get(struct visa *v);
+@@ -428,7 +428,7 @@
+ static int visa_mute_get(struct visa *v);
+ static int visa_mute_set(struct visa *v, bool mute);
+ static const DECLARE_TLV_DB_SCALE(lumia_spk_vol_tlv, -700, 100, 0);
+-#define LUMIA_SPK_VOL_MAX	22	/* +15 dB, Windows' PGA_GAIN 0x16 ceiling */
++#define LUMIA_SPK_VOL_MAX	31	/* +24 dB, TAS2552 PGA_GAIN maximum */
+ 
+ static int lumia_spk_vol_get(struct snd_kcontrol *kc, struct snd_ctl_elem_value *uc)
+ {
+@@ -1022,7 +1022,7 @@
+ 	bool dump_valid;
+ 	unsigned int dump_errors;
+ 	bool dapm_held;		/* r192: powered by the I2S component's DAPM supply */
+-	u8 gain_raw;		/* PGA_GAIN 0..22 (-7..+15 dB), applied at power-on */
++	u8 gain_raw;		/* PGA_GAIN 0..31 (-7..+24 dB), applied at power-on */
+ 	bool muted;		/* CFG1 MUTE bit, applied at power-on and while running */
+ };
+ 

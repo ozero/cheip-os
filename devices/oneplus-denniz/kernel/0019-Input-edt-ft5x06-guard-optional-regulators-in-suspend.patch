@@ -1,0 +1,78 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] Input: edt-ft5x06: guard optional regulators in suspend/resume
+
+On the OnePlus Nord 2 5G the focaltech,ft3518 node only has vcc-supply;
+the X6710 focaltech,fts path sets tsdata->iovcc = NULL.  The suspend path
+called regulator_disable(tsdata->iovcc) unconditionally, causing a NULL
+pointer dereference in the async suspend worker during the first s2idle
+attempt, which left the suspended device never completing and hung the
+system until reboot.  The resume path likewise called regulator_enable on
+vcc/iovcc without checking whether the optional supply exists.
+
+Guard vcc and iovcc in edt_ft5x06_ts_suspend() and
+edt_ft5x06_ts_resume() with IS_ERR_OR_NULL() like the probe/disable paths.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz): PM test stages freezer,
+devices and platform all complete; real s2idle suspend/resume via RTC
+wakealarm works with no touch or regulator errors.
+---
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -1561,12 +1561,16 @@
+ 	gpiod_set_value_cansleep(reset_gpio, 1);
+ 	usleep_range(1000, 2000);
+ 
+-	ret = regulator_disable(tsdata->vcc);
+-	if (ret)
+-		dev_warn(dev, "Failed to disable vcc\n");
+-	ret = regulator_disable(tsdata->iovcc);
+-	if (ret)
+-		dev_warn(dev, "Failed to disable iovcc\n");
++	if (!IS_ERR_OR_NULL(tsdata->vcc)) {
++		ret = regulator_disable(tsdata->vcc);
++		if (ret)
++			dev_warn(dev, "Failed to disable vcc\n");
++	}
++	if (!IS_ERR_OR_NULL(tsdata->iovcc)) {
++		ret = regulator_disable(tsdata->iovcc);
++		if (ret)
++			dev_warn(dev, "Failed to disable iovcc\n");
++	}
+ 
+ 	return 0;
+ }
+@@ -1597,20 +1601,25 @@
+ 		gpiod_set_value_cansleep(reset_gpio, 1);
+ 		usleep_range(5000, 6000);
+ 
+-		ret = regulator_enable(tsdata->iovcc);
+-		if (ret) {
+-			dev_err(dev, "Failed to enable iovcc\n");
+-			return ret;
++		if (!IS_ERR_OR_NULL(tsdata->iovcc)) {
++			ret = regulator_enable(tsdata->iovcc);
++			if (ret) {
++				dev_err(dev, "Failed to enable iovcc\n");
++				return ret;
++			}
+ 		}
+ 
+ 		/* Delay enabling VCC for > 10us (T_ivd) after IOVCC */
+ 		usleep_range(10, 100);
+ 
+-		ret = regulator_enable(tsdata->vcc);
+-		if (ret) {
+-			dev_err(dev, "Failed to enable vcc\n");
+-			regulator_disable(tsdata->iovcc);
+-			return ret;
++		if (!IS_ERR_OR_NULL(tsdata->vcc)) {
++			ret = regulator_enable(tsdata->vcc);
++			if (ret) {
++				dev_err(dev, "Failed to enable vcc\n");
++				if (!IS_ERR_OR_NULL(tsdata->iovcc))
++					regulator_disable(tsdata->iovcc);
++				return ret;
++			}
+ 		}
+ 
+ 		usleep_range(1000, 2000);

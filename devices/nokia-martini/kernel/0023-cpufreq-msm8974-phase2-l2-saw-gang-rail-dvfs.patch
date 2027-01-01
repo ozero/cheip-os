@@ -1,0 +1,939 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cheip OS Lumia 930 port <cheip@localhost>
+Date: Mon, 28 Dec 2026 00:20:00 +0100
+Subject: [PATCH] soc/clk/cpufreq: qcom: MSM8974 phase 2 Krait gang-rail DVFS
+
+Enable complete Krait DVFS on MSM8974 (Nokia Lumia 930 / martini):
+
+- soc: qcom: spm: add the L2/APCS SAW2 gang-rail regulator and its
+  PMIC/SPMI voltage handshake, PMIC_STS confirmation, preempt-safe
+  spm_lock serialization against per-CPU SPC, boot-time SMPS PWM and
+  4-phase configuration, debugfs rail statistics, and adopt the
+  bootloader setpoint (0xb7 / 915 mV) instead of forcing init_uV.
+- clk: qcom: krait-cc: program the KPSS APC power-gate sequencer and
+  MDD bandgap at probe, fix secondary-mux parent order (aux/qsb),
+  handle ABORT_RATE_CHANGE, prepare gpll0_vote, and wait for HFPLLs.
+- clk: qcom: clk-krait: return the safe parent for unmapped mux
+  selectors and reject round_rate on an orphaned divider.
+- clk: qcom: clk-hfpll/hfpll: fix lock-bit polling, emit L_VAL WARN on
+  timeout, mask MODE in init and keep running/locked PLLs initialized,
+  and seed the MSM8974 L_VAL with 0x1c.
+- cpufreq: qcom-cpufreq-nvmem: attach the MSM8974 CX performance domain
+  so CPU OPP required-opps votes VDDCX.
+
+Based on msm8974-mainline PR #33 and KorelisLabs lumia-1520-mainline
+patches 0019, 0020, 0022, 0023, 0024-0029, 0031, 0033, 0034, 0036, 0037.
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -7,6 +7,9 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/debugfs.h>
++#include <linux/seq_file.h>
++#include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+@@ -40,6 +43,22 @@
+ #define SPM_AVS_CTL_MAX_VLVL		GENMASK(22, 17)
+ #define SPM_AVS_CTL_MIN_VLVL		GENMASK(15, 10)
+ 
++/* SAW2 v2.1 specific definitions */
++#define SPM_2_1_VCTL_VLVL		GENMASK(7, 0)
++#define SPM_2_1_VCTL_PORT		GENMASK(18, 16)
++#define SPM_2_1_AVS_CTL_AVS_ENABLED	BIT(0)
++#define SPM_2_1_PMIC_STS_CURR_VLVL	GENMASK(7, 0)
++#define SPM_2_1_PMIC_STS_STATE		GENMASK(17, 16)
++
++/*
++ * The gang-rail SAW2 also carries the SMPS phase count (VCTL port 1) and
++ * FTS mode (VCTL port 2); the data byte for port 2 selects PFM (0x00) or
++ * PWM (0x80).
++ */
++#define SPM_SAW_PHASE_PORT		1
++#define SPM_SAW_FTS_PORT		2
++#define SPM_FTS_PWM			0x80
++
+ enum spm_reg {
+ 	SPM_REG_CFG,
+ 	SPM_REG_SPM_CTL,
+@@ -83,8 +102,38 @@
+ 	void __iomem *reg_base;
+ 	const struct spm_reg_data *reg_data;
+ 	struct device *dev;
++	/*
++	 * volt_sel_req is the selector a set_vdd() call must program;
++	 * volt_sel is the last selector CONFIRMED by the PMIC handshake and
++	 * is what get_voltage_sel() reports.  They must stay separate: if a
++	 * failed write updated volt_sel, the regulator core's retry would
++	 * compare the request against the poisoned cache, skip the hardware
++	 * write AND the ramp delay, and report success - after which the OPP
++	 * core raises the CPU clock against a rail that never moved.
++	 */
+ 	unsigned int volt_sel;
++	unsigned int volt_sel_req;
++	/*
++	 * Counters for the rail handshake, exposed through debugfs.  A failed
++	 * handshake is the one event on this platform that is known to end in
++	 * a silent reset when software then clocks the CPU against a rail that
++	 * did not move, so it must be countable rather than only appearing as
++	 * a rate-limited log line.
++	 */
++	unsigned int vdd_writes;
++	unsigned int vdd_timeouts;
++	struct dentry *debugfs;
+ 	int reg_cpu;
++	/*
++	 * set_vdd() cannot return a value (it is an smp_call_func_t), so it
++	 * records the outcome here for spm_set_voltage_sel() to propagate.
++	 */
++	int set_vdd_ret;
++	/*
++	 * The gang rail's PMIC_STS as the boot firmware left it, read before
++	 * probe writes anything to the SAW.
++	 */
++	u32 boot_pmic_sts;
+ };
+ 
+ static const u16 spm_reg_offset_v4_1[SPM_REG_NR] = {
+@@ -194,7 +243,43 @@
+ 	[SPM_REG_SEQ_ENTRY]	= 0x80,
+ };
+ 
+-/* SPM register data for 8974, 8084 */
++/* Extended v2.1 offset table with voltage control registers for 8974/8084 */
++static const u16 spm_reg_offset_v2_1_cpu[SPM_REG_NR] = {
++	[SPM_REG_CFG]		= 0x08,
++	[SPM_REG_STS0]		= 0x0C,
++	[SPM_REG_PMIC_STS]	= 0x14,
++	[SPM_REG_RST]		= 0x18,
++	[SPM_REG_VCTL]		= 0x1C,
++	[SPM_REG_AVS_CTL]	= 0x20,
++	[SPM_REG_AVS_LIMIT]	= 0x24,
++	[SPM_REG_SPM_CTL]	= 0x30,
++	[SPM_REG_DLY]		= 0x34,
++	[SPM_REG_PMIC_DATA_0]	= 0x40,
++	[SPM_REG_PMIC_DATA_1]	= 0x44,
++	[SPM_REG_SEQ_ENTRY]	= 0x80,
++};
++
++static void smp_set_vdd_v1_1(void *data);
++
++static struct linear_range spm_v1_1_regulator_range =
++	REGULATOR_LINEAR_RANGE(700000, 0, 56, 12500);
++
++/*
++ * The selector written to VCTL[7:0] is the raw FTS2 setpoint, zero-based
++ * from 0 V in 5 mV steps; the usable range is 350 mV (70) to 1.275 V (255).
++ */
++static struct linear_range spm_v2_1_regulator_range =
++	REGULATOR_LINEAR_RANGE(350000, 70, 255, 5000);
++
++/*
++ * SPM register data for 8974, 8084 per-CPU.
++ *
++ * These SAWs run idle/sleep sequences only: on MSM8974 the L2/APCS SAW is the
++ * one wired to the PMIC over SPMI, and the vendor accordingly gives its per-CPU
++ * nodes no pmic-data at all.  Use the plain v2.1 offset table so PMIC_DATA_0/1
++ * are not even mapped here - the extended table plus a PMIC payload would let a
++ * per-CPU sequencer drive the shared Krait rail behind the regulator's back.
++ */
+ static const struct spm_reg_data spm_reg_8974_8084_cpu  = {
+ 	.reg_offset = spm_reg_offset_v2_1,
+ 	.spm_cfg = 0x1,
+@@ -206,6 +291,29 @@
+ 	.start_index[PM_SLEEP_MODE_SPC] = 3,
+ };
+ 
++static void smp_set_vdd_v2_1_l2(void *data);
++
++/*
++ * SPM register data for 8974, 8084 L2/APCS master SAW2.
++ * On MSM8974, only the L2 SAW2 is connected to the PMIC via SPMI for
++ * voltage control.  Per-CPU SAW2 units handle only idle/sleep sequences.
++ * The L2 SAW2 controls the shared Krait voltage rail (gang supply).
++ */
++static const struct spm_reg_data spm_reg_8974_8084_l2  = {
++	.reg_offset = spm_reg_offset_v2_1_cpu,
++	.spm_cfg = 0x14,
++	.spm_dly = 0x3C102800,
++	.pmic_data[0] = 0x02030080,
++	.pmic_data[1] = 0x00030000,
++	.seq = { 0x1F, 0x00, 0x03, 0x00, 0x0F },
++	.start_index[PM_SLEEP_MODE_STBY] = 0,
++	.start_index[PM_SLEEP_MODE_SPC] = 0,
++	.set_vdd = smp_set_vdd_v2_1_l2,
++	.range = &spm_v2_1_regulator_range,
++	.init_uV = 1100000,
++	.ramp_delay = 1250,
++};
++
+ /* SPM register data for 8226 */
+ static const struct spm_reg_data spm_reg_8226_cpu  = {
+ 	.reg_offset = spm_reg_offset_v2_1,
+@@ -231,12 +339,6 @@
+ 	[SPM_REG_SEQ_ENTRY]	= 0x80,
+ };
+ 
+-static void smp_set_vdd_v1_1(void *data);
+-
+-/* SPM register data for 8064 */
+-static struct linear_range spm_v1_1_regulator_range =
+-	REGULATOR_LINEAR_RANGE(700000, 0, 56, 12500);
+-
+ static const struct spm_reg_data spm_reg_8064_cpu = {
+ 	.reg_offset = spm_reg_offset_v1_1,
+ 	.spm_cfg = 0x1F,
+@@ -287,30 +389,80 @@
+ 	return readl_relaxed(drv->reg_base + drv->reg_data->reg_offset[reg]);
+ }
+ 
++static DEFINE_RAW_SPINLOCK(spm_lock);
++
+ void spm_set_low_power_mode(struct spm_driver_data *drv,
+ 			    enum pm_sleep_mode mode)
+ {
++	unsigned long flags;
+ 	u32 start_index;
+ 	u32 ctl_val;
+ 
+ 	start_index = drv->reg_data->start_index[mode];
+ 
++	raw_spin_lock_irqsave(&spm_lock, flags);
+ 	ctl_val = spm_register_read(drv, SPM_REG_SPM_CTL);
+ 	ctl_val &= ~(SPM_CTL_INDEX << SPM_CTL_INDEX_SHIFT);
+ 	ctl_val |= start_index << SPM_CTL_INDEX_SHIFT;
+ 	ctl_val |= SPM_CTL_EN;
+ 	spm_register_write_sync(drv, SPM_REG_SPM_CTL, ctl_val);
++	raw_spin_unlock_irqrestore(&spm_lock, flags);
++}
++
++static int spm_program_vdd(struct spm_driver_data *drv, unsigned int selector)
++{
++	unsigned long flags;
++
++	drv->volt_sel_req = selector;
++	drv->set_vdd_ret = 0;
++	drv->vdd_writes++;
++
++	if (drv->reg_cpu >= 0) {
++		int ret = smp_call_function_single(drv->reg_cpu,
++						  drv->reg_data->set_vdd,
++						  drv, true);
++		return ret ? : drv->set_vdd_ret;
++	}
++
++	/*
++	 * Run the L2/APCS gang-rail write (RST kick -> VCTL -> PMIC_STS poll)
++	 * under spm_lock with interrupts disabled.  This rail has no
++	 * associated CPU (reg_cpu < 0) so set_vdd() executes in the caller's
++	 * context on an arbitrary CPU.  Taking spm_lock serializes this write
++	 * against any sibling core entering or exiting cpuidle power-collapse
++	 * (spm_set_low_power_mode), preventing concurrent SPM state-machine
++	 * corruption on the shared APCS/PMIC bus.
++	 */
++	raw_spin_lock_irqsave(&spm_lock, flags);
++	drv->reg_data->set_vdd(drv);
++	raw_spin_unlock_irqrestore(&spm_lock, flags);
++
++	/*
++	 * Propagate a failed rail write.  Without this the OPP core sees
++	 * success and goes on to raise the clock, so a rail that never reached
++	 * the requested level is followed by a frequency the silicon has not
++	 * been given the voltage for.  The vendor driver returns -EIO here and
++	 * aborts the transition for the same reason.
++	 */
++	return drv->set_vdd_ret;
+ }
+ 
+ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
+ {
+-	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
++	return spm_program_vdd(rdev_get_drvdata(rdev), selector);
++}
+ 
+-	drv->volt_sel = selector;
++static int spm_stats_show(struct seq_file *s, void *data)
++{
++	struct spm_driver_data *drv = s->private;
+ 
+-	/* Always do the SAW register writes on the corresponding CPU */
+-	return smp_call_function_single(drv->reg_cpu, drv->reg_data->set_vdd, drv, true);
++	seq_printf(s, "vdd_writes   %u\n", drv->vdd_writes);
++	seq_printf(s, "vdd_timeouts %u\n", drv->vdd_timeouts);
++	seq_printf(s, "volt_sel     %u (confirmed)\n", drv->volt_sel);
++	seq_printf(s, "volt_sel_req %u (last requested)\n", drv->volt_sel_req);
++	return 0;
+ }
++DEFINE_SHOW_ATTRIBUTE(spm_stats);
+ 
+ static int spm_get_voltage_sel(struct regulator_dev *rdev)
+ {
+@@ -333,7 +485,7 @@
+ 	unsigned int vlevel, volt_sel;
+ 	bool avs_enabled;
+ 
+-	volt_sel = drv->volt_sel;
++	volt_sel = drv->volt_sel_req;
+ 	vlevel = volt_sel | 0x80; /* band */
+ 
+ 	avs_ctl = spm_register_read(drv, SPM_REG_AVS_CTL);
+@@ -366,8 +518,11 @@
+ 				     1, 200, false,
+ 				     drv, SPM_REG_STS1)) {
+ 		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n", sts, vlevel);
++		drv->set_vdd_ret = -ETIMEDOUT;
++		drv->vdd_timeouts++;
+ 		goto enable_avs;
+ 	}
++	drv->volt_sel = volt_sel;
+ 
+ 	if (avs_enabled) {
+ 		unsigned int max_avs = volt_sel;
+@@ -385,6 +540,99 @@
+ 	}
+ }
+ 
++
++/*
++ * Write one of the L2 SAW2's non-voltage PMIC ports: the SMPS phase count on
++ * port 1, the FTS mode on port 2.  Unlike the voltage port (0) these do not
++ * update PMIC_STS[7:0], so completion is confirmed by waiting for the PMIC FSM
++ * to return to idle (PMIC_STS[17:16] == 0), as the vendor does.  The next
++ * voltage write clears the port field back to 0.
++ */
++static int spm_saw_write_pmic_port(struct spm_driver_data *drv, u32 port,
++				   u32 data)
++{
++	unsigned int vctl, pmic_sts;
++
++	vctl = spm_register_read(drv, SPM_REG_VCTL);
++	vctl &= ~(SPM_2_1_VCTL_VLVL | SPM_2_1_VCTL_PORT);
++	vctl |= FIELD_PREP(SPM_2_1_VCTL_PORT, port) | (data & 0xff);
++	spm_register_write(drv, SPM_REG_VCTL, vctl);
++
++	return read_poll_timeout_atomic(spm_register_read, pmic_sts,
++					!(pmic_sts & SPM_2_1_PMIC_STS_STATE),
++					1, 200, false, drv, SPM_REG_PMIC_STS);
++}
++
++/*
++ * smp_set_vdd_v2_1_l2 - Set voltage via L2/APCS SAW2 (MSM8974 gang supply).
++ *
++ * On MSM8974 only the L2 SAW2 at 0xf9012000 is wired to the PMIC via SPMI.
++ * This function is called directly (not via smp_call_function_single) because
++ * L2 SAW2 MMIO is bus-accessible from any CPU.
++ */
++static void smp_set_vdd_v2_1_l2(void *data)
++{
++	struct spm_driver_data *drv = data;
++	unsigned int vctl, avs_ctl, pmic_sts;
++	unsigned int vlevel, volt_sel;
++	bool avs_enabled;
++
++	volt_sel = drv->volt_sel_req;
++	vlevel = volt_sel;
++
++	avs_ctl = spm_register_read(drv, SPM_REG_AVS_CTL);
++	avs_enabled = avs_ctl & SPM_2_1_AVS_CTL_AVS_ENABLED;
++
++	if (avs_enabled) {
++		avs_ctl &= ~SPM_2_1_AVS_CTL_AVS_ENABLED;
++		spm_register_write(drv, SPM_REG_AVS_CTL, avs_ctl);
++	}
++
++	spm_register_write(drv, SPM_REG_RST, 1);
++
++	vctl = spm_register_read(drv, SPM_REG_VCTL);
++
++	/*
++	 * PORT must be 0 (the vctl port): nonzero ports route the data byte
++	 * to the PMIC phase/PFM controls instead of the voltage setpoint,
++	 * and PMIC_STS only reflects writes made through port 0.
++	 */
++	vctl &= ~(SPM_2_1_VCTL_VLVL | SPM_2_1_VCTL_PORT);
++	vctl |= vlevel;
++
++	spm_register_write(drv, SPM_REG_VCTL, vctl);
++
++	/*
++	 * Wait for the PMIC arbiter to latch the new setpoint.  The analog
++	 * ramp is waited out by the regulator core via ramp_delay.
++	 */
++	if (read_poll_timeout_atomic(spm_register_read,
++				     pmic_sts,
++				     (pmic_sts & SPM_2_1_PMIC_STS_CURR_VLVL) == vlevel,
++				     1, 200, false,
++				     drv, SPM_REG_PMIC_STS)) {
++		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n",
++				    pmic_sts & 0xff, vlevel);
++		drv->set_vdd_ret = -ETIMEDOUT;
++		drv->vdd_timeouts++;
++		return;
++	}
++
++	/*
++	 * AVS is left disabled deliberately.  It is off by design on this SoC:
++	 * the vendor programs AVS_CTL/AVS_LIMIT to zero on every SAW at init
++	 * and never arms it.  The window this code used to rebuild cannot even
++	 * be expressed in the registers it writes - MIN_VLVL and MAX_VLVL are
++	 * 6 bits wide, inherited from v1.1 whose selectors fit, while a v2.1
++	 * selector reaches 255, so a window built from one is silently
++	 * truncated: selector 180 (900 mV) becomes 48 (240 mV), authorising the
++	 * hardware to track the shared Krait rail down to an arbitrary level
++	 * with no software involvement.
++	 */
++	drv->volt_sel = volt_sel;
++	drv->set_vdd_ret = 0;
++}
++
+ static int spm_get_cpu(struct device *dev)
+ {
+ 	int cpu;
+@@ -411,6 +659,40 @@
+ 	return -EOPNOTSUPP;
+ }
+ 
++/*
++ * Start the MSM8974 gang rail at the setpoint the boot firmware left in the
++ * PMIC instead of at init_uV.  The CPUs and the L2 are running at the
++ * firmware's clocks on that voltage when this probes, so it is known to be
++ * enough for them; init_uV is not known to be either enough or wanted, and
++ * it stays in force until cpufreq first sets a voltage, which can be long
++ * after boot when the cpufreq drivers are modules.  On the Nokia Lumia 1520
++ * and Lumia 930 the firmware leaves selector 0xb7 (915 mV) with every core
++ * at 960 MHz, while init_uV would hold the rail at 1.1 V.
++ *
++ * Fall back to init_uV if the PMIC FSM was not idle when it was read or the
++ * selector is outside the regulator's range.
++ */
++static bool spm_adopt_boot_selector(struct spm_driver_data *drv)
++{
++	const struct linear_range *range = drv->reg_data->range;
++	u32 sts = drv->boot_pmic_sts;
++	unsigned int sel, uV;
++
++	if (drv->reg_data->set_vdd != smp_set_vdd_v2_1_l2)
++		return false;
++	if (sts & SPM_2_1_PMIC_STS_STATE)
++		return false;
++
++	sel = FIELD_GET(SPM_2_1_PMIC_STS_CURR_VLVL, sts);
++	if (linear_range_get_value(range, sel, &uV))
++		return false;
++
++	drv->volt_sel = sel;
++	dev_info(drv->dev, "gang rail starts at the boot setpoint: %u uV (selector %#x)\n",
++		 uV, sel);
++	return true;
++}
++
+ static int spm_register_regulator(struct device *dev, struct spm_driver_data *drv)
+ {
+ 	struct regulator_config config = {
+@@ -419,6 +701,7 @@
+ 	};
+ 	struct regulator_desc *rdesc;
+ 	struct regulator_dev *rdev;
++	unsigned int init_sel;
+ 	int ret;
+ 	bool found;
+ 
+@@ -441,30 +724,47 @@
+ 	rdesc->ramp_delay = drv->reg_data->ramp_delay;
+ 
+ 	ret = spm_get_cpu(dev);
+-	if (ret < 0)
+-		return ret;
++	if (ret >= 0) {
++		drv->reg_cpu = ret;
++		dev_dbg(dev, "SAW2 regulator bound to CPU %d\n", drv->reg_cpu);
++	} else {
++		drv->reg_cpu = -1;
++		dev_dbg(dev, "SAW2 L2 regulator (shared rail)\n");
++	}
+ 
+-	drv->reg_cpu = ret;
+-	dev_dbg(dev, "SAW2 bound to CPU %d\n", drv->reg_cpu);
++	if (IS_ENABLED(CONFIG_DEBUG_FS)) {
++		drv->debugfs = debugfs_create_dir(dev_name(dev), NULL);
++		debugfs_create_file("rail", 0444, drv->debugfs, drv,
++				    &spm_stats_fops);
++	}
++
++	if (spm_adopt_boot_selector(drv)) {
++		init_sel = drv->volt_sel;
++	} else {
++		ret = linear_range_get_selector_high(drv->reg_data->range,
++						     drv->reg_data->init_uV,
++						     &init_sel, &found);
++		if (ret) {
++			dev_err(dev, "Initial uV value out of bounds\n");
++			return ret;
++		}
++	}
+ 
+ 	/*
+-	 * Program initial voltage, otherwise registration will also try
+-	 * setting the voltage, which might result in undervolting the CPU.
++	 * Program the initial voltage (the boot setpoint when adopted) so the
++	 * hardware matches what get_voltage_sel() reports, and leave VCTL on
++	 * the voltage port after the probe-time PMIC port writes.  If the PMIC
++	 * never confirms it, do not register the regulator: reporting a level
++	 * the rail is not at would let the first OPP transition skip its
++	 * write.  Without the regulator cpufreq stays off and the CPUs keep
++	 * the boot voltage and clock.
+ 	 */
+-	drv->volt_sel = DIV_ROUND_UP(drv->reg_data->init_uV - rdesc->min_uV,
+-				     rdesc->uV_step);
+-	ret = linear_range_get_selector_high(drv->reg_data->range,
+-					     drv->reg_data->init_uV,
+-					     &drv->volt_sel,
+-					     &found);
++	ret = spm_program_vdd(drv, init_sel);
+ 	if (ret) {
+-		dev_err(dev, "Initial uV value out of bounds\n");
++		dev_err(dev, "failed to program initial voltage: %d\n", ret);
+ 		return ret;
+ 	}
+ 
+-	/* Always do the SAW register writes on the corresponding CPU */
+-	smp_call_function_single(drv->reg_cpu, drv->reg_data->set_vdd, drv, true);
+-
+ 	rdev = devm_regulator_register(dev, rdesc, &config);
+ 	if (IS_ERR(rdev)) {
+ 		dev_err(dev, "failed to register regulator\n");
+@@ -489,6 +789,8 @@
+ 	  .data = &spm_reg_8939_cpu },
+ 	{ .compatible = "qcom,msm8974-saw2-v2.1-cpu",
+ 	  .data = &spm_reg_8974_8084_cpu },
++	{ .compatible = "qcom,msm8974-saw2-v2.1-l2",
++	  .data = &spm_reg_8974_8084_l2 },
+ 	{ .compatible = "qcom,msm8976-gold-saw2-v2.3-l2",
+ 	  .data = &spm_reg_8976_gold_l2 },
+ 	{ .compatible = "qcom,msm8976-silver-saw2-v2.3-l2",
+@@ -527,6 +829,10 @@
+ 	drv->dev = &pdev->dev;
+ 	platform_set_drvdata(pdev, drv);
+ 
++	/* Read the gang rail's boot setpoint before anything is written. */
++	if (drv->reg_data->set_vdd == smp_set_vdd_v2_1_l2)
++		drv->boot_pmic_sts = spm_register_read(drv, SPM_REG_PMIC_STS);
++
+ 	/* Write the SPM sequences first.. */
+ 	addr = drv->reg_base + drv->reg_data->reg_offset[SPM_REG_SEQ_ENTRY];
+ 	__iowrite32_copy(addr, drv->reg_data->seq,
+@@ -538,8 +844,15 @@
+ 	 * CPU was held in reset, the reset signal could trigger the SPM state
+ 	 * machine, before the sequences are completely written.
+ 	 */
+-	spm_register_write(drv, SPM_REG_AVS_CTL, drv->reg_data->avs_ctl);
+-	spm_register_write(drv, SPM_REG_AVS_LIMIT, drv->reg_data->avs_limit);
++	/*
++	 * Write these whenever the SoC maps them, rather than only when the
++	 * value is nonzero: zero is a meaningful value here - it means "AVS
++	 * off" - and skipping it leaves whatever the bootloader armed in place.
++	 */
++	if (drv->reg_data->reg_offset[SPM_REG_AVS_CTL])
++		spm_register_write(drv, SPM_REG_AVS_CTL, drv->reg_data->avs_ctl);
++	if (drv->reg_data->reg_offset[SPM_REG_AVS_LIMIT])
++		spm_register_write(drv, SPM_REG_AVS_LIMIT, drv->reg_data->avs_limit);
+ 	spm_register_write(drv, SPM_REG_CFG, drv->reg_data->spm_cfg);
+ 	spm_register_write(drv, SPM_REG_DLY, drv->reg_data->spm_dly);
+ 	spm_register_write(drv, SPM_REG_PMIC_DLY, drv->reg_data->pmic_dly);
+@@ -552,6 +865,28 @@
+ 	if (drv->reg_data->reg_offset[SPM_REG_SPM_CTL])
+ 		spm_set_low_power_mode(drv, PM_SLEEP_MODE_STBY);
+ 
++	/*
++	 * MSM8974 gang rail: put the SMPS into its heavy-load configuration
++	 * (PWM mode, all four phases) once at boot.  The bootloader leaves the
++	 * buck in a light-load configuration; it holds up under idle and
++	 * frequency transitions, but sustained multi-core load draws more
++	 * current than that configuration can supply and the SoC-side rail
++	 * droops into a silent PS_HOLD reset while VBAT stays healthy
++	 * (measured: identical 4-core load dies in seconds to minutes in the
++	 * boot configuration and runs indefinitely in PWM/4-phase).  The vendor
++	 * reaches the same state through its per-transition phase management;
++	 * setting it statically avoids that machinery (a per-transition port
++	 * write A/B-tested worse here) at the cost of PFM idle efficiency.
++	 */
++	if (drv->reg_data == &spm_reg_8974_8084_l2) {
++		if (spm_saw_write_pmic_port(drv, SPM_SAW_FTS_PORT, SPM_FTS_PWM))
++			dev_warn(&pdev->dev, "failed to set the SMPS to PWM\n");
++		udelay(50);	/* PFM -> PWM exit settle */
++		if (spm_saw_write_pmic_port(drv, SPM_SAW_PHASE_PORT, 3))
++			dev_warn(&pdev->dev, "failed to set 4-phase mode\n");
++		udelay(50);	/* phase-count raise settle */
++	}
++
+ 	if (IS_ENABLED(CONFIG_REGULATOR))
+ 		return spm_register_regulator(&pdev->dev, drv);
+ 
+diff --git a/drivers/clk/qcom/clk-krait.c b/drivers/clk/qcom/clk-krait.c
+--- a/drivers/clk/qcom/clk-krait.c
++++ b/drivers/clk/qcom/clk-krait.c
+@@ -80,13 +80,28 @@
+ {
+ 	struct krait_mux_clk *mux = to_krait_mux_clk(hw);
+ 	u32 sel;
++	int index;
+ 
+ 	sel = krait_get_l2_indirect_reg(mux->offset);
+ 	sel >>= mux->shift;
+ 	sel &= mux->mask;
+ 	mux->en_mask = sel;
+ 
+-	return clk_mux_val_to_index(hw, mux->parent_map, 0, sel);
++	index = clk_mux_val_to_index(hw, mux->parent_map, 0, sel);
++	if (index < 0) {
++		/*
++		 * The hardware holds a selector this mux has no mapping for.
++		 * Returning the error through the u8 return type would turn
++		 * -EINVAL into index 234, which callers then feed back to
++		 * .set_parent and into parent_map[] - far out of bounds of a
++		 * two or three entry table. Report the safe parent instead.
++		 */
++		pr_warn_once("%s: unmapped mux selector %u, assuming safe parent\n",
++			     clk_hw_get_name(hw), sel);
++		return mux->safe_sel;
++	}
++
++	return index;
+ }
+ 
+ const struct clk_ops krait_mux_clk_ops = {
+@@ -99,7 +114,13 @@
+ /* The divider can divide by 2, 4, 6 and 8. But we only really need div-2. */
+ static int krait_div2_determine_rate(struct clk_hw *hw, struct clk_rate_request *req)
+ {
+-	req->best_parent_rate = clk_hw_round_rate(clk_hw_get_parent(hw), req->rate * 2);
++	struct clk_hw *parent = clk_hw_get_parent(hw);
++
++	/* An orphaned divider (its HFPLL not registered yet) has no rate to offer. */
++	if (!parent)
++		return -EINVAL;
++
++	req->best_parent_rate = clk_hw_round_rate(parent, req->rate * 2);
+ 	req->rate = DIV_ROUND_UP(req->best_parent_rate, 2);
+ 	return 0;
+ }
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2018, The Linux Foundation. All rights reserved.
+ 
+ #include <linux/kernel.h>
++#include <linux/delay.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -9,6 +10,7 @@
+ #include <linux/io.h>
+ #include <linux/of.h>
+ #include <linux/clk.h>
++#include <linux/cpumask.h>
+ #include <linux/clk-provider.h>
+ #include <linux/slab.h>
+ 
+@@ -52,11 +54,11 @@
+ 		ret = krait_mux_clk_ops.set_parent(&mux->hw, mux->safe_sel);
+ 		mux->reparent = false;
+ 	/*
+-	 * By the time POST_RATE_CHANGE notifier is called,
+-	 * clk framework itself would have changed the parent for the new rate.
+-	 * Only otherwise, put back to the old parent.
++	 * ABORT_RATE_CHANGE has to be handled the same way: the core sends it
++	 * when any notifier fails PRE, and without restoring the parent here
++	 * the CPU (or the L2) is left on the safe parent permanently.
+ 	 */
+-	} else if (event == POST_RATE_CHANGE) {
++	} else if (event == POST_RATE_CHANGE || event == ABORT_RATE_CHANGE) {
+ 		if (!mux->reparent)
+ 			ret = krait_mux_clk_ops.set_parent(&mux->hw,
+ 							   mux->old_index);
+@@ -145,9 +147,15 @@
+ {
+ 	int cpu, ret;
+ 	struct krait_mux_clk *mux;
++	/*
++	 * Parent order must line up with sec_mux_map: the hardware select
++	 * value for the aux source is 2 and for QSB is 0 (the vendor's
++	 * clock-krait-8974 MUX_SRC_LIST is the register-level reference).
++	 * The aux entry (index 0) is filled in below.
++	 */
+ 	static struct clk_parent_data sec_mux_list[2] = {
+-		{ .name = "qsb", .fw_name = "qsb" },
+ 		{},
++		{ .name = "qsb", .fw_name = "qsb" },
+ 	};
+ 	struct clk_init_data init = {
+ 		.parent_data = sec_mux_list,
+@@ -188,10 +196,11 @@
+ 			clk = ERR_PTR(-ENOMEM);
+ 			goto err_aux;
+ 		}
+-		sec_mux_list[1].fw_name = parent_name;
+-		sec_mux_list[1].name = parent_name;
++		sec_mux_list[0].fw_name = parent_name;
++		sec_mux_list[0].name = parent_name;
+ 	} else {
+-		sec_mux_list[1].name = "acpu_aux";
++		sec_mux_list[0].name = "acpu_aux";
++		sec_mux_list[0].fw_name = "acpu_aux";
+ 	}
+ 
+ 	ret = devm_clk_hw_register(dev, &mux->hw);
+@@ -343,6 +352,118 @@
+ };
+ MODULE_DEVICE_TABLE(of, krait_cc_match_table);
+ 
++/*
++ * KPSS APC power-gate sequencer + MDD bandgap configuration.
++ *
++ * The per-core APC power-gate hardware (head-switch sequencer and the MDD
++ * bandgap that references the core LDO) comes out of the boot chain
++ * completely unprogrammed on msm8974 (all registers read 0x0), and nothing
++ * in the mainline stack ever configures it.  The downstream
++ * krait-regulator driver programs it at probe, before any CPU rail
++ * movement (kvreg_hw_init()/glb_init()), and treats that as a hard
++ * prerequisite: with the sequencer unconfigured, gang-rail voltage swings
++ * driven by cpufreq silently reset the SoC (PS_HOLD, no console output)
++ * within minutes once cores are under load.
++ *
++ * Program the vendor values here, before the CPU clocks are registered,
++ * so that no cpufreq transition can ever precede this configuration.
++ * BHS-only static mode is used (no core LDO), which is the mode the
++ * running vendor stack keeps whenever core voltages exceed 850 mV.
++ *
++ * The addresses are SoC-fixed for the KPSS subsystem; a proper binding
++ * (qcom,krait-apc) would be needed for an upstream submission.
++ */
++#define KPSS_GCC_PHYS		0xf9011000
++#define KPSS_GCC_SIZE		0x1000
++#define KPSS_GCC_VERSION	0xfd0
++#define KPSS_PWR_GATE_CONFIG	0x044
++#define KPSS_VERSION_2P0	0x20000000
++
++#define KRAIT_ACS_PHYS(cpu)	(0xf9088000 + 0x10000 * (cpu))
++#define KRAIT_ACS_SIZE		0x3000
++#define APC_PWR_GATE_MODE	0x1c
++#define APC_PWR_GATE_DLY	0x20
++#define APC_MDD_CONFIG_CTL	0x2800
++#define APC_MDD_MODE		0x2810
++
++static void krait_apc_hw_init(struct device *dev)
++{
++	void __iomem *gcc, *acs;
++	u32 version;
++	int cpu;
++
++	gcc = ioremap(KPSS_GCC_PHYS, KPSS_GCC_SIZE);
++	if (!gcc) {
++		dev_warn(dev, "APC: cannot map KPSS GCC, power-gate config skipped\n");
++		return;
++	}
++	version = readl_relaxed(gcc + KPSS_GCC_VERSION);
++	writel_relaxed(version > KPSS_VERSION_2P0 ? 0x0308736e : 0x0008736e,
++		       gcc + KPSS_PWR_GATE_CONFIG);
++	mb();
++	iounmap(gcc);
++
++	for_each_possible_cpu(cpu) {
++		acs = ioremap(KRAIT_ACS_PHYS(cpu), KRAIT_ACS_SIZE);
++		if (!acs) {
++			dev_warn(dev, "APC: cannot map CPU%d ACS\n", cpu);
++			continue;
++		}
++		/* MDD bandgap that references the LDO, then enable MDD */
++		writel_relaxed(0x00000190, acs + APC_MDD_CONFIG_CTL);
++		writel_relaxed(0x00000002, acs + APC_MDD_MODE);
++		mb();
++		udelay(5);
++		if (version > KPSS_VERSION_2P0) {
++			/* hardware sequencer delays, then enable it in BHS mode */
++			writel_relaxed(0x30430600, acs + APC_PWR_GATE_DLY);
++			writel_relaxed(0x00000021, acs + APC_PWR_GATE_MODE);
++			mb();
++			udelay(1);
++		}
++		iounmap(acs);
++	}
++
++	dev_info(dev, "APC power-gate sequencer configured (KPSS %08x, BHS)\n",
++		 version);
++}
++
++/*
++ * The HFPLLs parent every mux registered here, and probe ends by setting
++ * rates through them. If their provider is not registered yet, the HFPLL
++ * dividers are orphans and that rate setting walks into a missing parent
++ * while holding the clock framework's prepare lock. fw_devlink normally
++ * orders the two drivers, but it stops enforcing the "clocks" dependency
++ * once deferred_probe_timeout has passed, so when both are modules loaded
++ * by udev krait-cc can win the race. Wait for the HFPLLs explicitly.
++ */
++static int krait_cc_wait_for_hfplls(struct device *dev)
++{
++	struct clk *clk;
++	char name[16];
++	int cpu;
++
++	for (cpu = -1; cpu < (int)nr_cpu_ids; cpu++) {
++		if (cpu < 0)
++			strscpy(name, "hfpll_l2", sizeof(name));
++		else if (cpu_possible(cpu))
++			snprintf(name, sizeof(name), "hfpll%d", cpu);
++		else
++			continue;
++
++		clk = clk_get(dev, name);
++		if (IS_ERR(clk)) {
++			if (PTR_ERR(clk) == -EPROBE_DEFER)
++				return dev_err_probe(dev, -EPROBE_DEFER,
++						     "waiting for %s\n", name);
++			continue;	/* not named in DT: older bindings */
++		}
++		clk_put(clk);
++	}
++
++	return 0;
++}
++
+ static int krait_cc_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -351,6 +472,14 @@
+ 	struct clk_hw *mux, *l2_pri_mux;
+ 	struct clk *clk, **clks;
+ 	bool unique_aux = !!device_get_match_data(dev);
++	int ret;
++
++	ret = krait_cc_wait_for_hfplls(dev);
++	if (ret)
++		return ret;
++
++	if (!unique_aux)	/* msm8974 family (krait-cc-v2) */
++		krait_apc_hw_init(dev);
+ 
+ 	/* Rate is 1 because 0 causes problems for __clk_mux_determine_rate */
+ 	clk = clk_register_fixed_rate(dev, "qsb", NULL, 0, 1);
+@@ -362,6 +491,7 @@
+ 						"gpll0_vote", 0, 1, 2);
+ 		if (IS_ERR(clk))
+ 			return PTR_ERR(clk);
++		clk_prepare_enable(clk);
+ 	}
+ 
+ 	/* Krait configurations have at most 4 CPUs and one L2 */
+diff --git a/drivers/clk/qcom/clk-hfpll.c b/drivers/clk/qcom/clk-hfpll.c
+--- a/drivers/clk/qcom/clk-hfpll.c
++++ b/drivers/clk/qcom/clk-hfpll.c
+@@ -76,16 +76,19 @@
+ 	regmap_update_bits(regmap, hd->mode_reg, PLL_RESET_N, PLL_RESET_N);
+ 
+ 	/* Wait for PLL to lock. */
+-	if (hd->status_reg)
+-		/*
+-		 * Busy wait. Should never timeout, we add a timeout to
+-		 * prevent any sort of stall.
+-		 */
+-		regmap_read_poll_timeout(regmap, hd->status_reg, val,
+-					 !(val & BIT(hd->lock_bit)), 0,
+-					 100 * USEC_PER_MSEC);
+-	else
++	if (hd->status_reg) {
++		if (regmap_read_poll_timeout_atomic(regmap, hd->status_reg, val,
++						    val & BIT(hd->lock_bit),
++						    1, 200)) {
++			u32 l_val = 0;
++
++			regmap_read(regmap, hd->l_reg, &l_val);
++			WARN_ONCE(1, "%s failed to lock in 200 us (L_VAL %u)\n",
++				  clk_hw_get_name(hw), l_val);
++		}
++	} else {
+ 		udelay(60);
++	}
+ 
+ 	/* Enable PLL output. */
+ 	regmap_update_bits(regmap, hd->mode_reg, PLL_OUTCTRL, PLL_OUTCTRL);
+@@ -210,8 +213,16 @@
+ 	struct regmap *regmap = h->clkr.regmap;
+ 	u32 mode, status;
+ 
++	/*
++	 * Only the low three bits say whether the PLL is running, as in
++	 * hfpll_is_enabled(). Boot firmware may leave other MODE bits set
++	 * (the Lumia 1520/930 UEFI leaves 0x01000007), and comparing the whole
++	 * register would then reprogram - and re-seed L_VAL on - a PLL that
++	 * a CPU or the L2 is running from.
++	 */
+ 	regmap_read(regmap, hd->mode_reg, &mode);
+-	if (mode != (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL)) {
++	if ((mode & (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL)) !=
++	    (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL)) {
+ 		__clk_hfpll_init_once(hw);
+ 		return 0;
+ 	}
+@@ -223,9 +234,18 @@
+ 			     __clk_get_name(hw->clk));
+ 			clk_hfpll_disable(hw);
+ 			__clk_hfpll_init_once(hw);
++			return 0;
+ 		}
+ 	}
+ 
++	/*
++	 * Running and locked: the boot firmware configured this PLL. Keep its
++	 * configuration, and do not let the first re-enable after a rate change
++	 * run __clk_hfpll_init_once(), which would overwrite the L_VAL that
++	 * set_rate has just written with the l_val seed.
++	 */
++	h->init_done = true;
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/clk/qcom/hfpll.c b/drivers/clk/qcom/hfpll.c
+--- a/drivers/clk/qcom/hfpll.c
++++ b/drivers/clk/qcom/hfpll.c
+@@ -43,6 +43,7 @@
+ 	.status_reg = 0x1c,
+ 	.lock_bit = 16,
+ 
++	.l_val = 0x1c,
+ 	.user_val = 0x8,
+ 	.user_vco_mask = 0x100000,
+ 	.low_vco_max_rate = 1248000000,
+diff --git a/drivers/cpufreq/qcom-cpufreq-nvmem.c b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -404,6 +404,12 @@
+ 	.get_version = qcom_cpufreq_krait_name_version,
+ };
+ 
++static const struct qcom_cpufreq_match_data match_data_msm8974 = {
++	.get_version = qcom_cpufreq_krait_name_version,
++	.pd_names = (const char *[]) { "cx" },
++	.num_pd_names = 1,
++};
++
+ static const struct qcom_cpufreq_match_data match_data_msm8909 = {
+ 	.get_version = qcom_cpufreq_simple_get_version,
+ 	.pd_names = (const char *[]) { "perf" },
+@@ -596,7 +602,7 @@
+ 	{ .compatible = "qcom,ipq8074", .data = &match_data_ipq8074 },
+ 	{ .compatible = "qcom,apq8064", .data = &match_data_krait },
+ 	{ .compatible = "qcom,ipq9574", .data = &match_data_kryo },
+-	{ .compatible = "qcom,msm8974", .data = &match_data_krait },
++	{ .compatible = "qcom,msm8974", .data = &match_data_msm8974 },
+ 	{ .compatible = "qcom,msm8960", .data = &match_data_krait },
+ 	{},
+ };
+-- 
+2.53.0
+

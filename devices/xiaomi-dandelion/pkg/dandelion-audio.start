@@ -1,0 +1,25 @@
+#!/bin/sh
+# Default mixer: DL1 -> ADDA -> MT6357 line out -> speaker amp (GPIO153, powered by DAPM only while
+# playing), main mic (AIN0, ACC) -> VUL capture. Volumes: line out 0 dB (loudness is set by Master), mic +24 dB.
+A="amixer -q -c0 cset"
+[ -e /proc/asound/card0 ] || exit 0
+$A name='O03 I05 Switch' on
+$A name='O04 I06 Switch' on
+$A name='INT ADDA O03_O04 Switch' on
+$A name='Line Out Source' Playback
+$A name='Ext Spk Switch' on
+amixer -q -c0 sset Lineout 10
+$A name='O09 I03 Switch' on
+$A name='O10 I04 Switch' on
+$A name='Mic Type Mux' ACC
+$A name='PGA L Mux' AIN0
+$A name='PGA R Mux' AIN0
+amixer -q -c0 sset Mic 4
+# Digital mic boost (softvol in /etc/asound.conf): the control appears after the first capture.
+arecord -q -d 1 -f S16_LE -r 48000 /dev/null 2>/dev/null
+amixer -q -c0 sset 'Mic Boost' 100% 2>/dev/null
+# Master (softvol in /etc/asound.conf): the control appears after the first playback.
+if ! amixer -c0 sget Master >/dev/null 2>&1; then
+	head -c 9600 /dev/zero | aplay -q -t raw -f S16_LE -c 2 -r 48000 2>/dev/null
+	amixer -q -c0 -M sset Master 60% 2>/dev/null
+fi

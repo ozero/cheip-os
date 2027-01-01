@@ -1,0 +1,68 @@
+#!/bin/sh
+# The firmware of the S8's chips is Samsung's and Broadcom's: not ours to put in
+# an image. Every S8 has it in its own SYSTEM partition (the stock system or
+# LineageOS, same paths), which installing Cheip OS leaves alone. Copied from
+# there once, before udev loads the drivers; SYSTEM is only read.
+#   s8-firmware [target directory, default /lib/firmware]
+FW=${1:-/lib/firmware}
+DONE=$FW/s8/.from-system
+[ -e "$DONE" ] && exit 0
+
+for u in /sys/class/block/*/uevent; do
+	grep -qx PARTNAME=SYSTEM "$u" && dev=/dev/$(sed -n 's/^DEVNAME=//p' "$u")
+done
+[ -b "$dev" ] || { echo "no SYSTEM partition"; exit 1; }
+M=$(mktemp -d /run/s8-system.XXXXXX) || exit 1
+mount -t ext4 -o ro,noload "$dev" "$M" || { echo "cannot read SYSTEM ($dev)"; rmdir "$M"; exit 1; }
+V=
+for d in "$M/system/vendor" "$M/vendor"; do
+	[ -f "$d/etc/wifi/bcmdhd_sta.bin_b0" ] && { V=$d; break; }
+done
+
+missing=0
+get() { # from (under vendor), to (under the firmware directory)
+	if [ -s "$V/$1" ]; then
+		mkdir -p "$FW/${2%/*}" && cp "$V/$1" "$FW/$2.new" && mv "$FW/$2.new" "$FW/$2" && return
+	fi
+	echo "missing: $1"; missing=$((missing + 1))
+}
+if [ -n "$V" ]; then
+	# Wi-Fi and Bluetooth. S8s carry modules of Semco and Murata in several
+	# revisions, each with a calibration of its own. The driver reads the id from
+	# the module and asks for the file with that name (kernel patch 0085); ids as
+	# in Samsung's driver (vid_info[] in dhd_custom_cis.c)
+	get etc/wifi/bcmdhd_sta.bin_b0 brcm/brcmfmac4361-pcie.bin
+	get etc/wifi/bcmdhd_clm.blob brcm/brcmfmac4361-pcie.clm_blob
+	while read -r nvram ids; do
+		for id in $ids; do get etc/wifi/nvram.txt_${nvram}_b0 brcm/brcmfmac4361-pcie.module-$id.txt; done
+	done <<-X
+		r01d 5133
+		r01f 6133 7133
+		r02g 6233
+		r01i 8133
+		r02j 8233
+		murata_r013 1322
+		murata_r014 1422 1522
+		murata_r020 2022 2122 2222 2322 2422
+		murata_r033 3022 3122 3222 3322 3422
+	X
+	# a module with another id: the most recent one
+	get etc/wifi/nvram.txt_r02j_b0 brcm/brcmfmac4361-pcie.txt
+	# Bluetooth: Semco's, s8-bt-module changes it when the module is Murata's
+	get firmware/bcm4361B0_semco.hcd brcm/BCM4347B0.hcd
+	for m in semco murata; do get firmware/bcm4361B0_$m.hcd s8/bt-$m.hcd; done
+	# sound
+	for f in calliope_sram.bin calliope_dram.bin calliope_iva.bin; do get firmware/$f ./$f; done
+	for f in AP_AUDIO_SLSI.bin APBargeIn_AUDIO_SLSI.bin APBiBF_AUDIO_SLSI.bin SoundBoosterParam.bin dsm.bin dsm_tune.bin; do
+		get firmware/$f abox/$f
+	done
+	# video decoder, rear camera
+	get firmware/mfc_fw.bin ./s5p-mfc-v11.fw
+	for f in companion_fw_2l2_3h1.bin companion_2l2_master_setfile.bin companion_2l2_mode_setfile.bin; do get firmware/$f s8/$f; done
+else
+	echo "no Samsung firmware in SYSTEM ($dev)"; missing=1
+fi
+umount "$M" && rmdir "$M"
+sync
+[ $missing = 0 ] && { mkdir -p "$FW/s8"; touch "$DONE"; echo "firmware copied from $dev"; }
+exit $missing

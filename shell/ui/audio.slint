@@ -21,14 +21,14 @@ component Row inherits Rectangle {
     Art { x: 20px; y: 10px; item: root.item; }
     Text { x: 86px; y: 14px; width: parent.width - 140px; text: root.item.title; color: root.item.playing ? Theme.primary : Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: root.item.playing ? 600 : 400; overflow: elide; }
     Text { x: 86px; y: 38px; width: parent.width - 140px; text: root.item.sub; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
-    if root.item.playing: Icon { x: parent.width - 44px; d: Audio.playing ? Icons.music-f : Icons.pause; size: 22px; tint: Theme.primary; }
+    if root.item.playing: Icon { x: parent.width - 44px; d: Audio.playing && Audio.own ? Icons.music-f : Icons.pause; size: 22px; tint: Theme.primary; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
 // The bar under the list while something plays
 export component NowBar inherits Rectangle {
     height: 76px;
-    visible: Audio.active;
+    visible: Audio.active && Audio.own;
     Rectangle {
         x: 12px; y: 6px; width: parent.width - 24px; height: 64px; border-radius: 24px;
         background: Theme.secondary-container; clip: true;
@@ -168,7 +168,7 @@ export component MusicApp inherits Rectangle {
     }
     Flickable {
         x: root.lx; width: root.cw;
-        y: root.wide ? 32px : 112px; height: parent.height - self.y - (Audio.active ? 76px : 0px);
+        y: root.wide ? 32px : 112px; height: parent.height - self.y - (Audio.active && Audio.own ? 76px : 0px);
         viewport-height: Music.tracks.length * 72px + 12px;
         for t[i] in Music.tracks: Row { y: i * 72px; width: parent.width; item: t; clicked => { Music.play(i); } }
     }
@@ -217,7 +217,7 @@ export component RadioApp inherits Rectangle {
         x: root.lx; width: root.cw;
         // under the error line when there is one, never over it
         y: root.wide ? (Radio.error != "" ? 96px : 32px) : (Radio.error != "" ? 250px : 200px);
-        height: parent.height - self.y - (Audio.active ? 76px : 0px);
+        height: parent.height - self.y - (Audio.active && Audio.own ? 76px : 0px);
         viewport-height: root.list.length * 72px + 12px;
         for r[i] in root.list: Row {
             y: i * 72px; width: parent.width; item: r;
@@ -241,7 +241,7 @@ export component RadioApp inherits Rectangle {
         Text { x: 132px; y: 100px; width: parent.width - 152px; height: 80px; text: Radio.pod-title; color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 600; wrap: word-wrap; overflow: elide; }
         if Radio.loading: CheipLoader { x: (parent.width - 48px) / 2; y: 260px; size: 48px; }
         Flickable {
-            y: 204px; height: parent.height - 204px - (Audio.active ? 76px : 0px);
+            y: 204px; height: parent.height - 204px - (Audio.active && Audio.own ? 76px : 0px);
             viewport-height: Radio.episodes.length * 72px + 12px;
             for e[i] in Radio.episodes: Row { y: i * 72px; width: parent.width; item: e; clicked => { Radio.play-episode(i); } }
         }

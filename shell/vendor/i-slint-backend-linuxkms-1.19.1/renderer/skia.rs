@@ -266,6 +266,7 @@ impl crate::fullscreenwindowadapter::FullscreenRenderer for SkiaRendererAdapter 
         &self,
         rotation: RenderingRotation,
     ) -> Result<DrawOutcome, PlatformError> {
+        let _frame = super::frame_stats::Frame::start("skia");
         let outcome = self.renderer.render_transformed(
             rotation.degrees(),
             rotation.translation_after_rotation(self.size),

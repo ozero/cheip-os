@@ -1,0 +1,44 @@
+From ef1ccf581168daeb420fb0add79c10312a06851f Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:05 +0100
+Subject: [PATCH 16/46] soc qcom ocmem use a bit number not a mask
+
+Taken from MahanHD/postmarketos-amami patches/0029-soc-qcom-ocmem-use-a-bit-number-not-a-mask.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/soc/qcom/ocmem.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/soc/qcom/ocmem.c b/drivers/soc/qcom/ocmem.c
+index 37ea6b86a..178ceac2a 100644
+--- a/drivers/soc/qcom/ocmem.c
++++ b/drivers/soc/qcom/ocmem.c
+@@ -222,7 +222,7 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
+ 	if (size < OCMEM_MIN_ALLOC || !IS_ALIGNED(size, OCMEM_MIN_ALIGN))
+ 		return ERR_PTR(-EINVAL);
+ 
+-	if (test_and_set_bit_lock(BIT(client), &ocmem->active_allocations))
++	if (test_and_set_bit_lock(client, &ocmem->active_allocations))
+ 		return ERR_PTR(-EBUSY);
+ 
+ 	struct ocmem_buf *buf __free(kfree) = kzalloc(sizeof(*buf), GFP_KERNEL);
+@@ -257,7 +257,7 @@ struct ocmem_buf *ocmem_allocate(struct ocmem *ocmem, enum ocmem_client client,
+ 	return_ptr(buf);
+ 
+ err_unlock:
+-	clear_bit_unlock(BIT(client), &ocmem->active_allocations);
++	clear_bit_unlock(client, &ocmem->active_allocations);
+ 
+ 	return ERR_PTR(ret);
+ }
+@@ -286,7 +286,7 @@ void ocmem_free(struct ocmem *ocmem, enum ocmem_client client,
+ 
+ 	kfree(buf);
+ 
+-	clear_bit_unlock(BIT(client), &ocmem->active_allocations);
++	clear_bit_unlock(client, &ocmem->active_allocations);
+ }
+ EXPORT_SYMBOL_GPL(ocmem_free);
+ 
+-- 
+2.56.1
+

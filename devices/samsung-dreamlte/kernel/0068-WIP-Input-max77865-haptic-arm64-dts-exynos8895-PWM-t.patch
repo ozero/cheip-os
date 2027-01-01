@@ -1,0 +1,352 @@
+From 47377ef65f8d4967610a4888d10b21b3695d7cfa Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 10:06:08 +0000
+Subject: [PATCH 68/81] WIP: Input: max77865-haptic, arm64: dts: exynos8895:
+ PWM timer; dreamlte: vibration motor
+
+The MAX77865 drives the LRA from Exynos PWM timer 1 (TOUT1, gpd0-5),
+divided by 128 inside the chip; duty sets strength (50 % = off). New
+force-feedback (FF_RUMBLE) driver on the PMIC page at 0x66, the PWM node for
+Exynos8895 and the dreamlte wiring.
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   |  23 ++
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi    |   9 +
+ drivers/input/misc/Kconfig                    |   9 +
+ drivers/input/misc/Makefile                   |   1 +
+ drivers/input/misc/max77865-haptic.c          | 234 ++++++++++++++++++
+ 5 files changed, 276 insertions(+)
+ create mode 100644 drivers/input/misc/max77865-haptic.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 43aa1c376..9064a2f5a 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -373,6 +373,13 @@ fuel-gauge@36 {
+ 		power-supplies = <&charger>;
+ 	};
+ 
++	haptic@66 {
++		compatible = "maxim,max77865-haptic";
++		reg = <0x66>;
++		/* TOUT1, 20.48 kHz: the MAX77865 divides by 128 -> 160 Hz LRA */
++		pwms = <&pwm 1 48828 0>;
++	};
++
+ 	charger: charger@69 {
+ 		compatible = "maxim,max77865-charger";
+ 		reg = <0x69>;
+@@ -841,3 +848,19 @@ sensorhub@0 {
+ 		spi-cpha;
+ 	};
+ };
++
++&pinctrl_peric0 {
++	pwm_tout1: pwm-tout1-pins {
++		samsung,pins = "gpd0-5";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++	};
++};
++
++/* vibration motor: MAX77865 haptic on PWM timer 1 */
++&pwm {
++	pinctrl-0 = <&pwm_tout1>;
++	pinctrl-names = "default";
++	samsung,pwm-outputs = <1>;
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index 97c8b90f6..e269fbece 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -440,6 +440,15 @@ timer@10040000 {
+ 				     <GIC_SPI 466 IRQ_TYPE_LEVEL_HIGH>;
+ 		};
+ 
++		pwm: pwm@104c0000 {
++			compatible = "samsung,s3c6400-pwm";
++			reg = <0x104c0000 0x100>;
++			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_PWM_I_PCLK_S0>;
++			clock-names = "timers";
++			#pwm-cells = <3>;
++			status = "disabled";
++		};
++
+ 		watchdog@10060000 {
+ 			compatible = "samsung,exynos8895-wdt";
+ 			reg = <0x10060000 0x100>;
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 169768e3d..c73a8e531 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -271,6 +271,15 @@ config INPUT_MAX77650_ONKEY
+ 	  To compile this driver as a module, choose M here: the module
+ 	  will be called max77650-onkey.
+ 
++config INPUT_MAX77865_HAPTIC
++	tristate "MAXIM MAX77865 haptic controller support"
++	depends on I2C && PWM
++	select INPUT_FF_MEMLESS
++	select REGMAP_I2C
++	help
++	  Haptic (LRA motor) driver of the MAX77865 PMIC, driven by a SoC
++	  PWM (Samsung Galaxy S8).
++
+ config INPUT_MAX77693_HAPTIC
+ 	tristate "MAXIM MAX77693/MAX77705/MAX77843 haptic controller support"
+ 	depends on (MFD_MAX77693 || MFD_MAX77705 || MFD_MAX77843) && PWM
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 1339619f0..eb862e90a 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -56,6 +56,7 @@ obj-$(CONFIG_INPUT_KXTJ9)		+= kxtj9.o
+ obj-$(CONFIG_INPUT_M68K_BEEP)		+= m68kspkr.o
+ obj-$(CONFIG_INPUT_MAX7360_ROTARY)	+= max7360-rotary.o
+ obj-$(CONFIG_INPUT_MAX77650_ONKEY)	+= max77650-onkey.o
++obj-$(CONFIG_INPUT_MAX77865_HAPTIC)	+= max77865-haptic.o
+ obj-$(CONFIG_INPUT_MAX77693_HAPTIC)	+= max77693-haptic.o
+ obj-$(CONFIG_INPUT_MAX8925_ONKEY)	+= max8925_onkey.o
+ obj-$(CONFIG_INPUT_MAX8997_HAPTIC)	+= max8997_haptic.o
+diff --git a/drivers/input/misc/max77865-haptic.c b/drivers/input/misc/max77865-haptic.c
+new file mode 100644
+index 000000000..dcea83cd7
+--- /dev/null
++++ b/drivers/input/misc/max77865-haptic.c
+@@ -0,0 +1,234 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MAX77865 haptic (LRA) driver: force-feedback input device.
++ *
++ * The motor driver of the MAX77865 is in its PMIC/top page (I2C 0x66 on the
++ * Galaxy S8). It drives the LRA from a PWM signal of the SoC (Exynos PWM
++ * timer 1, TOUT1) divided by 128 inside the chip; the PWM duty sets the
++ * drive strength and direction (50 % = none). The motor supply is the
++ * chip's own boost, forced on while the motor runs.
++ *
++ * Register use as in Samsung's max77865_haptic.c (GPL).
++ */
++
++#include <linux/err.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pwm.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++
++#define MAX77865_REG_PMICID		0x00
++#define MAX77865_REG_MAINCTRL1		0x02
++#define  MAINCTRL1_BIASEN		BIT(7)
++#define MAX77865_REG_MCONFIG		0x10
++#define  MCONFIG_LRA			BIT(7)
++#define  MCONFIG_MEN			BIT(6)
++#define  MCONFIG_DIV128			BIT(1)
++#define MAX77865_REG_BOOSTCONTROL1	0x4c
++#define  BOOST_BSTOUT_MASK		GENMASK(1, 0)
++#define MAX77865_REG_BOOSTCONTROL2	0x4f
++#define  BOOST_FORCE_EN			BIT(3)
++
++struct max77865_haptic {
++	struct device *dev;
++	struct regmap *regmap;
++	struct pwm_device *pwm;
++	struct input_dev *input;
++	struct work_struct work;
++	u32 duty_max_ns;	/* full drive, Samsung "alert": 31738 of 48828 ns */
++	unsigned int magnitude;
++	bool enabled;
++	bool suspended;
++};
++
++static int max77865_haptic_motor(struct max77865_haptic *h, bool on)
++{
++	int ret;
++
++	if (on) {
++		ret = regmap_update_bits(h->regmap, MAX77865_REG_BOOSTCONTROL1,
++					 BOOST_BSTOUT_MASK, 0);
++		if (!ret)
++			ret = regmap_update_bits(h->regmap, MAX77865_REG_BOOSTCONTROL2,
++						 BOOST_FORCE_EN, BOOST_FORCE_EN);
++		if (!ret)
++			ret = regmap_write(h->regmap, MAX77865_REG_MCONFIG,
++					   MCONFIG_LRA | MCONFIG_DIV128 | MCONFIG_MEN);
++	} else {
++		ret = regmap_write(h->regmap, MAX77865_REG_MCONFIG,
++				   MCONFIG_LRA | MCONFIG_DIV128);
++		if (!ret)
++			ret = regmap_update_bits(h->regmap, MAX77865_REG_BOOSTCONTROL2,
++						 BOOST_FORCE_EN, 0);
++	}
++	if (ret)
++		dev_err(h->dev, "motor %s: %d\n", on ? "on" : "off", ret);
++	return ret;
++}
++
++static void max77865_haptic_apply(struct max77865_haptic *h)
++{
++	struct pwm_state state;
++	unsigned int mag = h->suspended ? 0 : h->magnitude;
++	u64 half;
++	int ret;
++
++	pwm_init_state(h->pwm, &state);
++	half = state.period / 2;
++
++	if (!mag) {
++		if (!h->enabled)
++			return;
++		max77865_haptic_motor(h, false);
++		state.duty_cycle = half;
++		state.enabled = false;
++		pwm_apply_might_sleep(h->pwm, &state);
++		h->enabled = false;
++		return;
++	}
++
++	/* 50 % duty = no drive, duty_max = full drive */
++	state.duty_cycle = half + div_u64((u64)(h->duty_max_ns - half) * mag, 0xffff);
++	state.enabled = true;
++	ret = pwm_apply_might_sleep(h->pwm, &state);
++	if (ret) {
++		dev_err(h->dev, "pwm: %d\n", ret);
++		return;
++	}
++	if (!h->enabled && !max77865_haptic_motor(h, true))
++		h->enabled = true;
++}
++
++static void max77865_haptic_work(struct work_struct *work)
++{
++	max77865_haptic_apply(container_of(work, struct max77865_haptic, work));
++}
++
++static int max77865_haptic_play(struct input_dev *dev, void *data,
++				struct ff_effect *effect)
++{
++	struct max77865_haptic *h = input_get_drvdata(dev);
++	unsigned int mag = effect->u.rumble.strong_magnitude;
++
++	if (!mag)
++		mag = effect->u.rumble.weak_magnitude;
++	h->magnitude = mag;
++	schedule_work(&h->work);
++	return 0;
++}
++
++static void max77865_haptic_close(struct input_dev *dev)
++{
++	struct max77865_haptic *h = input_get_drvdata(dev);
++
++	cancel_work_sync(&h->work);
++	h->magnitude = 0;
++	max77865_haptic_apply(h);
++}
++
++static const struct regmap_config max77865_haptic_regmap = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0xff,
++};
++
++static int max77865_haptic_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct max77865_haptic *h;
++	unsigned int id;
++	int ret;
++
++	h = devm_kzalloc(dev, sizeof(*h), GFP_KERNEL);
++	if (!h)
++		return -ENOMEM;
++	h->dev = dev;
++	INIT_WORK(&h->work, max77865_haptic_work);
++
++	h->regmap = devm_regmap_init_i2c(client, &max77865_haptic_regmap);
++	if (IS_ERR(h->regmap))
++		return PTR_ERR(h->regmap);
++	ret = regmap_read(h->regmap, MAX77865_REG_PMICID, &id);
++	if (ret)
++		return dev_err_probe(dev, ret, "no MAX77865 at %#x\n", client->addr);
++
++	h->pwm = devm_pwm_get(dev, NULL);
++	if (IS_ERR(h->pwm))
++		return dev_err_probe(dev, PTR_ERR(h->pwm), "no pwm\n");
++
++	h->duty_max_ns = 31738;
++	of_property_read_u32(dev->of_node, "maxim,duty-max-ns", &h->duty_max_ns);
++
++	/* bias on, LRA, PWM / 128, motor off */
++	ret = regmap_update_bits(h->regmap, MAX77865_REG_MAINCTRL1,
++				 MAINCTRL1_BIASEN, MAINCTRL1_BIASEN);
++	if (!ret)
++		ret = regmap_write(h->regmap, MAX77865_REG_MCONFIG,
++				   MCONFIG_LRA | MCONFIG_DIV128);
++	if (ret)
++		return dev_err_probe(dev, ret, "init\n");
++
++	h->input = devm_input_allocate_device(dev);
++	if (!h->input)
++		return -ENOMEM;
++	h->input->name = "max77865-haptic";
++	h->input->id.bustype = BUS_I2C;
++	h->input->close = max77865_haptic_close;
++	input_set_drvdata(h->input, h);
++	input_set_capability(h->input, EV_FF, FF_RUMBLE);
++
++	ret = input_ff_create_memless(h->input, NULL, max77865_haptic_play);
++	if (ret)
++		return dev_err_probe(dev, ret, "ff\n");
++	ret = input_register_device(h->input);
++	if (ret)
++		return ret;
++
++	i2c_set_clientdata(client, h);
++	dev_info(dev, "MAX77865 haptic, PMIC id %#x\n", id);
++	return 0;
++}
++
++static int max77865_haptic_suspend(struct device *dev)
++{
++	struct max77865_haptic *h = dev_get_drvdata(dev);
++
++	cancel_work_sync(&h->work);
++	h->suspended = true;
++	max77865_haptic_apply(h);
++	return 0;
++}
++
++static int max77865_haptic_resume(struct device *dev)
++{
++	struct max77865_haptic *h = dev_get_drvdata(dev);
++
++	h->suspended = false;
++	schedule_work(&h->work);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(max77865_haptic_pm, max77865_haptic_suspend,
++				max77865_haptic_resume);
++
++static const struct of_device_id max77865_haptic_of_match[] = {
++	{ .compatible = "maxim,max77865-haptic" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, max77865_haptic_of_match);
++
++static struct i2c_driver max77865_haptic_driver = {
++	.driver = {
++		.name = "max77865-haptic",
++		.of_match_table = max77865_haptic_of_match,
++		.pm = pm_sleep_ptr(&max77865_haptic_pm),
++	},
++	.probe = max77865_haptic_probe,
++};
++module_i2c_driver(max77865_haptic_driver);
++
++MODULE_DESCRIPTION("MAX77865 haptic driver");
++MODULE_LICENSE("GPL");
+-- 
+2.39.5
+

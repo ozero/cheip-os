@@ -1,0 +1,107 @@
+From ed75fb9245f7c0d2e1faa13dc55323b7b0549861 Mon Sep 17 00:00:00 2001
+From: Ometh Abeyrathne <ometha12@gmail.com>
+Date: Sat, 26 Dec 2026 22:03:00 +0000
+Subject: [PATCH 5/7] drm/s9p: serialize flips and panel commands
+
+A brightness change holds the frame trigger off while sending panel
+commands. A flip racing with it waited for a latch that could not come,
+gave up after 50 ms and lost the frame; a brightness ramp could lose
+enough frames to look like a hung shell. Guard flips, brightness writes
+and pipeline enable/blank with one mutex so each waits for the other.
+
+Source: ztOS/bigOS kernel/patch-decon-panel-lock.py (author: Ometh Abeyrathne)
+Licence: GPL-2.0-only
+---
+ drivers/gpu/drm/s9p/s9p-decon.c | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/s9p/s9p-decon.c b/drivers/gpu/drm/s9p/s9p-decon.c
+index ec9327ecd..231126e8e 100644
+--- a/drivers/gpu/drm/s9p/s9p-decon.c
++++ b/drivers/gpu/drm/s9p/s9p-decon.c
+@@ -39,6 +39,7 @@
+  */
+ #include <linux/aperture.h>
+ #include <linux/backlight.h>
++#include <linux/mutex.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -200,6 +201,7 @@ struct s9p_decon {
+ 	void *black_cpu;
+ 	dma_addr_t black_dma;
+ 	struct backlight_device *bl;
++	struct mutex panel_lock;	/* flips and panel commands take turns */
+ };
+ 
+ #define to_s9p_decon(x) container_of(x, struct s9p_decon, drm)
+@@ -615,9 +617,10 @@ static int s9p_bl_update(struct backlight_device *bl)
+ 
+ 	/* blanked, or the panel asleep: nothing to send, and the level is
+ 	 * put back when the pipeline comes up again */
+-	if (!priv->enabled || backlight_is_blank(bl))
+-		return 0;
+-	s9p_panel_brightness(priv, bl->props.brightness);
++	mutex_lock(&priv->panel_lock);
++	if (priv->enabled && !backlight_is_blank(bl))
++		s9p_panel_brightness(priv, bl->props.brightness);
++	mutex_unlock(&priv->panel_lock);
+ 	return 0;
+ }
+ 
+@@ -659,6 +662,7 @@ static void s9p_decon_pipe_enable(struct drm_simple_display_pipe *pipe,
+ 	 * buffer (the first flip below) and arming the trigger. The channel
+ 	 * configuration itself is never touched.
+ 	 */
++	mutex_lock(&priv->panel_lock);
+ 	s9p_panel_up(priv);
+ 	obj = to_drm_gem_dma_obj(plane_state->fb->obj[0]);
+ 	s9p_wait_shadow_idle(priv);
+@@ -673,6 +677,7 @@ static void s9p_decon_pipe_enable(struct drm_simple_display_pipe *pipe,
+ 	if (priv->bl)
+ 		s9p_panel_brightness(priv, priv->bl->props.brightness);
+ 	s9p_panel_on(priv);
++	mutex_unlock(&priv->panel_lock);
+ 	drm_crtc_vblank_on(&pipe->crtc);
+ }
+ 
+@@ -728,9 +733,11 @@ static void s9p_decon_pipe_disable(struct drm_simple_display_pipe *pipe)
+ 	 * a vblank that will now never arrive.
+ 	 */
+ 	drm_crtc_vblank_off(&pipe->crtc);
++	mutex_lock(&priv->panel_lock);
++	priv->enabled = false;	/* no brightness to a panel going to sleep */
+ 	s9p_decon_blank(priv);
++	mutex_unlock(&priv->panel_lock);
+ 	s9p_frame_start_irq_set(priv, false);
+-	priv->enabled = false;
+ }
+ 
+ static void s9p_decon_pipe_update(struct drm_simple_display_pipe *pipe,
+@@ -742,6 +749,7 @@ static void s9p_decon_pipe_update(struct drm_simple_display_pipe *pipe,
+ 	struct drm_framebuffer *fb = pipe->plane.state->fb;
+ 	bool latched = false;
+ 
++	mutex_lock(&priv->panel_lock);
+ 	if (fb && priv->enabled) {
+ 		if (s9p_wait_shadow_idle(priv)) {
+ 			drm_err(&priv->drm,
+@@ -770,6 +778,7 @@ static void s9p_decon_pipe_update(struct drm_simple_display_pipe *pipe,
+ 				latched = true;	/* zboot: flip latched */
+ 		}
+ 	}
++	mutex_unlock(&priv->panel_lock);
+ 
+ 	if (crtc->state->event) {
+ 		unsigned long flags;
+@@ -874,6 +883,7 @@ static int s9p_decon_probe(struct platform_device *pdev)
+ 				  struct s9p_decon, drm);
+ 	if (IS_ERR(priv))
+ 		return PTR_ERR(priv);
++	mutex_init(&priv->panel_lock);
+ 	drm = &priv->drm;
+ 
+ 	priv->decon = devm_platform_ioremap_resource(pdev, 0);
+-- 
+2.53.0
+

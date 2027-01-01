@@ -1,0 +1,74 @@
+From 87e79965195a8e307afbe73ae0560b00ae067051 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:07 +0100
+Subject: [PATCH 34/46] clk qcom mmcc msm8974 keep the gpu memories on while
+ collapsed
+
+Taken from MahanHD/postmarketos-amami patches/0109-clk-qcom-mmcc-msm8974-keep-the-gpu-memories-on-while-collapsed.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/clk/qcom/gdsc.c         | 4 ++--
+ drivers/clk/qcom/gdsc.h         | 2 ++
+ drivers/clk/qcom/mmcc-msm8974.c | 5 +++++
+ 3 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/gdsc.c b/drivers/clk/qcom/gdsc.c
+index 7deabf840..c865f4c14 100644
+--- a/drivers/clk/qcom/gdsc.c
++++ b/drivers/clk/qcom/gdsc.c
+@@ -340,7 +340,7 @@ static int gdsc_disable(struct generic_pm_domain *domain)
+ 			return ret;
+ 	}
+ 
+-	if (sc->pwrsts & PWRSTS_OFF)
++	if ((sc->pwrsts & PWRSTS_OFF) && !(sc->flags & RETAIN_MEM_OFF))
+ 		gdsc_clear_mem_on(sc);
+ 
+ 	/*
+@@ -478,7 +478,7 @@ static int gdsc_init(struct gdsc *sc)
+ 		on = true;
+ 	}
+ 
+-	if (on || (sc->pwrsts & PWRSTS_RET))
++	if (on || (sc->pwrsts & PWRSTS_RET) || (sc->flags & RETAIN_MEM_OFF))
+ 		gdsc_force_mem_on(sc);
+ 	else
+ 		gdsc_clear_mem_on(sc);
+diff --git a/drivers/clk/qcom/gdsc.h b/drivers/clk/qcom/gdsc.h
+index dd843e86c..d61ecbcc3 100644
+--- a/drivers/clk/qcom/gdsc.h
++++ b/drivers/clk/qcom/gdsc.h
+@@ -68,6 +68,8 @@ struct gdsc {
+ #define RETAIN_FF_ENABLE	BIT(7)
+ #define NO_RET_PERIPH	BIT(8)
+ #define HW_CTRL_TRIGGER	BIT(9)
++/* Keep the memories powered while the domain is collapsed */
++#define RETAIN_MEM_OFF	BIT(10)
+ 	struct reset_controller_dev	*rcdev;
+ 	unsigned int			*resets;
+ 	unsigned int			reset_count;
+diff --git a/drivers/clk/qcom/mmcc-msm8974.c b/drivers/clk/qcom/mmcc-msm8974.c
+index a0f7a9116..86ceccf0c 100644
+--- a/drivers/clk/qcom/mmcc-msm8974.c
++++ b/drivers/clk/qcom/mmcc-msm8974.c
+@@ -2392,6 +2392,10 @@ static struct gdsc camss_vfe_gdsc = {
+ 	.pwrsts = PWRSTS_OFF_ON,
+ };
+ 
++/*
++ * Stock marks this GDSC qcom,retain-mem and qcom,retain-periph, so the GPU's
++ * memories stay powered while it is collapsed. Do the same.
++ */
+ static struct gdsc oxili_gdsc = {
+ 	.gdscr = 0x4024,
+ 	.cxcs = (unsigned int []){ 0x4028 },
+@@ -2400,6 +2404,7 @@ static struct gdsc oxili_gdsc = {
+ 		.name = "oxili",
+ 	},
+ 	.pwrsts = PWRSTS_OFF_ON,
++	.flags = RETAIN_MEM_OFF,
+ };
+ 
+ static struct gdsc oxilicx_gdsc = {
+-- 
+2.56.1
+

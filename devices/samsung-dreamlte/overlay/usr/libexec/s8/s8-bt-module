@@ -1,0 +1,29 @@
+#!/bin/sh
+# Wi-Fi and Bluetooth of the BCM4361 sit in one module, made by Semco or by
+# Murata; each needs the Bluetooth patch file of its maker. The Wi-Fi driver
+# prints the module's id (kernel patch 0085): Murata's end in 22. Changes the
+# file and starts the Bluetooth chip again, only when the wrong one is there.
+F=/lib/firmware
+id=
+for i in $(seq 1 15); do
+	id=$(dmesg | sed -n 's/.*brcmfmac .*module-\([0-9a-f]\{4\}\)$/\1/p' | tail -n 1)
+	[ -n "$id" ] && break
+	sleep 1
+done
+case "$id" in
+	??33) m=semco ;;
+	??22) m=murata ;;
+	*) echo "module id '$id': not known, nothing changed"; exit 0 ;;
+esac
+echo "module $id: $m"
+[ -s $F/s8/bt-$m.hcd ] || exit 0
+cmp -s $F/s8/bt-$m.hcd $F/brcm/BCM4347B0.hcd && exit 0
+cp $F/s8/bt-$m.hcd $F/brcm/BCM4347B0.hcd.new && mv $F/brcm/BCM4347B0.hcd.new $F/brcm/BCM4347B0.hcd && sync
+for d in /sys/bus/serial/drivers/hci_uart_bcm/serial*; do
+	[ -e "$d" ] || continue
+	n=${d##*/}
+	echo "$n" > /sys/bus/serial/drivers/hci_uart_bcm/unbind
+	sleep 1
+	echo "$n" > /sys/bus/serial/drivers/hci_uart_bcm/bind
+done
+echo "Bluetooth started again with the file of $m"

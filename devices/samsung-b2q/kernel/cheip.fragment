@@ -1,0 +1,13 @@
+CONFIG_LOCALVERSION="-b2q"
+# CONFIG_LOCALVERSION_AUTO is not set
+# Root of postmarketOS and its nested partition table
+CONFIG_EXT4_FS=y
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_FUSE_FS=y
+# Android apps (Waydroid)
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"
+CONFIG_PSI=y
+CONFIG_VETH=m
+CONFIG_BRIDGE=m

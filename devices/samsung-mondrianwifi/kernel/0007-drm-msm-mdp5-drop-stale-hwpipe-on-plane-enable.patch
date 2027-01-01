@@ -1,0 +1,36 @@
+From aed8f4e11c0579b59a7919332c2ab986adbb2b23 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:05 +0100
+Subject: [PATCH 07/46] drm msm mdp5 drop stale hwpipe on plane enable
+
+Taken from MahanHD/postmarketos-amami patches/0011-drm-msm-mdp5-drop-stale-hwpipe-on-plane-enable.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
+index bb1601921..fbcf17f7f 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
+@@ -222,6 +222,18 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
+ 		struct mdp5_kms *mdp5_kms = get_kms(plane);
+ 		uint32_t blkcfg = 0;
+ 
++		/*
++		 * A disabled plane owns no hwpipe, so a state that enables one
++		 * while still naming a pipe predates the disable that released
++		 * it - which is what resume replays. Keeping it would skip
++		 * mdp5_pipe_assign() and leave the global state without the
++		 * assignment, making the next release() warn and fail.
++		 */
++		if (!plane_enabled(old_state) && mdp5_state->hwpipe) {
++			mdp5_state->hwpipe = NULL;
++			mdp5_state->r_hwpipe = NULL;
++		}
++
+ 		format = msm_framebuffer_format(state->fb);
+ 		if (MSM_FORMAT_IS_YUV(format))
+ 			caps |= MDP_PIPE_CAP_SCALE | MDP_PIPE_CAP_CSC;
+-- 
+2.56.1
+

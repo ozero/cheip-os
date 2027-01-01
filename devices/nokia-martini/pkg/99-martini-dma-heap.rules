@@ -1,0 +1,5 @@
+# libcamera allocates output frames from the DMA heaps; let the video group
+# use the system heap. The CMA/reserved heap stays root-only because the GPU
+# VRAM carveout leaves too little CMA for large camera frames.
+SUBSYSTEM=="dma_heap", KERNEL=="reserved", GROUP="root", MODE="0600"
+SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="video", MODE="0660"

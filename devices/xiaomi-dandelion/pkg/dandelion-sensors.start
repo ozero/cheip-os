@@ -1,0 +1,18 @@
+#!/bin/sh
+# Sensor defaults (checked on the phone 2026-12-19):
+#  - STK3x3x (PDT 0x5f) ALS/PS: the stk3310 driver's power-on defaults (gain 1x, shortest
+#    integration) read 0 lux indoors and a flat proximity value. ALS 16x / ~100 ms (range ~26k lux),
+#    PS 64x / 0.37 ms as the vendor stk3x3x driver (PSCTRL 0xB1): ~100 open, ~2000 covered.
+#  - SC7A20 accelerometer: 10 Hz instead of 1 Hz (at 1 Hz every raw read waits 2-4 s).
+for d in /sys/bus/iio/devices/iio:device*; do
+	case "$(cat $d/name 2>/dev/null)" in
+	stk3310)
+		echo 0.4 > $d/in_illuminance_scale
+		echo 0.094720 > $d/in_illuminance_integration_time
+		echo 0.1 > $d/in_proximity_scale
+		echo 0.000370 > $d/in_proximity_integration_time ;;
+	sc7a20)
+		echo 10 > $d/sampling_frequency ;;
+	esac
+done 2>/dev/null
+exit 0

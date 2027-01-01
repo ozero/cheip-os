@@ -1,0 +1,68 @@
+From 6602085a49b9099dea996719808856443ef304c1 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:07 +0100
+Subject: [PATCH 33/46] drm msm a3xx frame submissions the way kgsl does
+
+Taken from MahanHD/postmarketos-amami patches/0108-drm-msm-a3xx-frame-submissions-the-way-kgsl-does.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/gpu/drm/msm/adreno/a3xx_gpu.c | 23 +++++++++++++++++++----
+ 1 file changed, 19 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+index fbcf345a7..521b2c617 100644
+--- a/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a3xx_gpu.c
+@@ -28,11 +28,25 @@ extern bool hang_debug;
+ static void a3xx_dump(struct msm_gpu *gpu);
+ static bool a3xx_idle(struct msm_gpu *gpu);
+ 
++/* CP_SET_CONSTANT's address for a register in the 0x2000 block, as kgsl has it */
++#define CP_REG(reg) ((0x4 << 16) | ((reg) - 0x2000))
++
+ static void a3xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
+ {
+ 	struct msm_ringbuffer *ring = submit->ring;
+ 	unsigned int i;
+ 
++	/*
++	 * Like kgsl's context restore (adreno_context_restore()), invalidate
++	 * UCHE when the context changes, which includes the first submission
++	 * after every hw_init.
++	 */
++	if (ring->cur_ctx_seqno != submit->queue->ctx->seqno) {
++		OUT_PKT0(ring, REG_A3XX_UCHE_CACHE_INVALIDATE0_REG, 2);
++		OUT_RING(ring, 0x00000000);
++		OUT_RING(ring, 0x90000000);
++	}
++
+ 	for (i = 0; i < submit->nr_cmds; i++) {
+ 		switch (submit->cmd[i].type) {
+ 		case MSM_SUBMIT_CMD_IB_TARGET_BUF:
+@@ -72,12 +86,10 @@ static void a3xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
+ 	OUT_RING(ring, rbmemptr(ring, fence));
+ 	OUT_RING(ring, submit->seqno);
+ 
+-#if 0
+-	/* Dummy set-constant to trigger context rollover */
++	/* Dummy set-constant to trigger context rollover, as kgsl does */
+ 	OUT_PKT3(ring, CP_SET_CONSTANT, 2);
+-	OUT_RING(ring, CP_REG(REG_A3XX_HLSQ_CL_KERNEL_GROUP_X_REG));
++	OUT_RING(ring, CP_REG(REG_A3XX_HLSQ_CL_KERNEL_GROUP_RATIO(0)));
+ 	OUT_RING(ring, 0x00000000);
+-#endif
+ 
+ 	adreno_flush(gpu, ring, REG_AXXX_CP_RB_WPTR);
+ }
+@@ -360,6 +372,9 @@ static int a3xx_hw_init(struct msm_gpu *gpu)
+ 	/* clear ME_HALT to start micro engine */
+ 	gpu_write(gpu, REG_AXXX_CP_ME_CNTL, 0);
+ 
++	/* The GPU has lost every context's state */
++	gpu->rb[0]->cur_ctx_seqno = 0;
++
+ 	return a3xx_me_init(gpu) ? 0 : -EINVAL;
+ }
+ 
+-- 
+2.56.1
+

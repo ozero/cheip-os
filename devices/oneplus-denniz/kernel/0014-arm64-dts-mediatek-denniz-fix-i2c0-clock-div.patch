@@ -1,0 +1,24 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] arm64: dts: mediatek: denniz: fix I2C0 clock divider for the mainline driver
+
+The vendor DTS uses clock-div = <5> for the MT6893 I2C controllers. The
+mainline i2c-mt65xx driver divides the parent clock by clock-div in software
+and programs the hardware divider separately, so clock-div = <5> made the
+400 kHz touch bus run around 2 MHz. Set I2C0 to clock-div = <1> (the value
+upstream MT8192 DTS uses), letting the driver choose the proper hardware
+divider; a 63-byte touch read then takes about 1.6 ms instead of 0.4 ms.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz) with the stock signed dtbo.
+---
+diff --git a/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts b/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts
+index 60fa4ab4a..42d6a3cda 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts
+@@ -706,6 +706,7 @@ dsi_out: endpoint {
+ &i2c0 {
+ 	status = "okay";
+ 	clock-frequency = <400000>;
++	clock-div = <1>;
+ 
+ 	focaltech@38 {
+ 		compatible = "focaltech,ft3518";

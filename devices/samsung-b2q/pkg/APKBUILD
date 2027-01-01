@@ -1,0 +1,40 @@
+maintainer="zortald <10535561+zortald@users.noreply.github.com>"
+pkgname=cheip-device-samsung-b2q
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="Cheip OS on the Samsung Galaxy Z Flip3: addresses, sensors, sound, SIM"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later AND MIT"
+# openrc first: the setup scripts of the Cheip packages need its rc-update
+depends="openrc cheip-shell postmarketos-ui-cheip alsa-ucm-conf bluez-btmgmt
+	hexagonrpcd hexagonrpcd-openrc hexagonrpcd-udev iio-sensor-proxy
+	iio-sensor-proxy-openrc iio-sensor-proxy-udev libqmi util-linux-misc"
+install="$pkgname.post-install $pkgname.post-upgrade"
+source="b2q-efs-addr b2q-addresses.initd b2q-sensors b2q-sensors.initd b2q-sim b2q-sim.initd b2q-grow.start b2q-audio.start
+	81-b2q.rules b2q-modprobe.conf b2q-wifi.conf hexagonrpcd-sdsp.conf shell.env
+	SM-F711N.conf HiFi.conf VoiceCall.conf"
+options="!check"
+
+package() {
+	install -Dm755 "$srcdir"/b2q-efs-addr "$pkgdir"/usr/libexec/b2q/efs-addr
+	install -Dm755 "$srcdir"/b2q-sensors "$pkgdir"/usr/libexec/b2q/sensors
+	install -Dm755 "$srcdir"/b2q-sim "$pkgdir"/usr/libexec/b2q/sim
+	install -Dm755 "$srcdir"/b2q-grow.start "$pkgdir"/etc/local.d/b2q-grow.start
+	install -Dm755 "$srcdir"/b2q-audio.start "$pkgdir"/etc/local.d/b2q-audio.start
+	local s
+	for s in addresses sensors sim; do
+		install -Dm755 "$srcdir"/b2q-$s.initd "$pkgdir"/etc/init.d/b2q-$s
+	done
+	install -Dm644 "$srcdir"/81-b2q.rules "$pkgdir"/usr/lib/udev/rules.d/81-b2q.rules
+	install -Dm644 "$srcdir"/b2q-modprobe.conf "$pkgdir"/usr/lib/modprobe.d/b2q.conf
+	install -Dm644 "$srcdir"/b2q-wifi.conf "$pkgdir"/usr/lib/NetworkManager/conf.d/20-b2q-wifi.conf
+	install -Dm644 "$srcdir"/hexagonrpcd-sdsp.conf "$pkgdir"/usr/share/hexagonrpcd/hexagonrpcd-sdsp.conf
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	local u="$pkgdir"/usr/share/alsa/ucm2/Qualcomm/sm8250/SM-F711N
+	install -Dm644 -t "$u" "$srcdir"/SM-F711N.conf "$srcdir"/HiFi.conf "$srcdir"/VoiceCall.conf
+	mkdir -p "$pkgdir"/usr/share/alsa/ucm2/conf.d/sm8250
+	ln -s ../../Qualcomm/sm8250/SM-F711N/SM-F711N.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/conf.d/sm8250/SM-F711N.conf
+}
+sha512sums="SKIP"

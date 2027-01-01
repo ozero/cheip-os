@@ -1,0 +1,53 @@
+From 98b6e070d983c9b51e3b3a4a14a6a7e28b1cfeb9 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 19:59:55 +0100
+Subject: [PATCH 58/59] drm/sysfb: simpledrm: report a framebuffer with a panel
+ as DSI
+
+A simple-framebuffer that references a panel is the built-in display.
+Report its connector as DSI instead of Unknown so that compositors treat
+it as the internal screen; phoc, for example, only maps touchscreens to
+built-in outputs, so touch did not follow screen rotation.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sysfb/simpledrm.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 71b83cb3e..7e0e28d1c 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -680,6 +680,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 	int width, height, stride;
+ 	int width_mm = 0, height_mm = 0;
+ 	struct device_node *panel_node;
++	int connector_type = DRM_MODE_CONNECTOR_Unknown;
+ 	const struct drm_format_info *format;
+ 	struct resource *res, *mem = NULL;
+ 	struct drm_plane *primary_plane;
+@@ -745,6 +746,12 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 			return ERR_CAST(mem);
+ 		panel_node = of_parse_phandle(of_node, "panel", 0);
+ 		if (panel_node) {
++			/*
++			 * A framebuffer with a panel describes the built-in
++			 * display. Say so, so that compositors treat it as the
++			 * internal screen (e.g. map touchscreens to it).
++			 */
++			connector_type = DRM_MODE_CONNECTOR_DSI;
+ 			simplefb_read_u32_of(dev, panel_node, "width-mm", &width_mm);
+ 			simplefb_read_u32_of(dev, panel_node, "height-mm", &height_mm);
+ 			of_node_put(panel_node);
+@@ -878,7 +885,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 
+ 	connector = &sdev->connector;
+ 	ret = drm_connector_init(dev, connector, &simpledrm_connector_funcs,
+-				 DRM_MODE_CONNECTOR_Unknown);
++				 connector_type);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 	drm_connector_helper_add(connector, &simpledrm_connector_helper_funcs);
+-- 
+2.56.1
+

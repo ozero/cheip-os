@@ -1,0 +1,114 @@
+Subject: [PATCH] drm/imagination: flush MIPS firmware page tables
+
+Not ours: commit 10ba51338 by Anael in Linux-Mainline-on-MT6765/linux-mt6765 (mainline-devel), newer than the
+base commit. With the older kernel and Mesa together: GPU page faults and a reboot.
+
+How tested: Redmi 9A (M2006C3LG), Linux 7.4.0-rc7.
+---
+diff --git a/drivers/gpu/drm/imagination/pvr_free_list.c b/drivers/gpu/drm/imagination/pvr_free_list.c
+index faf5e586d8..1f41b739a9 100644
+--- a/drivers/gpu/drm/imagination/pvr_free_list.c
++++ b/drivers/gpu/drm/imagination/pvr_free_list.c
+@@ -564,9 +564,14 @@ pvr_free_list_reconstruct(struct pvr_device *pvr_dev, u32 freelist_id)
+ 	struct pvr_free_list_node *free_list_node;
+ 	struct rogue_fwif_freelist *fw_data;
+ 	struct pvr_hwrt_data *hwrt_data;
++	u32 fw_addr = 0;
+ 
+-	if (!free_list)
++	if (!free_list) {
++		drm_warn(from_pvr_device(pvr_dev),
++			 "Reconstruction requested for unknown freelist ID=%u\n",
++			 freelist_id);
+ 		return;
++	}
+ 
+ 	mutex_lock(&free_list->lock);
+ 
+@@ -583,9 +588,32 @@ pvr_free_list_reconstruct(struct pvr_device *pvr_dev, u32 freelist_id)
+ 	free_list->current_pages -= free_list->ready_pages;
+ 
+ 	fw_data = free_list->fw_data;
+-	fw_data->current_stack_top = fw_data->current_pages - 1;
++	pvr_fw_object_get_fw_addr(free_list->fw_obj, &fw_addr);
++	if (fw_data->max_pages == 0 || fw_data->current_pages == 0 ||
++	    fw_data->freelist_dev_addr == 0 || fw_data->current_dev_addr == 0 ||
++	    fw_data->freelist_id != free_list->fw_id) {
++		drm_warn(from_pvr_device(pvr_dev),
++			 "Corrupt freelist FW data at 0x%08x (ID=%u): cpu fw_data{id=%u cur=%u max=%u grow=%u ready=%u fl=0x%llx cur_addr=0x%llx top=%u alloc=%u mmu=%u} host{cur=%u max=%u grow=%u ready=%u gpu=0x%llx}\n",
++			 fw_addr, freelist_id,
++			 fw_data->freelist_id, fw_data->current_pages,
++			 fw_data->max_pages, fw_data->grow_pages,
++			 fw_data->ready_pages,
++			 (unsigned long long)fw_data->freelist_dev_addr,
++			 (unsigned long long)fw_data->current_dev_addr,
++			 fw_data->current_stack_top,
++			 fw_data->allocated_page_count,
++			 fw_data->allocated_mmu_page_count,
++			 free_list->current_pages, free_list->max_pages,
++			 free_list->grow_pages, free_list->ready_pages,
++			 (unsigned long long)free_list->free_list_gpu_addr);
++	}
++
++	fw_data->current_stack_top = fw_data->current_pages ?
++				     fw_data->current_pages - 1 : 0;
+ 	fw_data->allocated_page_count = 0;
+ 	fw_data->allocated_mmu_page_count = 0;
++	/* Ensure reconstructed freelist metadata is visible before HWRT reset. */
++	wmb();
+ 
+ 	/* Reset the state of any associated HWRTs. */
+ 	list_for_each_entry(hwrt_data, &free_list->hwrt_list, freelist_node) {
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
+index c7988278df..7140217407 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.c
++++ b/drivers/gpu/drm/imagination/pvr_fw.c
+@@ -1260,8 +1260,11 @@ pvr_fw_object_create_and_map_common(struct pvr_device *pvr_dev, size_t size,
+ 
+ 	*fw_obj_out = fw_obj;
+ 
+-	if (fw_obj->init)
++	if (fw_obj->init) {
+ 		fw_obj->init(cpu_ptr, fw_obj->init_priv);
++		/* Ensure init writes to write-combined FW memory are flushed. */
++		wmb();
++	}
+ 
+ 	mutex_lock(&pvr_dev->fw_dev.fw_objs.lock);
+ 	list_add_tail(&fw_obj->node, &pvr_dev->fw_dev.fw_objs.list);
+diff --git a/drivers/gpu/drm/imagination/pvr_vm_mips.c b/drivers/gpu/drm/imagination/pvr_vm_mips.c
+index 5847a1c92b..d48dcb10fa 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm_mips.c
++++ b/drivers/gpu/drm/imagination/pvr_vm_mips.c
+@@ -196,7 +196,11 @@ pvr_vm_mips_map(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ 		WRITE_ONCE(mips_data->pt[pfn], pte);
+ 	}
+ 
++	/* Ensure PTE updates reach memory before flushing the TLB. */
++	wmb();
++
+ 	pvr_mmu_flush_request_all(pvr_dev);
++	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
+ 
+ 	return 0;
+ 
+@@ -204,6 +208,9 @@ pvr_vm_mips_map(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ 	while (--pfn >= start_pfn)
+ 		WRITE_ONCE(mips_data->pt[pfn], 0);
+ 
++	/* Ensure cleared PTEs reach memory before flushing the TLB. */
++	wmb();
++
+ 	pvr_mmu_flush_request_all(pvr_dev);
+ 	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
+ 
+@@ -232,6 +239,9 @@ pvr_vm_mips_unmap(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ 	for (u32 pfn = start_pfn; pfn < end_pfn; pfn++)
+ 		WRITE_ONCE(mips_data->pt[pfn], 0);
+ 
++	/* Ensure cleared PTEs reach memory before flushing the TLB. */
++	wmb();
++
+ 	pvr_mmu_flush_request_all(pvr_dev);
+ 	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
+ }

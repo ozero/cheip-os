@@ -1,0 +1,52 @@
+# Reference: <https://postmarketos.org/deviceinfo>
+# Please use double quotes only. You can source this file in shell scripts.
+
+deviceinfo_format_version="0"
+deviceinfo_name="OnePlus Nord 2 5G"
+deviceinfo_manufacturer="OnePlus"
+deviceinfo_codename="oneplus-denniz"
+deviceinfo_year="2021"
+deviceinfo_arch="aarch64"
+
+# Device related
+deviceinfo_chassis="handset"
+deviceinfo_drm="true"
+deviceinfo_screen_width="1080"
+deviceinfo_screen_height="2400"
+
+# Bootloader related (OnePlus LK, already unlocked, single boot partition)
+# Android boot image header v2: kernel at 0x40000000 (text_offset 0),
+# ramdisk at 0x51100000, DTB/tags at 0x47c80000, 2048-byte pages.
+# The stock signed dtbo must stay flashed: LK applies dtbo entry 2 over the
+# base DTB from boot.img.
+deviceinfo_flash_method="fastboot"
+deviceinfo_generate_bootimg="true"
+deviceinfo_header_version="2"
+deviceinfo_flash_pagesize="2048"
+deviceinfo_flash_offset_base="0x40000000"
+deviceinfo_flash_offset_kernel="0x00000000"
+deviceinfo_flash_offset_ramdisk="0x11100000"
+deviceinfo_flash_offset_second="0x00000000"
+deviceinfo_flash_offset_tags="0x07c80000"
+deviceinfo_flash_offset_dtb="0x07c80000"
+deviceinfo_append_dtb="false"
+deviceinfo_flash_sparse="true"
+deviceinfo_flash_fastboot_partition_kernel="boot"
+deviceinfo_flash_fastboot_partition_rootfs="userdata"
+# Stock Android super partition containing the vendor logical partition with
+# the MT6893 connsys firmware blobs (mapped by make-dynpart-mappings in the
+# initramfs).
+deviceinfo_super_partitions="/dev/disk/by-partlabel/super"
+# Do not list dtbo here: the stock dtbo is required and must not be overwritten.
+
+# Kernel related
+deviceinfo_dtb="mediatek/mt6893-oneplus-denniz"
+deviceinfo_flash_kernel_on_update="true"
+deviceinfo_initfs_compression="gzip"
+deviceinfo_create_initfs_extra="true"
+
+# UFS storage uses 4096-byte logical sectors
+deviceinfo_rootfs_image_sector_size="4096"
+
+# USB networking: rndis.usb0 is built into the bring-up kernel
+deviceinfo_usb_network_function="rndis.usb0"

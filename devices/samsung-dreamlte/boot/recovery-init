@@ -1,0 +1,93 @@
+#!/bin/busybox sh
+# Galaxy S8 recovery: a small system of its own, all of it in the RECOVERY image.
+# It needs nothing from the storage, so it works when the main system does not
+# (S-Boot starts it with vol-up + Bixby + power; BOOT's initramfs reboots here
+# when it cannot start the system).
+#
+#   ssh root@192.168.7.2     over USB (key only); a USB Ethernet adapter: DHCP
+#   mount-system             check and mount USERDATA and the system at /system
+#   Power key                start the system (BOOT)
+#   Volume down              power off
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /run /var/run /var/log && mount -t devpts devpts /dev/pts
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+export PATH=/bin HOME=/root
+
+s8=0; grep -qa samsung,exynos8895 /proc/device-tree/compatible 2>/dev/null && s8=1
+# every reset from now on starts BOOT (see s8-boot/init)
+[ $s8 = 1 ] && devmem 0x1648080c 32 0x12345670 2>/dev/null
+watchdog -T 30 -t 5 /dev/watchdog0 2>/dev/null
+log() { echo "S8 recovery: $*" > /dev/kmsg; }
+log "started, $(uname -r)"
+echo 1 > /proc/sys/kernel/printk
+
+ip link set lo up
+hostname s8-recovery
+usb_net() {
+	mount -t configfs none /sys/kernel/config 2>/dev/null
+	while [ -z "$(ls /sys/class/udc 2>/dev/null)" ]; do sleep 2; done
+	G=/sys/kernel/config/usb_gadget/g1
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/ncm.usb0
+	echo 0x04E8 > $G/idVendor; echo 0x6863 > $G/idProduct
+	echo Samsung > $G/strings/0x409/manufacturer
+	echo "Galaxy S8 recovery" > $G/strings/0x409/product
+	echo s8-recovery > $G/strings/0x409/serialnumber
+	echo ncm > $G/configs/c.1/strings/0x409/configuration
+	ln -s $G/functions/ncm.usb0 $G/configs/c.1/
+	ls /sys/class/udc | head -n 1 > $G/UDC
+	ip addr add 192.168.7.2/24 dev usb0
+	ip link set usb0 up
+	touch /run/usb.leases
+	printf 'start 192.168.7.10\nend 192.168.7.50\ninterface usb0\nlease_file /run/usb.leases\npidfile /run/udhcpd.pid\noption subnet 255.255.255.0\n' > /run/udhcpd.conf
+	busybox-extras udhcpd /run/udhcpd.conf
+	log "USB network up"
+}
+usb_net &
+# an Ethernet adapter, when there is one
+( while :; do
+	for i in /sys/class/net/eth*; do
+		n=${i##*/}; [ -e "$i" ] && [ ! -e /run/dhcp.$n ] || continue
+		touch /run/dhcp.$n; ip link set "$n" up; udhcpc -b -i "$n" -s /bin/dhcp-script >/dev/null 2>&1
+	done
+	sleep 3
+done ) &
+if [ -s /etc/hostkey ]; then dropbear -s -r /etc/hostkey -p 22; else mkdir -p /etc/dropbear; dropbear -s -R -p 22; fi
+
+BAT=/sys/class/power_supply/max170xx_battery
+CHG=/sys/class/power_supply/max77865-charger
+screen() {
+	printf '\033[2J\033[H\033[?25l\n\n\n\n   GALAXY S8 RECOVERY\n\n   Battery: %s %%\n\n   Power key     start the system\n   Volume down   power off\n\n   Repair over USB:\n   ssh root@192.168.7.2\n' \
+		"$(cat $BAT/capacity 2>/dev/null)" > /dev/tty0
+}
+to_system() { log "starting BOOT"; sync; umount -a -r 2>/dev/null; [ $s8 = 1 ] && devmem 0x16480808 32 0x12345678; rbt; reboot -f; }
+off() { log "power off"; sync; umount -a -r 2>/dev/null; [ $s8 = 1 ] && devmem 0x16480808 32 0; poweroff -f; }
+
+keys=
+for e in /sys/class/input/event*; do
+	[ "$(cat "$e/device/name" 2>/dev/null)" = gpio-keys ] && keys=/dev/input/${e##*/}
+done
+[ -n "$keys" ] && ( exec 3< "$keys"
+	while set -- $(dd bs=24 count=1 <&3 2>/dev/null | od -An -v -tu2); [ $# = 12 ]; do
+		# type EV_KEY, value 1 (pressed)
+		[ "$9" = 1 ] && [ "${11}" = 1 ] || continue
+		case ${10} in 116) touch /run/start ;; 114) touch /run/off ;; esac
+	done ) &
+
+# nobody around: 30 minutes on battery without an ssh login, then off
+idle=0 t=0
+while :; do
+	[ -e /run/start ] && to_system
+	[ -e /run/off ] && off
+	if [ $((t % 60)) -eq 0 ]; then
+		screen
+		if [ "$(cat $CHG/online 2>/dev/null)" = 0 ] && [ "$(ls /dev/pts | grep -c '^[0-9]')" = 0 ]; then
+			idle=$((idle + 1)); [ $idle -ge 30 ] && off
+		else
+			idle=0
+		fi
+	fi
+	t=$((t + 1)); sleep 1
+done

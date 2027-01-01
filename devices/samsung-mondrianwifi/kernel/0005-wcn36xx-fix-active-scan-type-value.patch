@@ -1,0 +1,27 @@
+From 5567bee2e30f991214b9671e6423c7a51d07052f Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:04 +0100
+Subject: [PATCH 05/46] wcn36xx fix active scan type value
+
+Taken from MahanHD/postmarketos-amami patches/0009-wcn36xx-fix-active-scan-type-value.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/net/wireless/ath/wcn36xx/hal.h | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/wcn36xx/hal.h b/drivers/net/wireless/ath/wcn36xx/hal.h
+index d3a9d00e6..a58e81933 100644
+--- a/drivers/net/wireless/ath/wcn36xx/hal.h
++++ b/drivers/net/wireless/ath/wcn36xx/hal.h
+@@ -1262,7 +1262,8 @@ struct wcn36xx_hal_finish_scan_rsp_msg {
+ 
+ enum wcn36xx_hal_scan_type {
+ 	WCN36XX_HAL_SCAN_TYPE_PASSIVE = 0x00,
+-	WCN36XX_HAL_SCAN_TYPE_ACTIVE = WCN36XX_HAL_MAX_ENUM_SIZE
++	WCN36XX_HAL_SCAN_TYPE_ACTIVE = 0x01,
++	WCN36XX_HAL_SCAN_TYPE_MAX = WCN36XX_HAL_MAX_ENUM_SIZE
+ };
+ 
+ struct wcn36xx_hal_mac_ssid {
+-- 
+2.56.1
+

@@ -1,0 +1,57 @@
+{
+  "methods": {
+    "sd": {
+      "name": {
+        "en": "Run from a microSD card"
+      },
+      "summary": {
+        "en": "Cheip OS runs from the card. lk2nd replaces the Android kernel in the boot partition, so Android no longer starts until you restore it. The system and data partitions are not touched. Draft: not yet repeated as a clean install."
+      },
+      "requirements": {
+        "en": [
+          "Galaxy Tab Pro 8.4 Wi-Fi, SM-T320 only (not the LTE models)",
+          "TWRP in the recovery partition",
+          "A microSD card of 8 GB or more; it is erased",
+          "A USB data cable and adb on the computer"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Back up the boot partition"
+          },
+          "body": {
+            "en": "In TWRP: `adb pull /dev/block/mmcblk0p14 boot-backup.img`. Keep this file: it brings Android back."
+          }
+        },
+        {
+          "title": {
+            "en": "Write Cheip OS to the card"
+          },
+          "body": {
+            "en": "Write the `samsung-mondrianwifi` image to the microSD card on the computer and put the card in the tablet."
+          }
+        },
+        {
+          "title": {
+            "en": "Write lk2nd to the boot partition"
+          },
+          "body": {
+            "en": "In TWRP: `adb push lk2nd-samsung-mondrianwifi.img /tmp/lk2nd.img`, then `adb shell dd if=/tmp/lk2nd.img of=/dev/block/mmcblk0p14`. Check with `adb shell ls -l /dev/block/platform/msm_sdcc.1/by-name/boot` that it is mmcblk0p14 first."
+          }
+        },
+        {
+          "title": {
+            "en": "Restart"
+          },
+          "body": {
+            "en": "Restart the tablet. lk2nd starts Cheip OS from the card."
+          }
+        }
+      ],
+      "revert": {
+        "en": "In TWRP write `boot-backup.img` back to the boot partition. Android starts again."
+      }
+    }
+  }
+}

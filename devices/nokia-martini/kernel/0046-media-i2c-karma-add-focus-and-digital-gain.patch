@@ -1,0 +1,200 @@
+--- a/drivers/media/i2c/karma.c
++++ b/drivers/media/i2c/karma.c
+@@ -24,6 +24,7 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/i2c.h>
++#include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/property.h>
+@@ -49,19 +50,40 @@
+ #define KARMA_EXPOSURE_OFFSET		8
+ #define KARMA_EXPOSURE_DEFAULT		3000
+ 
+-/* analogue gain = code / 55, codes 55 (1x) .. 440 (8x) */
++/*
++ * The sensor exposes a 16-bit gain control that libcamera's IMX214 helper
++ * (advertised as the entity name) models as gain = 512 / (512 - code).
++ * Present that model to userspace: code 0 is 1x and code 496 is 32x.  The
++ * driver splits the requested gain between Karma's native 1x..8x analogue
++ * code (55..440) and the sensor's 8.8 per-channel digital gain.
++ */
+ #define KARMA_REG_ANALOG_GAIN		CCI_REG16(0x0204)
+-#define KARMA_ANA_GAIN_MIN		55
+-#define KARMA_ANA_GAIN_MAX		440
+-#define KARMA_ANA_GAIN_DEFAULT		55
++#define KARMA_ANA_GAIN_CODE_MIN		55
++#define KARMA_ANA_GAIN_CODE_MAX		440
++#define KARMA_ANA_GAIN_MAX_NATIVE	8U
++#define KARMA_GAIN_MIN			0	/* 512 / (512 - 0) = 1x */
++#define KARMA_GAIN_MAX			496	/* 512 / (512 - 496) = 32x */
++#define KARMA_GAIN_DEFAULT		0
+ 
+ #define KARMA_REG_DIG_GAIN_GR		CCI_REG16(0x020e)
+ #define KARMA_REG_DIG_GAIN_R		CCI_REG16(0x0210)
+ #define KARMA_REG_DIG_GAIN_B		CCI_REG16(0x0212)
+ #define KARMA_REG_DIG_GAIN_GB		CCI_REG16(0x0214)
+ #define KARMA_DGTL_GAIN_MIN		0x0100
+-#define KARMA_DGTL_GAIN_MAX		0x0fff
+-#define KARMA_DGTL_GAIN_DEFAULT		0x0100
++/* The Karma module's digital gain field is 10-bit: 0x0400 gives black frames. */
++#define KARMA_DGTL_GAIN_MAX		0x03ff
++
++/* Focus VCM is behind the sensor's serial master (msm_actuator_lumia.c). */
++#define KARMA_REG_SERIAL_SLAVE		CCI_REG8(0x3484)
++#define KARMA_REG_SERIAL_CTRL		CCI_REG8(0x3480)
++#define KARMA_REG_SERIAL_REG		CCI_REG8(0x3485)
++#define KARMA_REG_SERIAL_DATA		CCI_REG8(0x3486)
++#define KARMA_REG_SERIAL_SEND		CCI_REG8(0x3487)
++#define KARMA_VCM_SLAVE_ADDR		0x1c
++#define KARMA_SERIAL_START		0x14
++#define KARMA_FOCUS_MIN			0
++#define KARMA_FOCUS_MAX			1023
++#define KARMA_FOCUS_DEFAULT		300
+ 
+ #define KARMA_REG_FRM_LENGTH		CCI_REG16(0x0340)
+ #define KARMA_REG_LINE_LENGTH		CCI_REG16(0x0342)
+@@ -221,6 +243,7 @@
+ 	struct v4l2_ctrl *exposure;
+ 	struct v4l2_ctrl *vblank;
+ 	struct v4l2_ctrl *hblank;
++	bool streaming;
+ };
+ 
+ static inline struct karma *to_karma(struct v4l2_subdev *sd)
+@@ -251,6 +274,64 @@
+  * Controls
+  */
+ 
++static void karma_set_gain(struct karma *karma, unsigned int gain_ctl,
++			   int *err)
++{
++	unsigned int denom = 512 - gain_ctl;
++	unsigned int ana_code;
++	unsigned int dgtl_gain;
++
++	/*
++	 * gain_ctl models gain = 512 / denom (1x..32x).  Karma's analogue
++	 * code is gain * 55, clamped to 55..440 (1x..8x); anything above
++	 * 8x goes to the sensor's 8.8 per-channel digital gain.
++	 */
++	if (denom >= 64) {
++		ana_code = DIV_ROUND_CLOSEST(512U * KARMA_ANA_GAIN_CODE_MIN,
++					     denom);
++		dgtl_gain = KARMA_DGTL_GAIN_MIN;
++	} else {
++		ana_code = KARMA_ANA_GAIN_CODE_MAX;
++		dgtl_gain = DIV_ROUND_CLOSEST(256U * 64U, denom);
++	}
++	ana_code = clamp(ana_code, KARMA_ANA_GAIN_CODE_MIN,
++			 KARMA_ANA_GAIN_CODE_MAX);
++	dgtl_gain = clamp(dgtl_gain, KARMA_DGTL_GAIN_MIN,
++			  KARMA_DGTL_GAIN_MAX);
++
++	cci_write(karma->regmap, KARMA_REG_ANALOG_GAIN, ana_code, err);
++	cci_write(karma->regmap, KARMA_REG_DIG_GAIN_GR, dgtl_gain, err);
++	cci_write(karma->regmap, KARMA_REG_DIG_GAIN_R, dgtl_gain, err);
++	cci_write(karma->regmap, KARMA_REG_DIG_GAIN_B, dgtl_gain, err);
++	cci_write(karma->regmap, KARMA_REG_DIG_GAIN_GB, dgtl_gain, err);
++}
++
++static void karma_set_focus(struct karma *karma, unsigned int code, int *err)
++{
++	u8 hi = (code >> 8) & 0x03;
++	u8 lo = code & 0xff;
++
++	cci_write(karma->regmap, KARMA_REG_SERIAL_SLAVE,
++		  KARMA_VCM_SLAVE_ADDR, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_CTRL,
++		  KARMA_SERIAL_START, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_REG, 0x03, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_DATA, hi, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_SEND, 0x01, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_REG, 0x04, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_DATA, lo, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_SEND, 0x01, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_REG, 0x00, err);
++	cci_write(karma->regmap, KARMA_REG_SERIAL_CTRL, 0x00, err);
++	/*
++	 * 0x3480 is shared with the sensor standby control: its stop value
++	 * (0) also clears standby-exit, which stops the sensor if the focus
++	 * write happens while streaming.  Restore the streaming standby-exit
++	 * value (the same 0x20 written in karma_enable_streams()).
++	 */
++	cci_write(karma->regmap, KARMA_REG_SERIAL_CTRL, 0x20, err);
++}
++
+ static int karma_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct karma *karma = container_of(ctrl->handler, struct karma,
+@@ -281,13 +362,16 @@
+ 		cci_write(karma->regmap, KARMA_REG_EXPOSURE, ctrl->val, &ret);
+ 		break;
+ 	case V4L2_CID_ANALOGUE_GAIN:
+-		cci_write(karma->regmap, KARMA_REG_ANALOG_GAIN, ctrl->val, &ret);
++		karma_set_gain(karma, ctrl->val, &ret);
+ 		break;
+-	case V4L2_CID_DIGITAL_GAIN:
+-		cci_write(karma->regmap, KARMA_REG_DIG_GAIN_GR, ctrl->val, &ret);
+-		cci_write(karma->regmap, KARMA_REG_DIG_GAIN_R, ctrl->val, &ret);
+-		cci_write(karma->regmap, KARMA_REG_DIG_GAIN_B, ctrl->val, &ret);
+-		cci_write(karma->regmap, KARMA_REG_DIG_GAIN_GB, ctrl->val, &ret);
++	case V4L2_CID_FOCUS_ABSOLUTE:
++		/*
++		 * The sensor serial-master sequence must not run during stream
++		 * start-up: it touches the shared 0x3480 control and the sensor
++		 * then never outputs frames.  Apply focus only once streaming.
++		 */
++		if (karma->streaming)
++			karma_set_focus(karma, ctrl->val, &ret);
+ 		break;
+ 	case V4L2_CID_VBLANK:
+ 		cci_write(karma->regmap, KARMA_REG_FRM_LENGTH,
+@@ -352,12 +436,12 @@
+ 					    1, KARMA_EXPOSURE_DEFAULT);
+ 
+ 	v4l2_ctrl_new_std(hdl, &karma_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+-			  KARMA_ANA_GAIN_MIN, KARMA_ANA_GAIN_MAX, 1,
+-			  KARMA_ANA_GAIN_DEFAULT);
++			  KARMA_GAIN_MIN, KARMA_GAIN_MAX, 1,
++			  KARMA_GAIN_DEFAULT);
+ 
+-	v4l2_ctrl_new_std(hdl, &karma_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
+-			  KARMA_DGTL_GAIN_MIN, KARMA_DGTL_GAIN_MAX, 1,
+-			  KARMA_DGTL_GAIN_DEFAULT);
++	v4l2_ctrl_new_std(hdl, &karma_ctrl_ops, V4L2_CID_FOCUS_ABSOLUTE,
++			  KARMA_FOCUS_MIN, KARMA_FOCUS_MAX, 1,
++			  KARMA_FOCUS_DEFAULT);
+ 
+ 	if (hdl->error) {
+ 		ret = hdl->error;
+@@ -401,6 +485,7 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	karma->streaming = false;
+ 	karma_write_regs(karma, karma_init_regs,
+ 			 ARRAY_SIZE(karma_init_regs), &ret);
+ 	karma_write_regs(karma, mode->regs, mode->num_regs, &ret);
+@@ -414,9 +499,12 @@
+ 	if (ret)
+ 		goto err_standby;
+ 
++	karma->streaming = true;
++
+ 	return 0;
+ 
+ err_standby:
++	karma->streaming = false;
+ 	cci_write(karma->regmap, KARMA_REG_MODE_SELECT, KARMA_MODE_STANDBY,
+ 		  NULL);
+ 	dev_err(karma->dev, "failed to start streaming: %d\n", ret);
+@@ -431,6 +519,7 @@
+ 	struct karma *karma = to_karma(sd);
+ 	int ret;
+ 
++	karma->streaming = false;
+ 	ret = cci_write(karma->regmap, KARMA_REG_MODE_SELECT,
+ 			KARMA_MODE_STANDBY, NULL);
+ 	if (ret)

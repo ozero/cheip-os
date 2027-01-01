@@ -1,0 +1,31 @@
+#!/bin/sh
+# The factory Wi-Fi and Bluetooth addresses of this very phone, from its EFS
+# partition (where Samsung's own system takes them from), given to the chips
+# at every start. Nothing is stored or configured anywhere else. EFS is read
+# with debugfs: never mounted, never written.
+#   s8-mac wifi INTERFACE   (udev, when the interface appears)
+#   s8-mac bluetooth        (OpenRC, before bluetoothd)
+efs() {
+	for u in /sys/class/block/*/uevent; do
+		grep -qx PARTNAME=EFS "$u" || continue
+		debugfs -R "cat $1" "/dev/$(sed -n 's/^DEVNAME=//p' "$u")" 2>/dev/null |
+			grep -oiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | head -n 1
+		return
+	done
+}
+case "$1" in
+wifi)
+	a=$(efs /wifi/.mac.info)
+	[ -n "$a" ] && ip link set dev "$2" address "$a"
+	;;
+bluetooth)
+	a=$(efs /bluetooth/bt_addr)
+	[ -n "$a" ] || exit 1
+	# the chip takes it once its firmware is loaded
+	for i in $(seq 1 15); do
+		timeout 3 btmgmt --index 0 public-addr "$a" </dev/null 2>/dev/null | grep -q complete && exit 0
+		sleep 1
+	done
+	exit 1
+	;;
+esac

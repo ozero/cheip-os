@@ -1,0 +1,87 @@
+From abf7aa1ce9db704ca1556f410174fdce4c7d97f9 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 15:45:46 +0000
+Subject: [PATCH 63/81] Input: s6sy761: power cycle the controller when it
+ gives no boot event
+
+The boot complete event only comes after a power-up. When the supplies
+are already on at probe (left on by the bootloader, or by the kernel
+before a warm reboot), enabling them does nothing, no event comes and the
+probe fails with -ENODEV, silently: no touchscreen until the next cold
+boot. Turn the supplies off and on again once and check again.
+---
+ drivers/input/touchscreen/s6sy761.c | 46 ++++++++++++++++++++++++-----
+ 1 file changed, 38 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/input/touchscreen/s6sy761.c b/drivers/input/touchscreen/s6sy761.c
+index 7ea86780c..0bc015bd2 100644
+--- a/drivers/input/touchscreen/s6sy761.c
++++ b/drivers/input/touchscreen/s6sy761.c
+@@ -288,19 +288,12 @@ static struct attribute *s6sy761_sysfs_attrs[] = {
+ };
+ ATTRIBUTE_GROUPS(s6sy761_sysfs);
+ 
+-static int s6sy761_power_on(struct s6sy761_data *sdata)
++static int s6sy761_check_boot(struct s6sy761_data *sdata)
+ {
+ 	u8 buffer[S6SY761_EVENT_SIZE];
+ 	u8 event;
+ 	int ret;
+ 
+-	ret = regulator_bulk_enable(ARRAY_SIZE(sdata->regulators),
+-				    sdata->regulators);
+-	if (ret)
+-		return ret;
+-
+-	msleep(140);
+-
+ 	/* double check whether the touch is functional */
+ 	ret = i2c_smbus_read_i2c_block_data(sdata->client,
+ 					    S6SY761_READ_ONE_EVENT,
+@@ -335,6 +328,43 @@ static int s6sy761_power_on(struct s6sy761_data *sdata)
+ 	return 0;
+ }
+ 
++static int s6sy761_power_on(struct s6sy761_data *sdata)
++{
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(sdata->regulators),
++				    sdata->regulators);
++	if (ret)
++		return ret;
++
++	msleep(140);
++
++	ret = s6sy761_check_boot(sdata);
++	if (!ret)
++		return 0;
++
++	/*
++	 * The boot complete event only comes after a power-up. If the
++	 * supplies were already on (left on by the bootloader or by the
++	 * kernel before a warm reboot), enabling them did nothing and there
++	 * is no such event: power the controller off and on again.
++	 */
++	dev_dbg(&sdata->client->dev, "no boot event (%d), power cycling\n",
++		ret);
++	ret = regulator_bulk_disable(ARRAY_SIZE(sdata->regulators),
++				     sdata->regulators);
++	if (ret)
++		return ret;
++	msleep(50);
++	ret = regulator_bulk_enable(ARRAY_SIZE(sdata->regulators),
++				    sdata->regulators);
++	if (ret)
++		return ret;
++	msleep(140);
++
++	return s6sy761_check_boot(sdata);
++}
++
+ static int s6sy761_hw_init(struct s6sy761_data *sdata,
+ 			   unsigned int *max_x, unsigned int *max_y)
+ {
+-- 
+2.39.5
+

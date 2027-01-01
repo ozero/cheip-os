@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+description="Galaxy S8: sensor hub (BCM4774)"
+supervisor=supervise-daemon
+command=/usr/libexec/s8/s8-sensorhubd
+output_log=/var/log/s8-sensorhubd.log
+error_log=/var/log/s8-sensorhubd.log
+respawn_delay=5
+
+depend() {
+	need localmount
+	after udev udev-settle modules
+}
+
+start_pre() {
+	/usr/libexec/s8/s8-sensorhub-bind
+}

@@ -153,14 +153,19 @@ export component NotifCard inherits Rectangle {
 }
 
 // ---------- Blocco: orologio grande stile Pixel sullo sfondo ----------
-// Now playing: music, radio or a podcast. On the lock screen and in the
-// notification shade until the app is closed
+// Now playing: music, radio or a podcast, or the music of another app. On the
+// lock screen and in the notification shade until the app is closed
 export component MediaCard inherits Rectangle {
     // the card itself tapped (not a button): open what is playing
     callback tapped();
-    height: 104px; border-radius: 30px;
+    // what has an end gets a line along the bottom
+    height: Audio.live ? 104px : 136px; border-radius: 30px;
     background: Theme.container-high.with-alpha(0.96);
-    TouchArea { clicked => { root.tapped(); } }
+    // the card itself is the cover and the two lines of text. A tap beside a
+    // button does nothing: it opened the app, and on the lock screen that
+    // unlocked the phone in place of the next song
+    TouchArea { x: 0; y: 0; height: 50px; clicked => { root.tapped(); } }
+    TouchArea { x: 0; y: 50px; width: 97px; height: 48px; clicked => { root.tapped(); } }
     Rectangle {
         x: 14px; y: 14px; width: 76px; height: 76px; border-radius: 22px; clip: true; background: Theme.primary-container;
         if Audio.has-art: Image { width: parent.width; height: parent.height; source: Audio.art; image-fit: cover; }
@@ -169,31 +174,58 @@ export component MediaCard inherits Rectangle {
     // title and artist across the whole width: never cut short by the buttons
     Text { x: 104px; y: 14px; width: parent.width - 118px; text: Audio.title; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; overflow: elide; }
     Text { x: 104px; y: 34px; width: parent.width - 118px; text: Audio.sub; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
-    if !Audio.live: Rectangle {
-        x: 104px; y: 76px; width: parent.width - 104px - 150px; height: 4px; border-radius: 2px; background: Theme.container-highest;
-        Rectangle { x: 0; width: parent.width * Audio.progress; border-radius: 2px; background: Theme.primary; }
-    }
-    HorizontalLayout {
-        x: parent.width - 146px; y: 54px; width: 134px; height: 44px; alignment: end; spacing: 2px;
-        if !Audio.live: Rectangle {
-            width: 40px; height: 40px; y: 2px; border-radius: 20px; background: pv.pressed ? Theme.state-pressed : transparent;
-            Icon { d: Icons.prev-f; size: 22px; tint: Theme.on-surface; }
-            pv := TouchArea { clicked => { Audio.prev(); } }
-        }
+    // which app plays it
+    Text { x: 104px; y: 54px; width: parent.width - 104px - 152px; height: 44px; vertical-alignment: center; text: Audio.source; color: Theme.primary; font-family: Theme.body; font-size: 13px; font-weight: 600; overflow: elide; }
+    // how far it is, on a line to tap or drag, and how long it is
+    if !Audio.live: line := Rectangle {
+        y: 98px; height: 32px;
+        property <float> at: seek.pressed ? clamp(seek.mouse-x / seek.width, 0, 1) : Audio.progress;
+        // under the finger: where letting go would take it
+        property <int> to: floor(self.at * Audio.secs);
+        Text { x: 14px; width: 42px; text: seek.pressed ? floor(line.to / 60) + (mod(line.to, 60) < 10 ? ":0" : ":") + mod(line.to, 60) : Audio.pos; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; horizontal-alignment: center; }
         Rectangle {
-            width: 48px; height: 44px; border-radius: pp.pressed ? 14px : 22px; background: Theme.primary;
-            animate border-radius { duration: 200ms; easing: spring(0.4); }
-            Icon { d: Audio.playing ? Icons.pause-f : Icons.play-f; size: 24px; tint: Theme.on-primary; }
-            pp := TouchArea {
-                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
-                clicked => { Audio.toggle(); }
+            x: seek.x; width: seek.width; height: 4px; border-radius: 2px; background: Theme.container-highest;
+            Rectangle { x: 0; width: parent.width * line.at; border-radius: 2px; background: Theme.primary; }
+        }
+        if Audio.can-seek: Rectangle { x: seek.x + seek.width * line.at - self.width / 2; width: seek.pressed ? 18px : 12px; height: self.width; border-radius: self.width / 2; background: Theme.primary; }
+        Text { x: parent.width - 56px; width: 42px; text: Audio.dur; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; horizontal-alignment: center; }
+        seek := TouchArea {
+            x: 64px; width: parent.width - 128px; enabled: Audio.can-seek;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) { Shell.haptic(); }
+                if (ev.kind == PointerEventKind.up) { Audio.seek(clamp(self.mouse-x / self.width, 0, 1)); }
             }
         }
-        if !Audio.live: Rectangle {
-            width: 40px; height: 40px; y: 2px; border-radius: 20px; background: nx.pressed ? Theme.state-pressed : transparent;
-            Icon { d: Icons.next-f; size: 22px; tint: Theme.on-surface; }
-            nx := TouchArea { clicked => { Audio.next(); } }
-        }
+    }
+    if !Audio.live: Rectangle {
+        x: root.width - 148px; y: 56px; width: 40px; height: 40px; border-radius: 20px; background: pv.pressed ? Theme.state-pressed : transparent;
+        Icon { d: Icons.prev-f; size: 22px; tint: Theme.on-surface; }
+    }
+    Rectangle {
+        x: root.width - (Audio.live ? 60px : 104px); y: 54px; width: 48px; height: 44px; border-radius: pp.pressed ? 14px : 22px; background: Theme.primary;
+        animate border-radius { duration: 200ms; easing: spring(0.4); }
+        Icon { d: Audio.playing ? Icons.pause-f : Icons.play-f; size: 24px; tint: Theme.on-primary; }
+    }
+    if !Audio.live: Rectangle {
+        x: root.width - 52px; y: 56px; width: 40px; height: 40px; border-radius: 20px; background: nx.pressed ? Theme.state-pressed : transparent;
+        Icon { d: Icons.next-f; size: 22px; tint: Theme.on-surface; }
+    }
+    // each button takes the room around it as well, up to the next one and to
+    // the edge of the card: they are pressed without looking
+    pv := TouchArea {
+        x: root.width - 172px; y: 50px; width: 66px; height: 50px; enabled: !Audio.live;
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { Audio.prev(); }
+    }
+    pp := TouchArea {
+        x: root.width - (Audio.live ? 72px : 106px); y: 50px; width: Audio.live ? 72px : 52px; height: 50px;
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { Audio.toggle(); }
+    }
+    nx := TouchArea {
+        x: root.width - 54px; y: 50px; width: Audio.live ? 0px : 54px; height: 50px; enabled: !Audio.live;
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { Audio.next(); }
     }
 }
 
@@ -387,7 +419,10 @@ export component LockScreen inherits Rectangle {
     property <length> rw: root.width - root.rx;
     // landscape: the clock block sits between the status bar and the two
     // shortcuts at the bottom corners, never under them
-    property <length> fs: root.land ? max(56px, min(132px, (root.height - 208px) / 1.83)) : 132px;
+    // a song with its line (MediaCard) needs more room than a small screen
+    // has under the large clock: a smaller one then, clear of the icons
+    property <bool> song: Audio.active && !Audio.live;
+    property <length> fs: root.land ? max(56px, min(132px, (root.height - 208px) / 1.83)) : root.song ? max(84px, min(132px, (root.height - 506px) / 1.33)) : 132px;
     property <length> cy: root.land ? 28px + (root.height - 148px - (root.fs * 1.83 + 60px)) / 2 : 62px + (128px - root.fs) / 2;
 
     Wallpaper { dim: (Style.wp-light ? 0 : 0.18) + 0.4 * root.p; }
@@ -441,9 +476,9 @@ export component LockScreen inherits Rectangle {
 
         // the media player while music, radio or a podcast is on
         if Audio.active && root.peek < 0: MediaCard {
-            x: root.rx + 16px; y: root.land ? 48px : 358px; width: root.rw - 32px;
+            x: root.rx + 16px; y: root.land ? 48px : floor((root.cy + root.fs * 1.83 + (root.song ? 62.5px : 57px)) / 1px) * 1px; width: root.rw - 32px;
             // the PIN first when there is one, then the player full screen
-            tapped => { Audio.full = true; root.shortcut(Audio.source == "Music" ? "music" : "radio", self.absolute-position.x, self.absolute-position.y); }
+            tapped => { Audio.full = Audio.own; root.shortcut(Audio.app, self.absolute-position.x, self.absolute-position.y); }
         }
         // Detox on: the lock screen says so
         if DetoxG.active && !Audio.active: Rectangle {
@@ -477,7 +512,7 @@ export component LockScreen inherits Rectangle {
         // one round icon per app with notifications (none in Detox)
         if !DetoxG.active: HorizontalLayout {
             x: root.rx; width: root.rw;
-            y: root.land ? 160px : root.height - 176px; height: 44px; alignment: center; spacing: 12px;
+            y: root.land ? (root.song ? 190px : 160px) : root.height - 176px; height: 44px; alignment: center; spacing: 12px;
             for g[i] in Sys.notif-icons: Rectangle {
                 width: i < 5 ? 44px : 0px; visible: i < 5;
                 border-radius: 22px;
@@ -654,15 +689,29 @@ export component HeroWidget inherits Rectangle {
             font-family: Theme.display; font-weight: 800; font-size: root.digit; letter-spacing: -1px;
         }
     }
-    VerticalLayout {
+    // A tap at (x, y): the reading under the finger with the place it has, or
+    // the clock with the whole widget. It opens that app, from right there
+    public function tap(x: length, y: length) {
+        let top = side.y + rows.y;
+        let k = floor((y - top) / root.pitch);
+        if (root.shown > 0 && x > side.x - 6px && y >= top && k < root.shown) {
+            Shell.open-widget(Sys.hero-items[mod(k + root.rot, root.n)],
+                root.absolute-position.x + side.x - 6px, root.absolute-position.y + top + k * root.pitch - 3px,
+                side.width + 12px, root.pitch, root.pitch / 2, root.base);
+        } else {
+            Shell.open-widget("alarm", root.absolute-position.x, root.absolute-position.y, root.width, root.height, 36px, root.base);
+        }
+    }
+    side := VerticalLayout {
         x: root.clock-w + 10px; y: 14px; width: root.width - root.clock-w - 24px; height: root.height - 28px;
         spacing: 6px; alignment: center;
         Text { text: Sys.date; color: root.ink; font-family: Theme.body; font-size: root.width < 320px ? 11px : 13px; font-weight: 600; wrap: word-wrap; }
         // only the readings that fit whole; if more were chosen, they take
         // turns every 5 s (shared axis: the top one slides up and fades, the
         // next comes in from below). Only y and opacity of the rows move
-        if root.shown > 0: Rectangle {
-            height: root.shown * root.pitch - 6px;
+        rows := Rectangle {
+            visible: root.shown > 0;
+            height: max(0px, root.shown * root.pitch - 6px);
             clip: true;
             for k[i] in Sys.hero-items: HeroItem {
                 property <int> slot: mod(i - root.rot + 3 * root.n, root.n);
@@ -687,7 +736,7 @@ component WidgetTile inherits Rectangle {
     in property <float> glass: Sys.w-alpha;
     in property <int> tone: Sys.w-tone;
     property <float> ts: Sys.w-text == 0 ? 0.88 : Sys.w-text == 2 ? 1.14 : 1;
-    property <color> base: root.tone == 0 ? Theme.primary-container : root.tone == 1 ? Theme.secondary-container : root.tone == 2 ? Theme.tertiary-container : Theme.surface;
+    out property <color> base: root.tone == 0 ? Theme.primary-container : root.tone == 1 ? Theme.secondary-container : root.tone == 2 ? Theme.tertiary-container : Theme.surface;
     property <color> accent: root.tone == 1 ? Theme.secondary : root.tone == 2 ? Theme.tertiary : Theme.primary;
     background: root.base.with-alpha(root.glass);
     // a thin rim keeps the tile visible when it is almost glass
@@ -701,7 +750,7 @@ component WidgetTile inherits Rectangle {
     property <string> glyph: root.kind == "ram" ? Icons.chip-f : root.kind == "bat" ? (Sys.charging ? Icons.bolt-f : Icons.battery-f)
         : root.kind == "disk" ? Icons.storage-f : root.kind == "weather" ? (Weather.glyph != "" ? Weather.glyph : Icons.sun-f)
         : root.kind == "music" ? Icons.music-f : root.kind == "calendar" ? Icons.calendar-f : root.kind == "alarm" ? Icons.alarm-f : Icons.edit-f;
-    property <string> label: root.kind == "ram" ? @tr("Memory") : root.kind == "bat" ? (Sys.charging ? @tr("Charging") : @tr("Battery"))
+    property <string> label: root.kind == "ram" ? (Sys.swap-total > 0 ? @tr("Memory and swap") : @tr("Memory")) : root.kind == "bat" ? (Sys.charging ? @tr("Charging") : @tr("Battery"))
         : root.kind == "disk" ? @tr("Storage") : root.kind == "weather" ? (Weather.place != "" ? Weather.place : @tr("Weather"))
         : root.kind == "music" ? (Audio.active ? (Audio.playing ? @tr("Playing") : @tr("Paused")) : @tr("Music"))
         : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].day : @tr("Calendar"))
@@ -1024,7 +1073,7 @@ export component HomeScreen inherits Rectangle {
         opacity: Shell.searching ? 0 : 1;
         lhero := Rectangle {
             width: parent.width; height: min(parent.height, parent.width * 0.95); y: (parent.height - self.height) / 2;
-            HeroWidget { width: parent.width; height: parent.height; }
+            lhw := HeroWidget { width: parent.width; height: parent.height; }
         }
         // the same as in portrait: hold to edit the home, tap to open Clock,
         // in edit mode the pencil customizes and the x removes it
@@ -1034,7 +1083,7 @@ export component HomeScreen inherits Rectangle {
             clicked => {
                 if (self.long) { return; }
                 if (Shell.edit-mode) { Sys.hero-sheet = true; }
-                else { Shell.open-app("clock", self.absolute-position.x, self.absolute-position.y, 56px); }
+                else { lhw.tap(self.pressed-x, self.pressed-y - lhero.y); }
             }
         }
         Timer {
@@ -1269,7 +1318,7 @@ export component HomeScreen inherits Rectangle {
             transform-rotation: Shell.edit-mode && !Shell.widget-picker && !Sys.hero-sheet ? sin((animation-tick() / 1ms) * 0.012rad) * 0.6deg : 0deg;
             transform-scale: root.wblock ? 1.04 : ht.pressed && !Shell.edit-mode ? 0.97 : 1;
             animate transform-scale { duration: 140ms; easing: Theme.ease; }
-            HeroWidget { width: parent.width; height: parent.height; }
+            hw := HeroWidget { width: parent.width; height: parent.height; }
             ht := TouchArea {
                 property <bool> long: false;
                 // a sideways swipe over the widget turns the page, like on the icons
@@ -1288,7 +1337,7 @@ export component HomeScreen inherits Rectangle {
                 clicked => {
                     if (self.long || self.slid) { return; }
                     if (Shell.edit-mode) { Sys.hero-sheet = true; }
-                    else { Shell.open-app("clock", hero-box.absolute-position.x, hero-box.absolute-position.y, 56px); }
+                    else { hw.tap(self.pressed-x, self.pressed-y); }
                 }
             }
             Timer {
@@ -1325,7 +1374,7 @@ export component HomeScreen inherits Rectangle {
                 transform-rotation: Shell.edit-mode && !Shell.widget-picker && root.wdrag < 0 ? sin((animation-tick() / 1ms + i * 131) * 0.012rad) * 1.2deg : 0deg;
                 transform-scale: i == root.wdrag ? 1.06 : wt.pressed && !Shell.edit-mode ? 0.96 : 1;
                 animate transform-scale { duration: 160ms; easing: Theme.ease; }
-                WidgetTile { width: parent.width; height: parent.height; kind: w; }
+                wtile := WidgetTile { width: parent.width; height: parent.height; kind: w; }
                 wt := TouchArea {
                     property <bool> long: false;
                     property <bool> slid: false;
@@ -1357,7 +1406,7 @@ export component HomeScreen inherits Rectangle {
                     clicked => {
                         if (self.long || self.slid) { return; }
                         // edit mode: a tap opens the look of the small widgets
-                        if (Shell.edit-mode) { root.wedit = w; Sys.w-style-sheet = true; } else { Shell.widget-open(w); }
+                        if (Shell.edit-mode) { root.wedit = w; Sys.w-style-sheet = true; } else { Shell.open-widget(w, wbox.absolute-position.x + parent.x, wbox.absolute-position.y + parent.y, parent.width, parent.height, 24px, wtile.base); }
                     }
                 }
                 Timer {
@@ -2143,7 +2192,9 @@ component QsCell inherits Rectangle {
 }
 
 export component ControlsPanel inherits Rectangle {
-    background: Theme.surface-dim;
+    // the wallpaper's tint, one step off the black (black stays black in the
+    // AMOLED style)
+    background: Style.scheme == 5 ? Theme.container-low : Theme.container-low.mix(Theme.primary-container, 0.84);
     property <length> pad: 14px;
     property <length> gap: root.short ? 6px : 8px;
     property <bool> short: root.width > root.height && root.height < 500px;
@@ -2179,8 +2230,7 @@ export component ControlsPanel inherits Rectangle {
         }
     }
 
-    StatusBar { system: true; y: 0; width: parent.width; show-time: false; pct: true; }
-
+    // (the status bar over it is the shell's own, in main.slint)
     Text {
         x: 20px; y: 22px;
         text: Sys.time;
@@ -2336,7 +2386,7 @@ export component ControlsPanel inherits Rectangle {
                 TouchArea { clicked => { Shell.controls-open = false; Clock.tab = 0; Shell.open-app("clock", 40px, 300px, 56px); } }
             }
             if Audio.active: MediaCard {
-                tapped => { Shell.controls-open = false; Audio.full = true; Shell.open-app(Audio.source == "Music" ? "music" : "radio", self.absolute-position.x, self.absolute-position.y, 56px); }
+                tapped => { Shell.controls-open = false; Audio.full = Audio.own; Shell.open-app(Audio.app, self.absolute-position.x, self.absolute-position.y, 56px); }
             }
             if Audio.active: Rectangle { height: 8px; }
             for n[i] in Sys.notifications: NotifCard {

@@ -137,7 +137,6 @@ FIXED = ["January", "February", "March", "April", "May", "June", "July", "August
          "Waydroid not installed", "About 600 MB over Wi-Fi, downloaded once", "About 1.1 GB over Wi-Fi, downloaded once", "Running. It suspends after 2 minutes with no Android apps",
          "Suspended. It starts by itself when you open an Android app", "Setting up Android…", "Not reported", "Not reported by the driver",
          "System and updates", "Updates of Cheip OS, Android", "App updates",
-         "Notes, messages, contacts, alarms", "Tap again to erase notes, messages, calls and alarms",
          "In", "nothing", "Once", "Every day", "Weekdays", "Weekends", "Clear", "Mostly clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Heavy rain", "Snow", "Showers", "Heavy showers", "Snow showers", "Thunderstorm"]
 
 def entry(k):

@@ -11,7 +11,7 @@
     },
     {
       "who": "Pacuka",
-      "did": "Samsung Galaxy S4 port (keys, flashlight, rear camera, fast charging), hardware Home, Back and Menu keys, cameras with their own ISP, YouTube in the Browser, website",
+      "did": "Samsung Galaxy S4 port (keys, flashlight, rear camera, fast charging), hardware Home, Back and Menu keys, cameras with their own ISP, YouTube in the Browser, website, L2 cache clock and thermal limits of the Galaxy S4",
       "apps": [
         "browser",
         "camera"
@@ -26,7 +26,7 @@
     },
     {
       "who": "adewaleafolabi",
-      "did": "OnePlus 6T port, Messages multi-select, Phone: blocked numbers and contacts with many numbers, Calendar: .ics files and calendars by link",
+      "did": "OnePlus 6T port, Messages multi-select, Phone: blocked numbers and contacts with many numbers, Calendar: .ics files and calendars by link, accounts with calendars synced both ways, contacts as .vcf files",
       "apps": [
         "messages",
         "phone",
@@ -48,7 +48,7 @@
     },
     {
       "who": "ozero",
-      "did": "Lumia 636 work: panel at its real size, Kionix sensor rotation, alarms that turn the screen on, browser tabs at the right size, apps closed before the phone's services when memory runs out",
+      "did": "Lumia 636 work: panel at its real size, Kionix sensor rotation, alarms that turn the screen on, browser tabs at the right size, apps closed before the phone's services when memory runs out, Lumia 636 port with calls, SMS, mobile data and camera, Faster pages in the Browser, the display no longer waits for the microSD",
       "apps": [
         "clock",
         "browser"
@@ -56,15 +56,16 @@
     },
     {
       "who": "yeyeto2788",
-      "did": "Samsung Galaxy Nexus port, quick settings buttons, screenshots with the screen turned, Maps status bar colours, video selection in Files, Wi-Fi passwords",
+      "did": "Samsung Galaxy Nexus port, quick settings buttons, screenshots with the screen turned, Maps status bar colours, video selection in Files, Wi-Fi passwords, sound that follows the Bluetooth headphones, speaker, charging and Wi-Fi of the Galaxy Nexus",
       "apps": [
         "files",
-        "maps"
+        "maps",
+        "music"
       ]
     },
     {
       "who": "haos-dev",
-      "did": "Samsung Galaxy Tab 3 10.1 port (the first x86 one), 32-bit x86 builds, faster software drawing, Home key of older tablets, battery status on older Samsungs",
+      "did": "Samsung Galaxy Tab 3 10.1 port (the first x86 one), 32-bit x86 builds, faster software drawing, Home key of older tablets, battery status on older Samsungs, port images for x86 devices and Odin, Galaxy Tab 3 10.1",
       "apps": []
     },
     {
@@ -84,8 +85,10 @@
     },
     {
       "who": "mas-ony",
-      "did": "Google Pixel 3a XL port, app windows drawn in the right order",
-      "apps": []
+      "did": "Google Pixel 3a XL port, app windows drawn in the right order, sound on Bluetooth headphones, YouTube videos in the Browser",
+      "apps": [
+        "browser"
+      ]
     },
     {
       "who": "Max028",
@@ -141,8 +144,11 @@
     },
     {
       "who": "Ydnerr",
-      "did": "Xiaomi Redmi 4A port, navigation with the phone's own keys, Linux apps on more phones, touch keys below the screen, tidier recent apps, smooth quick settings, sound and background fixes",
-      "apps": []
+      "did": "Xiaomi Redmi 4A port, player card for the music of every app, Android's windows, notification light, navigation with the phone's own keys, Linux apps on more phones, touch keys below the screen, tidier recent apps, smooth quick settings, Skia on 64-bit phones, sound and background fixes, full screen for apps and videos that keep the screen on, builds with the new compiler",
+      "apps": [
+        "code",
+        "files"
+      ]
     },
     {
       "who": "pham-noah",
@@ -151,7 +157,7 @@
     },
     {
       "who": "Kyoto-v1",
-      "did": "Samsung Galaxy J2 Pro 2018 port",
+      "did": "Samsung Galaxy J2 Pro 2018 port, Galaxy J2 port tests",
       "apps": []
     },
     {
@@ -194,6 +200,47 @@
     {
       "who": "doanhxd",
       "did": "Razer Phone 2 port (started)",
+      "apps": []
+    },
+    {
+      "who": "dehnda",
+      "did": "OnePlus Nord 2 5G port",
+      "apps": []
+    },
+    {
+      "who": "koenieee",
+      "did": "Galaxy Tab Pro 8.4 port",
+      "apps": []
+    },
+    {
+      "who": "zortald",
+      "did": "Redmi 9A, Galaxy S8 and Galaxy Z Flip3 ports, language list, measurements for Cheip Bridge",
+      "apps": []
+    },
+    {
+      "who": "Tetovsk1",
+      "did": "Nokia Lumia 930 port, camera autofocus and flash, call sound and speaker of the Lumia 930",
+      "apps": [
+        "camera",
+        "phone"
+      ]
+    },
+    {
+      "who": "vicentolabs",
+      "did": "Galaxy Tab S3 and realme Pad ports",
+      "apps": []
+    },
+    {
+      "who": "canersin",
+      "did": "Phone numbers with and without the country code, touch in Linux apps, 5G in the status bar, rotation sensors that start late",
+      "apps": [
+        "phone",
+        "messages"
+      ]
+    },
+    {
+      "who": "wrbl606",
+      "did": "Display of the Galaxy S9 port",
       "apps": []
     }
   ]

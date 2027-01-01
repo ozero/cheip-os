@@ -1,0 +1,12 @@
+#!/bin/sh
+# check USERDATA, mount it at /data and the system's image at /system
+grep -q ' /system ' /proc/mounts && { echo "already mounted"; exit 0; }
+d=$(for u in /sys/class/block/*/uevent; do grep -qx PARTNAME=USERDATA "$u" && sed -n 's/^DEVNAME=//p' "$u"; done)
+[ -b "/dev/$d" ] || { echo "no USERDATA"; exit 1; }
+mkdir -p /data /system
+e2fsck -y "/dev/$d"; mount -o noatime "/dev/$d" /data || exit 1
+ls -lh /data/linux
+i=/data/linux/${1:-rootfs-cheip.img}
+e2fsck -y "$i"; mount -o loop,noatime "$i" /system || exit 1
+mount -t proc proc /system/proc; mount -t sysfs sysfs /system/sys; mount -o bind /dev /system/dev
+echo "mounted at /system; a shell inside: chroot /system /bin/sh"

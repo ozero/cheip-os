@@ -1,0 +1,121 @@
+From 10184cc8b6cecd97adea2f1394880fb33c683158 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:03:20 +0100
+Subject: [PATCH 65/67] drm/sysfb: simpledrm: switch the panel backlight with
+ the pipeline
+
+The scanout goes on when the pipeline is disabled: the panel turns black but stays lit, which shows as a grey screen. If the panel node of the framebuffer has a backlight, disable and enable it with the encoder. It is looked up on use, as its driver may load much later.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sysfb/simpledrm.c | 58 +++++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 7e0e28d1c..3e843ce7c 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
+ #include <linux/aperture.h>
++#include <linux/backlight.h>
+ #include <linux/clk.h>
+ #include <linux/interconnect.h>
+ #include <linux/of_clk.h>
+@@ -231,6 +232,9 @@ struct simpledrm_device {
+ 	unsigned int icc_count;
+ 	struct icc_path **icc_paths;
+ #endif
++	/* backlight of the panel behind the framebuffer */
++	struct device_node *backlight_node;
++	struct backlight_device *backlight;
+ 
+ 	/* modesetting */
+ 	u32 formats[DRM_SYSFB_PLANE_NFORMATS(1)];
+@@ -622,6 +626,31 @@ static int simpledrm_device_init_icc(struct simpledrm_device *sdev)
+ }
+ #endif
+ 
++/*
++ * Backlight handling
++ *
++ * The scanout keeps running when the pipeline is disabled, so the panel only
++ * turns black. Switch its backlight off as well. The backlight driver may load
++ * long after the framebuffer is in use, so look it up when it is needed
++ * instead of deferring the probe.
++ */
++static struct backlight_device *simpledrm_device_get_backlight(struct simpledrm_device *sdev)
++{
++	if (!sdev->backlight && sdev->backlight_node)
++		sdev->backlight = of_find_backlight_by_node(sdev->backlight_node);
++
++	return sdev->backlight;
++}
++
++static void simpledrm_device_release_backlight(void *res)
++{
++	struct simpledrm_device *sdev = res;
++
++	if (sdev->backlight)
++		put_device(&sdev->backlight->dev);
++	of_node_put(sdev->backlight_node);
++}
++
+ /*
+  * Modesetting
+  */
+@@ -648,6 +677,27 @@ static const struct drm_crtc_funcs simpledrm_crtc_funcs = {
+ 	.destroy = drm_crtc_cleanup,
+ };
+ 
++static void simpledrm_encoder_helper_atomic_enable(struct drm_encoder *encoder,
++						   struct drm_atomic_state *state)
++{
++	struct simpledrm_device *sdev = container_of(encoder, struct simpledrm_device, encoder);
++
++	backlight_enable(simpledrm_device_get_backlight(sdev));
++}
++
++static void simpledrm_encoder_helper_atomic_disable(struct drm_encoder *encoder,
++						    struct drm_atomic_state *state)
++{
++	struct simpledrm_device *sdev = container_of(encoder, struct simpledrm_device, encoder);
++
++	backlight_disable(simpledrm_device_get_backlight(sdev));
++}
++
++static const struct drm_encoder_helper_funcs simpledrm_encoder_helper_funcs = {
++	.atomic_enable = simpledrm_encoder_helper_atomic_enable,
++	.atomic_disable = simpledrm_encoder_helper_atomic_disable,
++};
++
+ static const struct drm_encoder_funcs simpledrm_encoder_funcs = {
+ 	.destroy = drm_encoder_cleanup,
+ };
+@@ -754,7 +804,14 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 			connector_type = DRM_MODE_CONNECTOR_DSI;
+ 			simplefb_read_u32_of(dev, panel_node, "width-mm", &width_mm);
+ 			simplefb_read_u32_of(dev, panel_node, "height-mm", &height_mm);
++			sdev->backlight_node = of_parse_phandle(panel_node, "backlight", 0);
+ 			of_node_put(panel_node);
++
++			ret = devm_add_action_or_reset(&pdev->dev,
++						       simpledrm_device_release_backlight,
++						       sdev);
++			if (ret)
++				return ERR_PTR(ret);
+ 		}
+ 	} else {
+ 		drm_err(dev, "no simplefb configuration found\n");
+@@ -880,6 +937,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 	encoder->possible_crtcs = drm_crtc_mask(crtc);
++	drm_encoder_helper_add(encoder, &simpledrm_encoder_helper_funcs);
+ 
+ 	/* Connector */
+ 
+-- 
+2.56.1
+

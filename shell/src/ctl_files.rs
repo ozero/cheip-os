@@ -43,6 +43,8 @@ pub struct FilesState {
     pub route_seen: u32,
     /// When a lost Bluetooth relay last sent for a new output
     pub relay_asked: Option<std::time::Instant>,
+    /// The .vcf open in the viewer, for Add to contacts
+    pub vcf: Option<PathBuf>,
 }
 
 fn kind_id(k: &Kind) -> i32 {
@@ -427,6 +429,9 @@ fn ensure_player(ui: &AppWindow, st: &mut State) -> bool {
             let Some(ui) = weak.and_then(|w| w.upgrade()) else { return };
             let f = ui.global::<Files>();
             if f.get_viewer() == "video" {
+                // a film is not a still screen: Dynamic keeps the full rate (#449)
+                #[cfg(feature = "device")]
+                i_slint_backend_linuxkms::hold_full_rate(250);
                 f.set_viewer_image(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h)));
             }
         });
@@ -498,6 +503,15 @@ fn stop_player(ui: &AppWindow, st: &mut State) {
     f.set_playing(false);
     f.set_audio_active(false);
     f.set_audio_full(false);
+}
+
+/// Stop the Files player and release the video viewer before handing the
+/// sound card to an Android app: a paused GStreamer player keeps the PCM open
+pub fn stop_audio(ui: &AppWindow, st: &mut State) {
+    stop_player(ui, st);
+    if ui.global::<Files>().get_viewer() == "video" {
+        leave_video(ui, st);
+    }
 }
 
 /// Open and start playback of a specific video file in the Files viewer
@@ -589,6 +603,26 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 f.set_viewer("pdf".into());
                 show_pdf_page(&ui, &mut s);
             }
+            Kind::Text if e.name.to_lowercase().ends_with(".vcf") => {
+                // contacts: the names and numbers, read off the interface
+                // thread, and Add to contacts
+                f.set_viewer_title(e.name.into());
+                f.set_viewer_pos("".into());
+                f.set_viewer_text("".into());
+                f.set_viewer_vcf(true);
+                f.set_viewer("text".into());
+                s.fx.vcf = Some(e.path.clone());
+                let (w, path) = (ui.as_weak(), e.path.clone());
+                crate::bg(move || {
+                    let list = std::fs::read(&path).map(|b| crate::vcard::parse(&crate::ctl_comm::vcf_text(b))).unwrap_or_default();
+                    let text = crate::ctl_comm::vcf_summary(&list);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            ui.global::<Files>().set_viewer_text(text.into());
+                        }
+                    });
+                });
+            }
             Kind::Doc | Kind::Text => {
                 let text = if e.kind == Kind::Doc { media::office_text(&e.path).unwrap_or_default() } else { files::preview_text(&e.path) };
                 f.set_viewer_title(e.name.into());
@@ -638,7 +672,14 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         f.set_viewer("".into());
         f.set_viewer_image(Image::default());
         f.set_viewer_text("".into());
+        f.set_viewer_vcf(false);
         s.fx.pdf = None;
+        s.fx.vcf = None;
+    }));
+    f.on_add_contacts(with!(ui, st, |_ui, s| {
+        if let Some(path) = s.fx.vcf.clone() {
+            crate::ctl_comm::import_vcf(path);
+        }
     }));
     f.on_play_pause(with!(ui, st, |ui, s| {
         if let Some(p) = s.fx.player.as_mut() {
@@ -891,10 +932,15 @@ fn show_apk(ui: &AppWindow, st: &mut State, path: &Path) {
             f.set_apk_version(format!("Version {}{}", info.version_name, if info.version_code > 0 { format!(" ({})", info.version_code) } else { String::new() }).into());
             let abis = if info.abis.is_empty() { "No native code".to_string() } else { info.abis.join(", ") };
             f.set_apk_details(format!("{} · Needs {} · {}", files::human_size(info.size), crate::apk::android_name(info.min_sdk), abis).into());
-            let ok = info.runs_here();
+            let bridge = crate::bridge::on();
+            let ok = if bridge { crate::bridge::runs_here(&info.abis) } else { info.runs_here() };
             f.set_apk_compat(ok);
             f.set_apk_note(
-                if !ok {
+                if !ok && bridge {
+                    "This app has no code for this phone's processor.".into()
+                } else if ok && bridge {
+                    "It will be installed with Cheip Bridge (experimental): it may not start.".into()
+                } else if !ok {
                     if cfg!(target_arch = "aarch64") {
                         crate::system::dev_str("This app is not made for ARM processors, so it will not start on this phone.")
                     } else {
@@ -908,7 +954,7 @@ fn show_apk(ui: &AppWindow, st: &mut State, path: &Path) {
                 .into(),
             );
             // already among the Android apps: this file updates it
-            let have = crate::controller::catalog().iter().any(|(id, _, android, _)| *android && id == &info.package);
+            let have = if bridge { crate::bridge::installed(&info.package) } else { crate::controller::catalog().iter().any(|(id, _, android, _)| *android && id == &info.package) };
             f.set_apk_installed(have);
             f.set_apk_state("ready".into());
             f.set_apk_msg(if have { "Already installed: this updates it and keeps its data".into() } else { "".into() });
@@ -960,13 +1006,14 @@ pub fn wire_apk(ui: &AppWindow, st: &Shared) {
             std::mem::forget(t);
             return;
         }
-        if !crate::system::android_booted() {
+        let bridge = crate::bridge::on();
+        if !bridge && !crate::system::android_booted() {
             f.set_apk_msg("Starting Android, then installing. This can take a few minutes".into());
         }
         let label = info.label.clone();
         let update = f.get_apk_installed();
         std::thread::spawn(move || {
-            let res = crate::system::install_apk(&path);
+            let res = if bridge { crate::bridge::install(&path) } else { crate::system::install_apk(&path) };
             let _ = slint::invoke_from_event_loop(move || match res {
                 Ok(()) if update => apk_result(true, format!("{label} is updated.")),
                 Ok(()) => apk_result(true, format!("{label} is installed. You'll find it on the home screen.")),
@@ -978,6 +1025,7 @@ pub fn wire_apk(ui: &AppWindow, st: &Shared) {
         let Some((_, info)) = s.fx.apk.clone() else { return };
         drop(s);
         let w = ui.window().size().to_logical(ui.window().scale_factor());
-        ui.global::<Shell>().invoke_open_app(info.package.into(), w.width / 2.0 - 28.0, w.height / 2.0, 56.0);
+        let id = if crate::bridge::installed(&info.package) && crate::bridge::on() { crate::bridge::shell_id(&info.package) } else { info.package };
+        ui.global::<Shell>().invoke_open_app(id.into(), w.width / 2.0 - 28.0, w.height / 2.0, 56.0);
     }));
 }

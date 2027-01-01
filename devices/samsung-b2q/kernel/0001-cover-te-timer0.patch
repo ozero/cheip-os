@@ -1,0 +1,42 @@
+From 3557816eb1e756ade5f1d429fb482c41078c0820 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 22:23:22 +0000
+Subject: [PATCH 2/8] arm64: dts: b2q: pace the cover panel from the DPU
+ watchdog timer
+
+The cover panel (S6E36W3, DSI1, command mode) is set to take TE from
+mdp_vsync_s, GPIO 83, as stock does (qcom,panel-te-source = <1>). No TE
+edge reaches the DPU from it: INTF2 tear read-pointer and pingpong-done
+interrupts stay at zero while ctl_start counts frames, so every commit
+ends in dpu_encoder_frame_done_timeout and the cover ran at ~11 fps.
+
+Use the DPU watchdog timer (timer0) as the vsync source for the cover
+until the TE path is understood. Full-screen animation: 60 fps, no
+frame-done timeouts.
+---
+ arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts b/arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts
+index faf47d939..654296424 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts
++++ b/arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts
+@@ -2316,8 +2316,13 @@ cover_panel_in: endpoint {
+ &mdss_dsi1_out {
+ 	remote-endpoint = <&cover_panel_in>;
+ 	data-lanes = <0>;
+-	/* Cover panel TE is the secondary mdp_vsync input (GPIO 83). */
+-	qcom,te-source = "mdp_vsync_s";
++	/*
++	 * Cover panel TE is the secondary mdp_vsync input (GPIO 83, stock
++	 * qcom,panel-te-source = <1>), but no TE edge reaches the DPU from it:
++	 * every frame waited for the frame-done timeout (~11 fps). Pace the
++	 * cover from the DPU watchdog timer until the TE path is understood.
++	 */
++	qcom,te-source = "timer0";
+ };
+ 
+ &mdss_dsi1_phy {
+-- 
+2.39.5
+

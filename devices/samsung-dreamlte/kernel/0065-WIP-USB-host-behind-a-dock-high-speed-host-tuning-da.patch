@@ -1,0 +1,325 @@
+From df7bf8edb7733db168b393eee9117ea1d3120515 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 17:12:02 +0000
+Subject: [PATCH 65/81] WIP: USB host behind a dock: high-speed host tuning,
+ data role apart from power role
+
+USB PHY (8895): set_mode() switches the high-speed tuning and the D+/D-
+pull-downs between device and host as the vendor kernel does; with the
+device tuning high-speed hubs failed their port reset.
+S2MM005: the data role comes from IS_DFP, so a dock with its own charger
+powers the phone and keeps it as the USB host; VBUS only as a source.
+---
+ drivers/phy/samsung/phy-exynos5-usbdrd.c | 87 ++++++++++++++++------
+ drivers/usb/typec/s2mm005.c              | 91 ++++++++++++++----------
+ 2 files changed, 119 insertions(+), 59 deletions(-)
+
+diff --git a/drivers/phy/samsung/phy-exynos5-usbdrd.c b/drivers/phy/samsung/phy-exynos5-usbdrd.c
+index 4527d8aef..f08a456e0 100644
+--- a/drivers/phy/samsung/phy-exynos5-usbdrd.c
++++ b/drivers/phy/samsung/phy-exynos5-usbdrd.c
+@@ -544,6 +544,8 @@ struct exynos5_usbdrd_phy {
+ 	bool ss_on;
+ 	/* DisplayPort alternate mode owns the SuperSpeed pairs */
+ 	bool dp_lanes;
++	/* the link is the host: high-speed tuning and pull-downs for it */
++	bool host;
+ 	struct typec_mux_dev *mux;
+ 
+ 	struct typec_switch_dev *sw;
+@@ -2104,6 +2106,67 @@ static int exynos8895_usbdrd_map_extra_regs(struct exynos5_usbdrd_phy *phy_drd,
+ 	return 0;
+ }
+ 
++/*
++ * High-speed tuning and D+/D- pull-downs for the role, as the vendor kernel
++ * (exynos_usbdrd_set_hstune with use_additional_tuning, and
++ * usb3phy_config_host_mode): as a host a much lower TX amplitude without
++ * pre-emphasis and the 15k pull-downs; with the device tuning high-speed
++ * hubs fail their port reset ("Cannot enable"), low-speed devices work.
++ */
++static void exynos8895_usbdrd_hs_mode(struct exynos5_usbdrd_phy *phy_drd)
++{
++	void __iomem *base = phy_drd->reg_phy;
++	bool host = phy_drd->host;
++	u32 reg;
++
++	reg = readl(base + EXYNOS5_DRD_PHYPARAM0);
++	reg &= ~(EXYNOS8895_DRD_PHYPARAM0_TXVREFTUNE |
++		 EXYNOS8895_DRD_PHYPARAM0_TXRISETUNE |
++		 EXYNOS8895_DRD_PHYPARAM0_TXRESTUNE |
++		 EXYNOS8895_DRD_PHYPARAM0_TXPREEMPPULSE |
++		 EXYNOS8895_DRD_PHYPARAM0_TXPREEMPAMP |
++		 EXYNOS8895_DRD_PHYPARAM0_TXHSXVTUNE |
++		 EXYNOS8895_DRD_PHYPARAM0_TXFSLSTUNE |
++		 EXYNOS8895_DRD_PHYPARAM0_SQRXTUNE |
++		 EXYNOS8895_DRD_PHYPARAM0_OTGTUNE |
++		 EXYNOS8895_DRD_PHYPARAM0_COMPDISTUNE);
++	reg |= FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXVREFTUNE, host ? 0x1 : 0xc) |
++	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXRISETUNE, 0x1) |
++	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXRESTUNE, 0x3) |
++	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXPREEMPAMP, host ? 0x0 : 0x3) |
++	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXHSXVTUNE, 0x3) |
++	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXFSLSTUNE, 0x3) |
++	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_SQRXTUNE, host ? 0x3 : 0x4) |
++	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_OTGTUNE, 0x3) |
++	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_COMPDISTUNE, host ? 0x7 : 0x2);
++	writel(reg, base + EXYNOS5_DRD_PHYPARAM0);
++
++	reg = readl(base + EXYNOS5_DRD_PHYUTMI);
++	if (host) {
++		reg |= PHYUTMI_DMPULLDOWN | PHYUTMI_DPPULLDOWN;
++		reg &= ~(PHYUTMI_VBUSVLDEXTSEL | PHYUTMI_VBUSVLDEXT);
++	} else {
++		reg &= ~(PHYUTMI_DMPULLDOWN | PHYUTMI_DPPULLDOWN);
++		reg |= PHYUTMI_VBUSVLDEXTSEL | PHYUTMI_VBUSVLDEXT;
++	}
++	writel(reg, base + EXYNOS5_DRD_PHYUTMI);
++}
++
++static int exynos8895_usbdrd_phy_set_mode(struct phy *phy, enum phy_mode mode,
++					  int submode)
++{
++	struct phy_usb_instance *inst = phy_get_drvdata(phy);
++	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
++
++	guard(mutex)(&phy_drd->phy_mutex);
++	phy_drd->host = mode == PHY_MODE_USB_HOST;
++	/* while powered (and so clocked); phy_init() applies it otherwise */
++	if (phy_drd->ss_on)
++		exynos8895_usbdrd_hs_mode(phy_drd);
++	dev_dbg(phy_drd->dev, "%s mode\n", phy_drd->host ? "host" : "device");
++	return 0;
++}
++
+ static int exynos8895_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
+ {
+ 	void __iomem *base;
+@@ -2199,34 +2262,13 @@ static int exynos8895_usbdrd_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
+ 	reg &= ~EXYNOS8895_DRD_LINKPORT_U3_DISABLE;
+ 	writel(reg, base + EXYNOS5_DRD_LINKPORT);
+ 
+-	/* Device mode tuning */
+ 	reg = readl(base + EXYNOS5_DRD_LINKSYSTEM);
+ 	reg &= ~LINKSYSTEM_FLADJ;
+ 	reg |= FIELD_PREP(LINKSYSTEM_FLADJ, 0x20) |
+ 	       LINKSYSTEM_XHCI_VERSION_CONTROL;
+ 	writel(reg, base + EXYNOS5_DRD_LINKSYSTEM);
+ 
+-	reg = readl(base + EXYNOS5_DRD_PHYPARAM0);
+-	reg &= ~(EXYNOS8895_DRD_PHYPARAM0_TXVREFTUNE |
+-		 EXYNOS8895_DRD_PHYPARAM0_TXRISETUNE |
+-		 EXYNOS8895_DRD_PHYPARAM0_TXRESTUNE |
+-		 EXYNOS8895_DRD_PHYPARAM0_TXPREEMPPULSE |
+-		 EXYNOS8895_DRD_PHYPARAM0_TXPREEMPAMP |
+-		 EXYNOS8895_DRD_PHYPARAM0_TXHSXVTUNE |
+-		 EXYNOS8895_DRD_PHYPARAM0_TXFSLSTUNE |
+-		 EXYNOS8895_DRD_PHYPARAM0_SQRXTUNE |
+-		 EXYNOS8895_DRD_PHYPARAM0_OTGTUNE |
+-		 EXYNOS8895_DRD_PHYPARAM0_COMPDISTUNE);
+-	reg |= FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXVREFTUNE, 0xc) |
+-	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXRISETUNE, 0x1) |
+-	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXRESTUNE, 0x3) |
+-	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXPREEMPAMP, 0x3) |
+-	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXHSXVTUNE, 0x3) |
+-	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_TXFSLSTUNE, 0x3) |
+-	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_SQRXTUNE, 0x4) |
+-	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_OTGTUNE, 0x3) |
+-	       FIELD_PREP(EXYNOS8895_DRD_PHYPARAM0_COMPDISTUNE, 0x2);
+-	writel(reg, base + EXYNOS5_DRD_PHYPARAM0);
++	exynos8895_usbdrd_hs_mode(phy_drd);
+ 
+ 	return 0;
+ }
+@@ -2333,6 +2375,7 @@ static const struct phy_ops exynos8895_usbdrd_phy_ops = {
+ 	.exit		= exynos8895_usbdrd_phy_exit,
+ 	.power_on	= exynos8895_usbdrd_phy_power_on,
+ 	.power_off	= exynos8895_usbdrd_phy_power_off,
++	.set_mode	= exynos8895_usbdrd_phy_set_mode,
+ 	.owner		= THIS_MODULE,
+ };
+ 
+diff --git a/drivers/usb/typec/s2mm005.c b/drivers/usb/typec/s2mm005.c
+index ba0a65e2f..4a184d03f 100644
+--- a/drivers/usb/typec/s2mm005.c
++++ b/drivers/usb/typec/s2mm005.c
+@@ -61,6 +61,7 @@
+ /* function state, 4 bytes */
+ #define S2MM005_REG_FUNC_STATE		0x0020
+ #define S2MM005_FUNC_PD_STATE		GENMASK(7, 0)
++#define S2MM005_FUNC_IS_DFP		BIT(26)
+ #define S2MM005_FUNC_RP_LEVEL		GENMASK(28, 27)
+ #define S2MM005_RP_DEFAULT		1
+ #define S2MM005_RP_1500MA		2
+@@ -123,6 +124,7 @@ struct s2mm005 {
+ 	/* protects the state below */
+ 	struct mutex lock;
+ 	enum usb_role role;
++	bool sink;		/* the partner powers us */
+ 	enum typec_port_type port_type;
+ 	bool vbus_on;
+ 	/* sink: Rp level of the source and the PD contract, 0 if none */
+@@ -216,52 +218,63 @@ static void s2mm005_set_vbus(struct s2mm005 *s2mm, bool on)
+ 	s2mm->vbus_on = on;
+ }
+ 
+-/* called with the lock held */
+-static void s2mm005_set_role(struct s2mm005 *s2mm, enum usb_role role)
++/*
++ * Called with the lock held. The data role and the power role are apart:
++ * a dock with a charger powers the phone (sink) and still has it as the
++ * USB host (DFP) for its hub and the monitor.
++ */
++static void s2mm005_set_role(struct s2mm005 *s2mm, enum usb_role role,
++			     bool sink)
+ {
+ 	int ret;
+ 
+ 	/* a forced port type wins over the chip */
+-	if (s2mm->port_type == TYPEC_PORT_SRC)
++	if (s2mm->port_type == TYPEC_PORT_SRC) {
+ 		role = USB_ROLE_HOST;
+-	else if (s2mm->port_type == TYPEC_PORT_SNK)
++		sink = false;
++	} else if (s2mm->port_type == TYPEC_PORT_SNK) {
+ 		role = USB_ROLE_DEVICE;
++		sink = true;
++	}
++	if (role == USB_ROLE_NONE)
++		sink = false;
+ 
+-	if (role == s2mm->role)
++	if (role == s2mm->role && sink == s2mm->sink)
+ 		return;
+ 
+-	dev_info(s2mm->dev, "%s\n",
+-		 role == USB_ROLE_HOST ? "host mode, VBUS on" :
+-		 role == USB_ROLE_DEVICE ? "device mode" : "detached");
++	dev_info(s2mm->dev, "%s%s\n",
++		 role == USB_ROLE_HOST ? "host mode" :
++		 role == USB_ROLE_DEVICE ? "device mode" : "detached",
++		 role == USB_ROLE_NONE ? "" : sink ? ", powered by the partner" :
++		 role == USB_ROLE_HOST ? ", VBUS on" : "");
+ 
+-	/* turn VBUS off before leaving host mode, on after entering it */
+-	if (role != USB_ROLE_HOST)
++	/* VBUS only as a source: off before anything else changes */
++	if (role != USB_ROLE_HOST || sink)
+ 		s2mm005_set_vbus(s2mm, false);
+ 
+-	ret = usb_role_switch_set_role(s2mm->role_sw, role);
+-	if (ret)
+-		dev_err(s2mm->dev, "failed to set the USB role: %d\n", ret);
++	if (role != s2mm->role) {
++		ret = usb_role_switch_set_role(s2mm->role_sw, role);
++		if (ret)
++			dev_err(s2mm->dev, "failed to set the USB role: %d\n",
++				ret);
++	}
+ 
+-	if (role == USB_ROLE_HOST)
++	if (role == USB_ROLE_HOST && !sink)
+ 		s2mm005_set_vbus(s2mm, true);
+ 
+-	switch (role) {
+-	case USB_ROLE_HOST:
+-		typec_set_data_role(s2mm->port, TYPEC_HOST);
+-		typec_set_pwr_role(s2mm->port, TYPEC_SOURCE);
+-		break;
+-	default:
+-		typec_set_data_role(s2mm->port, TYPEC_DEVICE);
+-		typec_set_pwr_role(s2mm->port, TYPEC_SINK);
+-		break;
+-	}
++	typec_set_data_role(s2mm->port, role == USB_ROLE_HOST ? TYPEC_HOST :
++							       TYPEC_DEVICE);
++	typec_set_pwr_role(s2mm->port, sink || role != USB_ROLE_HOST ?
++				       TYPEC_SINK : TYPEC_SOURCE);
+ 
+ 	s2mm->role = role;
++	s2mm->sink = sink;
+ }
+ 
+ static void s2mm005_update(struct s2mm005 *s2mm)
+ {
+ 	enum usb_role role = USB_ROLE_NONE;
++	bool sink = false;
+ 	unsigned int pd_state;
+ 	__le32 raw;
+ 	u32 func;
+@@ -278,21 +291,25 @@ static void s2mm005_update(struct s2mm005 *s2mm)
+ 	/*
+ 	 * As the vendor driver: the source states mean a device is attached
+ 	 * (we give VBUS and are the host), the sink states and error
+-	 * recovery that we are plugged into a host or a charger.
++	 * recovery that we are plugged into a host or a charger. As a sink
++	 * we can still be the data host (DFP): a dock with its own charger.
+ 	 */
+-	if (pd_state >= S2MM005_PD_SRC_FIRST && pd_state <= S2MM005_PD_SRC_LAST)
++	if (pd_state >= S2MM005_PD_SRC_FIRST && pd_state <= S2MM005_PD_SRC_LAST) {
+ 		role = USB_ROLE_HOST;
+-	else if ((pd_state >= S2MM005_PD_SNK_FIRST &&
+-		  pd_state <= S2MM005_PD_SNK_LAST) ||
+-		 pd_state == S2MM005_PD_ERROR_RECOVERY)
+-		role = USB_ROLE_DEVICE;
++	} else if ((pd_state >= S2MM005_PD_SNK_FIRST &&
++		    pd_state <= S2MM005_PD_SNK_LAST) ||
++		   pd_state == S2MM005_PD_ERROR_RECOVERY) {
++		sink = true;
++		role = (func & S2MM005_FUNC_IS_DFP) ? USB_ROLE_HOST :
++						      USB_ROLE_DEVICE;
++	}
+ 
+ 	dev_dbg(s2mm->dev, "state %#010x: pd state %u, %s\n", func, pd_state,
+ 		usb_role_string(role));
+ 
+ 	mutex_lock(&s2mm->lock);
+-	s2mm005_set_role(s2mm, role);
+-	if (s2mm->role == USB_ROLE_DEVICE) {
++	s2mm005_set_role(s2mm, role, sink);
++	if (s2mm->sink) {
+ 		s2mm->rp_level = FIELD_GET(S2MM005_FUNC_RP_LEVEL, func);
+ 	} else {
+ 		s2mm->rp_level = 0;
+@@ -356,7 +373,7 @@ static void s2mm005_src_caps(struct s2mm005 *s2mm)
+ 	}
+ 
+ 	mutex_lock(&s2mm->lock);
+-	if (s2mm->role != USB_ROLE_DEVICE) {
++	if (!s2mm->sink) {
+ 		mutex_unlock(&s2mm->lock);
+ 		return;
+ 	}
+@@ -417,7 +434,7 @@ static int s2mm005_psy_get_property(struct power_supply *psy,
+ 	int ma;
+ 
+ 	mutex_lock(&s2mm->lock);
+-	online = s2mm->role == USB_ROLE_DEVICE && s2mm->rp_level;
++	online = s2mm->sink && s2mm->rp_level;
+ 	if (s2mm->pd_mv)
+ 		ma = s2mm->pd_ma;
+ 	else if (s2mm->rp_level == S2MM005_RP_3000MA)
+@@ -481,9 +498,9 @@ static int s2mm005_port_type_set(struct typec_port *port,
+ 	mutex_lock(&s2mm->lock);
+ 	s2mm->port_type = type;
+ 	if (type == TYPEC_PORT_SRC)
+-		s2mm005_set_role(s2mm, USB_ROLE_HOST);
++		s2mm005_set_role(s2mm, USB_ROLE_HOST, false);
+ 	else if (type == TYPEC_PORT_SNK)
+-		s2mm005_set_role(s2mm, USB_ROLE_DEVICE);
++		s2mm005_set_role(s2mm, USB_ROLE_DEVICE, true);
+ 	mutex_unlock(&s2mm->lock);
+ 
+ 	/* back to automatic: take the chip's state again */
+@@ -911,7 +928,7 @@ static int s2mm005_probe(struct i2c_client *client)
+ 
+ 	/* the chip may already be attached: take its state before the IRQ */
+ 	s2mm005_update(s2mm);
+-	if (s2mm->role == USB_ROLE_DEVICE)
++	if (s2mm->sink)
+ 		s2mm005_src_caps(s2mm);
+ 	s2mm005_power_changed(s2mm);
+ 
+-- 
+2.39.5
+

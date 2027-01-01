@@ -1,0 +1,181 @@
+Subject: [PATCH] power: mt6357-fuel-gauge: charge from the coulomb counter
+
+Anchored to a load-compensated open-circuit voltage: no more jumps of 8 % when the screen turns on.
+
+How tested: Redmi 9A (M2006C3LG), Linux 7.4.0-rc7.
+---
+diff --git a/drivers/power/supply/mt6357-fuel-gauge.c b/drivers/power/supply/mt6357-fuel-gauge.c
+index 4ff6bd75f..04d22997c 100644
+--- a/drivers/power/supply/mt6357-fuel-gauge.c
++++ b/drivers/power/supply/mt6357-fuel-gauge.c
+@@ -64,6 +64,17 @@ struct mt6357_fg {
+ 	struct mutex lock;
+ 	u32 shunt_uohm;
+ 	struct power_supply_battery_info *bat_info;
++	struct power_supply *psy;
++
++	/* state of charge: coulomb counter anchored to load-compensated OCV */
++	struct mutex soc_lock;
++	bool soc_valid;
++	unsigned long soc_after;	/* gauge current settled after probe */
++	unsigned long soc_adj_jiffies;
++	s64 base_q_uah;			/* charge in the cell at base_car_uah */
++	s64 base_car_uah;
++	int filt_ocv_uv;
++	int last_cap;
+ };
+ 
+ static s64 mt6357_fg_scale(s64 raw, s64 lsb, u32 shunt_uohm)
+@@ -255,13 +266,34 @@ static int mt6357_fg_read_avg(struct mt6357_fg *fg,
+ 	return 0;
+ }
+ 
++/*
++ * State of charge.  The plain OCV lookup of the loaded voltage swung by ~10 %
++ * with the screen on/off (0.5 A vs 0.15 A: 78-83 % vs 91 % for the same
++ * charge), up while discharging.  Now:
++ *  - the coulomb counter is the reference (checked: its delta over a minute
++ *    matches the integrated current within 1 %);
++ *  - it is anchored at the first reading to the OCV estimated from the
++ *    average voltage and current through the cell resistance (stock MTK
++ *    profile values + temperature table from the DT);
++ *  - afterwards the OCV estimate only nudges the anchor, 1 % a minute when
++ *    they differ by more than 3 %, and only in the direction the charge moves
++ *    (or at rest);
++ *  - the reported value never rises on battery nor falls on charge;
++ *  - end of charge (on supply, at CV, current tapered off) is 100 %.
++ */
++static int mt6357_fg_ocv_cap(struct mt6357_fg *fg, int ocv_uv, int temp_c)
++{
++	int cap = power_supply_batinfo_ocv2cap(fg->bat_info, ocv_uv, temp_c);
++
++	return cap < 0 ? cap : clamp(cap, 0, 100);
++}
++
+ static int mt6357_fg_read_capacity(struct mt6357_fg *fg, int *capacity)
+ {
+-	int voltage_uv;
+-	int temp_mc;
+-	int temp_c = 25;
+-	int cap;
+-	int ret;
++	int voltage_uv, current_ua = 0, temp_mc, temp_c = 25;
++	int r_uohm, ocv_uv, ocv_cap, car_cap, cap, ret;
++	s64 snap_ua, car_uah, q_max, q_now;
++	bool discharging, charging;
+ 
+ 	if (!fg->bat_info)
+ 		return -ENODEV;
+@@ -270,16 +302,91 @@ static int mt6357_fg_read_capacity(struct mt6357_fg *fg, int *capacity)
+ 	if (ret)
+ 		return ret;
+ 
++	if (mt6357_fg_read_avg(fg, MT6357_FG_AVG_CURRENT, &current_ua))
++		current_ua = 0;
++
+ 	ret = thermal_zone_get_temp(fg->tz, &temp_mc);
+ 	if (!ret)
+ 		temp_c = temp_mc / 1000;
+ 
+-	cap = power_supply_batinfo_ocv2cap(fg->bat_info, voltage_uv, temp_c);
+-	if (cap < 0)
+-		return cap;
++	r_uohm = fg->bat_info->factory_internal_resistance_uohm;
++	if (r_uohm <= 0)
++		r_uohm = 180000;
++	if (fg->bat_info->resist_table && fg->bat_info->resist_table_size)
++		r_uohm = div_s64((s64)r_uohm *
++				 power_supply_temp2resist_simple(fg->bat_info->resist_table,
++								 fg->bat_info->resist_table_size,
++								 temp_c), 100);
++
++	/* current_ua < 0 while discharging: the open-circuit voltage is higher */
++	ocv_uv = voltage_uv - (int)div_s64((s64)current_ua * r_uohm, 1000000);
++
++	ret = mt6357_fg_read_snapshot(fg, &snap_ua, &car_uah);
++	if (ret)
++		return ret;
++
++	q_max = fg->bat_info->charge_full_design_uah > 0 ?
++		fg->bat_info->charge_full_design_uah : 5000000;
++	discharging = current_ua < -30000;
++	charging = current_ua > 30000;
++
++	mutex_lock(&fg->soc_lock);
++
++	if (!fg->soc_valid) {
++		/* Right after probe the averaged current is not meaningful yet */
++		if (time_before(jiffies, fg->soc_after) || !current_ua) {
++			mutex_unlock(&fg->soc_lock);
++			cap = mt6357_fg_ocv_cap(fg, ocv_uv, temp_c);
++			if (cap < 0)
++				return cap;
++			*capacity = cap;
++			return 0;
++		}
++		fg->filt_ocv_uv = ocv_uv;
++		ocv_cap = mt6357_fg_ocv_cap(fg, ocv_uv, temp_c);
++		if (ocv_cap < 0) {
++			mutex_unlock(&fg->soc_lock);
++			return ocv_cap;
++		}
++		fg->base_q_uah = div_s64((s64)ocv_cap * q_max, 100);
++		fg->base_car_uah = car_uah;
++		fg->last_cap = ocv_cap;
++		fg->soc_adj_jiffies = jiffies;
++		fg->soc_valid = true;
++	}
++
++	fg->filt_ocv_uv = (int)div_s64((s64)fg->filt_ocv_uv * 7 + ocv_uv, 8);
++	ocv_cap = mt6357_fg_ocv_cap(fg, fg->filt_ocv_uv, temp_c);
++	if (ocv_cap < 0)
++		ocv_cap = fg->last_cap;
++
++	/* End of charge: on supply, at CV, the charger has tapered off */
++	if (current_ua >= 0 && current_ua < 150000 && voltage_uv >= 4300000 &&
++	    fg->psy && power_supply_am_i_supplied(fg->psy) > 0) {
++		fg->base_q_uah = q_max;
++		fg->base_car_uah = car_uah;
++	}
++
++	q_now = clamp_t(s64, fg->base_q_uah + (car_uah - fg->base_car_uah), 0, q_max);
++	car_cap = (int)div64_s64(q_now * 100 + q_max / 2, q_max);
++
++	if (abs(car_cap - ocv_cap) > 3 &&
++	    time_after(jiffies, fg->soc_adj_jiffies + 60 * HZ) &&
++	    ((discharging && ocv_cap < car_cap) ||
++	     (charging && ocv_cap > car_cap) ||
++	     (!discharging && !charging))) {
++		fg->base_q_uah += div_s64(q_max, 100) * (ocv_cap > car_cap ? 1 : -1);
++		fg->soc_adj_jiffies = jiffies;
++	}
++
++	cap = clamp(car_cap, 0, 100);
++	if ((discharging && cap > fg->last_cap) || (charging && cap < fg->last_cap))
++		cap = fg->last_cap;
++	fg->last_cap = cap;
+ 
+-	*capacity = clamp(cap, 0, 100);
++	mutex_unlock(&fg->soc_lock);
+ 
++	*capacity = cap;
+ 	return 0;
+ }
+ 
+@@ -517,6 +624,8 @@ static int mt6357_fg_probe(struct platform_device *pdev)
+ 
+ 	fg->regmap = chip->regmap;
+ 	mutex_init(&fg->lock);
++	mutex_init(&fg->soc_lock);
++	fg->soc_after = jiffies + 10 * HZ;
+ 
+ 	ret = device_property_read_u32(dev, "shunt-resistor-micro-ohms",
+ 				       &fg->shunt_uohm);
+@@ -574,6 +683,7 @@ static int mt6357_fg_probe(struct platform_device *pdev)
+ 	 * instead of parsing the DT a second time.
+ 	 */
+ 	fg->bat_info = psy->battery_info;
++	fg->psy = psy;
+ 
+ 	return 0;
+ }

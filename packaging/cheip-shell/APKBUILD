@@ -104,6 +104,9 @@ package() {
 	install -Dm755 system/cheip-remote "$pkgdir"/usr/libexec/cheip/cheip-remote
 	install -Dm755 system/cheip-charge "$pkgdir"/usr/libexec/cheip/cheip-charge
 	install -Dm755 system/cheip-bootfix "$pkgdir"/usr/libexec/cheip/cheip-bootfix
+	# the Lumias' sleep: here, and off until cheip-lumia-sleep on
+	install -Dm755 system/cheip-lumia-sleep "$pkgdir"/usr/libexec/cheip/cheip-lumia-sleep
+	install -Dm755 system/cheip-sleep-lumia "$pkgdir"/usr/share/cheip/cheip-sleep-lumia
 	install -Dm755 system/cheip-apk-hook "$pkgdir"/etc/apk/commit_hooks.d/cheip-bootfix.sh
 	install -Dm755 system/cheip-cmdline "$pkgdir"/usr/libexec/cheip/cheip-cmdline
 	# Boot logo (Plymouth theme, goes into the initramfs)

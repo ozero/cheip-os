@@ -1,0 +1,60 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] i2c: mt65xx: support ch_offset_default register channel offset
+
+On MT6893 I2C controllers with a non-zero ch_offset_default (for example
+I2C8 at 0x100), the AP-visible controller registers live at base +
+ch_offset; offset 0 is the shadow/CCU bank.  Parse ch_offset_default and
+apply it to all controller register accesses.  This fixes the FAN53870
+on I2C8 timing out on denniz.
+---
+diff --git a/drivers/i2c/busses/i2c-mt65xx.c b/drivers/i2c/busses/i2c-mt65xx.c
+index b0d9cb6de..f0636b794 100644
+--- a/drivers/i2c/busses/i2c-mt65xx.c
++++ b/drivers/i2c/busses/i2c-mt65xx.c
+@@ -297,6 +297,7 @@ struct mtk_i2c {
+ 	struct clk_bulk_data clocks[I2C_MT65XX_CLK_MAX]; /* clocks for i2c */
+ 	bool have_pmic;			/* can use i2c pins from PMIC */
+ 	bool use_push_pull;		/* IO config push-pull mode */
++	u16 ch_offset;			/* register offset of this channel */
+ 
+ 	u16 irq_stat;			/* interrupt status */
+ 	unsigned int clk_src_div;
+@@ -544,13 +545,13 @@ MODULE_DEVICE_TABLE(of, mtk_i2c_of_match);
+ 
+ static u16 mtk_i2c_readw(struct mtk_i2c *i2c, enum I2C_REGS_OFFSET reg)
+ {
+-	return readw(i2c->base + i2c->dev_comp->regs[reg]);
++	return readw(i2c->base + i2c->ch_offset + i2c->dev_comp->regs[reg]);
+ }
+ 
+ static void mtk_i2c_writew(struct mtk_i2c *i2c, u16 val,
+ 			   enum I2C_REGS_OFFSET reg)
+ {
+-	writew(val, i2c->base + i2c->dev_comp->regs[reg]);
++	writew(val, i2c->base + i2c->ch_offset + i2c->dev_comp->regs[reg]);
+ }
+ 
+ static void mtk_i2c_init_hw(struct mtk_i2c *i2c)
+@@ -965,7 +966,7 @@ static void i2c_dump_register(struct mtk_i2c *i2c)
+ 		mtk_i2c_readw(i2c, OFFSET_HS),
+ 		mtk_i2c_readw(i2c, OFFSET_IO_CONFIG));
+ 	dev_dbg(i2c->dev, "DCM_EN: 0x%x, TRANSFER_LEN_AUX: 0x%x\n",
+-		mtk_i2c_readw(i2c, OFFSET_DCM_EN),
++		readw(i2c->base + i2c->dev_comp->regs[OFFSET_DCM_EN]),
+ 		mtk_i2c_readw(i2c, OFFSET_TRANSFER_LEN_AUX));
+ 	dev_dbg(i2c->dev, "CLOCK_DIV: 0x%x, FIFO_STAT: 0x%x\n",
+ 		mtk_i2c_readw(i2c, OFFSET_CLOCK_DIV),
+@@ -1375,6 +1376,13 @@ static int mtk_i2c_parse_dt(struct device_node *np, struct mtk_i2c *i2c)
+ 	if (i2c->clk_src_div == 0)
+ 		return -EINVAL;
+ 
++	{
++		u32 ch_off;
++
++		if (!of_property_read_u32(np, "ch_offset_default", &ch_off))
++			i2c->ch_offset = ch_off;
++	}
++
+ 	i2c->have_pmic = of_property_read_bool(np, "mediatek,have-pmic");
+ 	i2c->use_push_pull =
+ 		of_property_read_bool(np, "mediatek,use-push-pull");

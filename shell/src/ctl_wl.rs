@@ -109,7 +109,18 @@ fn program(app: &str) -> Option<&'static str> {
 }
 
 /// Android (Waydroid) is set up: its images are there
+/// Set up, not only downloaded: the image is there while it is still being
+/// unpacked, and an app installed then waited on an Android that could not
+/// start (#396)
 pub fn android_ready() -> bool {
+    let setting_up = std::fs::read_to_string("/run/cheip-android-setup.pid").is_ok_and(|p| {
+        let p = p.trim();
+        !p.is_empty() && std::path::Path::new("/proc").join(p).exists()
+    });
+    !setting_up && std::path::Path::new("/var/lib/waydroid/waydroid.cfg").exists() && android_image()
+}
+
+fn android_image() -> bool {
     std::path::Path::new("/var/lib/waydroid/images/system.img").exists()
         || std::path::Path::new("/usr/share/waydroid-extra/images/system.img").exists()
         || std::path::Path::new("/etc/waydroid-extra/images/system.img").exists()
@@ -410,12 +421,7 @@ pub fn start(ui: &AppWindow) {
         if HOOK_ALIVE.with(|h| h.get()) {
             // every finger comes from the hook: the TouchArea only says that
             // a touch began on the app, and where the app sits on screen
-            if kind == 0 {
-                let (wx, wy) = WIN0.with(|w| w.get());
-                OFFSET.with(|o| o.set((wx - x as f32, wy - y as f32)));
-                let first = FIRST.with(|f| f.get());
-                HOOK_OWNS.with(|h| h.set(true));
-                FINGERS.with(|f| f.set(1 << first));
+            if let (0, Some(first)) = (kind, new_touch(x as f32, y as f32)) {
                 send_shown(|id| ToWl::Touch { id, kind: 0, slot: first, x: x as f64, y: y as f64, time: TOUCH_TIME.with(|t| t.get()) });
             }
             return;
@@ -425,6 +431,15 @@ pub fn start(ui: &AppWindow) {
     });
     g.on_wl_back(|| {
         // Android: its own back key; a browser: Alt+Left
+        // Cheip Bridge has no back key yet (its apps show a button of their
+        // own at the top): back leaves the app
+        if let Some(ui) = crate::controller::ui_handle() {
+            let g = ui.global::<Shell>();
+            if crate::bridge::is(g.get_app_id().as_str()) {
+                g.invoke_close_app();
+                return;
+            }
+        }
         let android = WL.with(|w| w.borrow().android_shown);
         send_shown(|_| if android { ToWl::Key(158) } else { ToWl::Chord(vec![56], 105) });
     });
@@ -462,6 +477,9 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     .find(|(_, _, a)| lower.contains(a))
                     .map(|(s, _, _)| s.to_string())
                     .or_else(|| lower.strip_prefix("waydroid.").map(|p| p.to_string()))
+                    .or_else(|| crate::bridge::matches_app_id(&lower))
+                    // some keep the engine's own name (NewPipe): the one being opened
+                    .or_else(|| w.pending.clone().filter(|p| lower == "android-translation-layer" && crate::bridge::is(p)))
                     .or_else(|| crate::linux_apps::matches_app_id(&lower))
                     // a window with no app_id while the browser was started
                     // in the background is the browser, not the app being
@@ -469,7 +487,9 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     .or_else(|| if lower.is_empty() { PRELOAD.lock().ok().and_then(|mut p| p.take()).map(|a| a.to_string()) } else { None })
                     .or_else(|| w.pending.clone().filter(|p| lower.is_empty() || !p.contains('.') || lower.contains(&p.to_lowercase())));
                 if let Some(app) = app {
-                    if !w.windows.contains_key(&app) {
+                    // an Android app comes back in a new window after another
+                    // screen of Android covered it: that one from now on
+                    if !w.windows.contains_key(&app) || lower.starts_with("waydroid.") {
                         w.windows.insert(app.clone(), id);
                     }
                     if w.pending.as_deref() == Some(app.as_str()) {
@@ -625,6 +645,8 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
             frame_taken(visible && !same);
         }
         ToUi::Title { .. } => {}
+        // (Android turns its own screen)
+        ToUi::Full(on) => full_screen(ui, on && g.get_app_open() && !WL.with(|w| w.borrow().android_shown)),
         // a text field in the app got focus: the keyboard opens by itself
         // Only after a tap in the app: a page that puts the cursor in a field
         // by itself (YouTube, search pages) opened the keyboard over half the
@@ -704,7 +726,7 @@ pub fn open(ui: &AppWindow, app: &str, android: bool) {
         crate::ctl_browser::wake();
     }
     // a Linux app from the Store: its desktop file says how to start it
-    let linux = if app.starts_with("linux.") { crate::linux_apps::command(app) } else { None };
+    let linux = if crate::bridge::is(app) { crate::bridge::command(app) } else if app.starts_with("linux.") { crate::linux_apps::command(app) } else { None };
     let prog = if android && android_ready() { Some("waydroid") } else if linux.is_some() { Some("") } else { program(app) };
     let Some(prog) = prog else {
         // a system app: the outside app (if one was shown) goes to the background
@@ -1141,6 +1163,34 @@ fn sandbox_args(keep: &str) -> Option<Vec<String>> {
     if keep.is_empty() { plain.then_some(a) } else { nested.then_some(a) }
 }
 
+/// The user's home, and the folder a Store app has in its place
+fn homes(app: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    let name: String = app.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+    let own = home.join(".local/share/cheip-apps").join(name);
+    Some((home, own))
+}
+
+/// A removed app's own home goes with it (settings, logins, caches)
+pub fn forget_home(app: &str) {
+    if let Some((_, own)) = homes(app) {
+        let _ = std::fs::remove_dir_all(own);
+    }
+}
+
+/// The user's own folders, which every Store app sees
+const SHARED: [&str; 6] = ["Documents", "Downloads", "Pictures", "Music", "Videos", "Movies"];
+
+/// Where a file that a Store app speaks of is for us (own_home)
+pub fn app_file(app: &str, path: &std::path::Path) -> std::path::PathBuf {
+    let own = homes(app).and_then(|(home, own)| {
+        let rest = path.strip_prefix(home).ok().filter(|r| !SHARED.iter().any(|d| r.starts_with(d)))?;
+        Some(own.join(rest))
+    });
+    // without a sandbox an app has the user's home itself
+    own.filter(|p| p.exists()).unwrap_or_else(|| path.to_path_buf())
+}
+
 /// A home of its own for a Store app, as on Android: the app's files
 /// (settings, logins, caches) live in ~/.local/share/cheip-apps/<app> and
 /// that folder is its whole home. It does not see the files of any other
@@ -1148,15 +1198,15 @@ fn sandbox_args(keep: &str) -> Option<Vec<String>> {
 /// Videos) are shared by all, and the look of the system (GTK settings,
 /// fonts) is readable
 fn own_home(app: &str) -> Vec<String> {
-    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else { return Vec::new() };
-    let name: String = app.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
-    let own = home.join(".local/share/cheip-apps").join(name);
-    if std::fs::create_dir_all(&own).is_err() {
+    let Some((home, own)) = homes(app) else { return Vec::new() };
+    // (with .local/share in it: Cheip Bridge's engine makes its folder there
+    // and stops when that one is missing)
+    if std::fs::create_dir_all(own.join(".local/share")).is_err() {
         return Vec::new();
     }
     let p = |x: &std::path::Path| x.to_string_lossy().to_string();
     let mut a = vec!["--bind".to_string(), p(&own), p(&home)];
-    for d in ["Documents", "Downloads", "Pictures", "Music", "Videos", "Movies"] {
+    for d in SHARED {
         if home.join(d).is_dir() {
             a.extend(["--bind".to_string(), p(&home.join(d)), p(&home.join(d))]);
         }
@@ -1223,6 +1273,7 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
         // camera and microphone only for the apps allowed in their Store page
         sandbox_args("").map(|mut a| {
             a.extend(own_home(app));
+            a.extend(crate::bridge::binds(app));
             a.extend(denied_devices(!crate::perms::allowed(app, "cam"), !crate::perms::allowed(app, "mic")));
             if !crate::perms::allowed(app, "net") {
                 a.push("--unshare-net".into());
@@ -1284,6 +1335,15 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
         c.env("GDK_DISABLE", "vulkan").env("GSK_RENDERER", "gl").env("CHEIP_WL_GPU", "1");
     } else {
         c.env("GSK_RENDERER", "cairo").env("GDK_DISABLE", "gl,vulkan");
+    }
+    if crate::bridge::is(app) {
+        // its title bar holds the only Back button there is. Drawn by the CPU
+        // where memory is short: an app takes half of it (measured by zortald,
+        // #357), and a game still has the GPU
+        c.env("ATL_DISABLE_WINDOW_DECORATIONS", "0");
+        if crate::system::low_ram() {
+            c.env("GSK_RENDERER", "cairo");
+        }
     }
     // A Cheip app of its own draws through the compositor: the shell's own
     // screen settings (SLINT_BACKEND=linuxkms...) made it quit at once, which
@@ -1357,6 +1417,7 @@ static BG_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// An outside app in the background is paused (no CPU at all, no battery);
 /// it goes on exactly where it was when shown again
 fn pause_app(app: &str, stop: bool) {
+    crate::ctl_mpris::paused(app, stop);
     let pids: Vec<u32> = PIDS.lock().map(|p| p.iter().filter(|(a, _)| a == app).map(|(_, pid)| *pid).collect()).unwrap_or_default();
     for pid in pids {
         let sig = if stop { "-STOP" } else { "-CONT" };
@@ -1462,12 +1523,23 @@ fn pause_in_background(app: String) {
     });
 }
 
+/// The app on screen takes all of it, for a video, or gives it back: no status
+/// bar, and the phone on its side
+fn full_screen(ui: &AppWindow, on: bool) {
+    let g = ui.global::<Shell>();
+    if g.get_wl_full() != on {
+        g.set_wl_full(on);
+        crate::ctl_rotate::full_screen(ui, on);
+    }
+}
+
 /// The app window closed or went to the background
 pub fn hide(ui: &AppWindow) {
     let g = ui.global::<Shell>();
     if !g.get_wl_app() {
         return;
     }
+    full_screen(ui, false);
     // the app that goes to the background (Android: the whole of Android
     // sleeps a little later, below)
     let android_left = WL.with(|w| w.borrow().shown.is_some() && w.borrow().android_shown);
@@ -1967,12 +2039,30 @@ pub fn screen(ui: &AppWindow, on: bool) {
 thread_local! {
     static HOOK_ALIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static HOOK_OWNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// the finger that just landed is the first: the TouchArea says next if
+    /// it is on the app
+    static LANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WIN0: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
     static TOUCH_TIME: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static FIRST: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     static OFFSET: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
     // fingers down on the app, one bit per slot
     static FINGERS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The TouchArea was pressed at (x, y) of the app: the finger of a new touch,
+/// which the app owns from here on. None when one of two fingers lifted: Slint
+/// presses the one that stays once more, and that is no new touch
+fn new_touch(x: f32, y: f32) -> Option<i32> {
+    if !LANDED.with(|l| l.take()) {
+        return None;
+    }
+    let (wx, wy) = WIN0.with(|w| w.get());
+    OFFSET.with(|o| o.set((wx - x, wy - y)));
+    let first = FIRST.with(|f| f.get());
+    HOOK_OWNS.with(|h| h.set(true));
+    FINGERS.with(|f| f.set(1 << first));
+    Some(first)
 }
 
 #[cfg_attr(not(feature = "device"), allow(dead_code))]
@@ -1987,6 +2077,7 @@ fn touch_hook(kind: i32, slot: i32, x: f32, y: f32, time: u32) {
     if !(0..32).contains(&slot) {
         return;
     }
+    LANDED.with(|l| l.set(false));
     let bit = 1u32 << slot;
     if kind == 0 && FINGERS.with(|f| f.get()) == 0 {
         // a new touch: the app owns it only if it lands on the app (the
@@ -1995,6 +2086,7 @@ fn touch_hook(kind: i32, slot: i32, x: f32, y: f32, time: u32) {
         WIN0.with(|w| w.set((x, y)));
         FIRST.with(|f| f.set(slot));
         TOUCH_TIME.with(|t| t.set(time));
+        LANDED.with(|l| l.set(true));
         return;
     }
     if !HOOK_OWNS.with(|h| h.get()) {
@@ -2020,6 +2112,25 @@ fn touch_hook(kind: i32, slot: i32, x: f32, y: f32, time: u32) {
         }
         _ => {}
     }
+}
+
+/// The shell is about to make a tap itself (on the gesture strip): the press
+/// that follows is a new touch, though no finger says so
+pub fn tap_lands() {
+    LANDED.with(|l| l.set(true));
+}
+
+/// That tap is over: no finger leaves the screen for it, and without this the
+/// app saw it held for ever
+pub fn tap_over() {
+    LANDED.with(|l| l.set(false));
+    let fingers = FINGERS.with(|f| f.replace(0));
+    HOOK_OWNS.with(|h| h.set(false));
+    let ((x, y), (ox, oy)) = (WIN0.with(|w| w.get()), OFFSET.with(|o| o.get()));
+    for slot in (0..32).filter(|s| fingers & (1u32 << s) != 0) {
+        send_shown(|id| ToWl::Touch { id, kind: 2, slot, x: (x - ox) as f64, y: (y - oy) as f64, time: crate::wl::now_ms() });
+    }
+    send(ToWl::TouchFrame);
 }
 
 /// The screen is off (standby): background work that only serves the screen waits
@@ -2057,5 +2168,35 @@ mod tests {
         let n = Instant::now();
         assert!(!t.touch(0, 100.0, 100.0, n));
         assert!(!t.touch(2, 100.0, 100.0, n + Duration::from_millis(900)));
+    }
+}
+#[cfg(test)]
+mod finger_tests {
+    use super::*;
+
+    #[test]
+    fn a_finger_that_stays_is_not_a_new_touch() {
+        let down = || FINGERS.with(|f| f.get());
+        touch_hook(0, 0, 80.0, 300.0, 1);
+        assert_eq!(new_touch(80.0, 272.0), Some(0));
+        touch_hook(0, 1, 640.0, 200.0, 2);
+        assert_eq!(down(), 0b11);
+        // the first lifts: Slint presses the second, the app must not hear it
+        touch_hook(2, 0, 80.0, 300.0, 3);
+        assert_eq!(new_touch(640.0, 172.0), None);
+        assert_eq!((down(), OFFSET.with(|o| o.get())), (0b10, (0.0, 28.0)));
+        // and its own lift still gets through
+        touch_hook(2, 1, 640.0, 200.0, 4);
+        assert_eq!((down(), HOOK_OWNS.with(|h| h.get())), (0, false));
+        // the shell's own tap has no finger, counts and ends
+        assert_eq!(new_touch(80.0, 272.0), None);
+        tap_lands();
+        assert!(new_touch(50.0, 32.0).is_some());
+        tap_over();
+        assert_eq!((down(), HOOK_OWNS.with(|h| h.get())), (0, false));
+        // the next touch starts afresh
+        touch_hook(0, 0, 50.0, 60.0, 5);
+        assert!(new_touch(50.0, 32.0).is_some());
+        touch_hook(2, 0, 50.0, 60.0, 6);
     }
 }

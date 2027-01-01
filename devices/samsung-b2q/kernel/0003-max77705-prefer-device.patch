@@ -1,0 +1,111 @@
+From 44c829085c178ae290b0230fd5c401c1861fd7ea Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 08:13:04 +0000
+Subject: [PATCH 5/8] power: supply: max77705: prefer the device role with
+ dual-role partners
+
+With another phone on the cable both ends are dual-role and the MUIC
+often attaches this phone as the source, so it powered the partner and
+became the USB host; a phone partner then has no host and the USB
+network gadget never appears. Without PD there is no data role swap.
+
+prefer_device=1: before powering a pin-only partner, send the manual
+Rp/Rd swap (Samsung OPCODE_SWAP_REQUEST 0x37, data 0x04, what the stock
+dual-role mode switch sends) once per attach and give the partner 1.5 s.
+A phone or computer becomes source and host and this phone a sink and
+device; a flash drive cannot source, the swap falls back and the usual
+debounce powers it as before. Off by default.
+
+Flip3 to Realme GT (Android): GT becomes source and host by itself,
+the NCM gadget binds, 120 fps screenlink stream over the cable.
+---
+ drivers/power/supply/max77705_charger.c | 36 +++++++++++++++++++++++++
+ include/linux/power/max77705_charger.h  |  4 +++
+ 2 files changed, 40 insertions(+)
+
+diff --git a/drivers/power/supply/max77705_charger.c b/drivers/power/supply/max77705_charger.c
+index 515fbd826..29a0d9da1 100644
+--- a/drivers/power/supply/max77705_charger.c
++++ b/drivers/power/supply/max77705_charger.c
+@@ -52,6 +52,16 @@ static void max77705_uno_force_off(struct max77705_charger_data *chg,
+  * CCPinStat and do the debounce itself.
+  */
+ #define MAX77705_OTG_ATTACH_DEBOUNCE_MS	500
++/* how long a partner gets to bring up VBUS after a manual role swap */
++#define MAX77705_ROLE_SWAP_WAIT_MS	1500
++
++/*
++ * Prefer the device role (sink) when the partner can be a host: this phone
++ * is then a USB network card for computers and phones alike.
++ */
++static bool prefer_device;
++module_param(prefer_device, bool, 0644);
++MODULE_PARM_DESC(prefer_device, "ask a pin-only partner to be the source before powering it");
+ 
+ static const struct regmap_config max77705_chg_regmap_config = {
+ 	.reg_base = MAX77705_CHG_REG_BASE,
+@@ -1477,6 +1487,10 @@ static int __max77705_charger_update_port(struct max77705_charger_data *chg)
+ 	 * to sink the boost is already off and nothing else puts the data
+ 	 * role back: the next cable must find the phone a device again.
+ 	 */
++	/* the next cable may ask its partner to be the source again */
++	if (!cc_pin && cc_stat == MAX77705_CC_NO_CONN)
++		chg->role_swap_tried = false;
++
+ 	if (!cc_pin && cc_stat == MAX77705_CC_NO_CONN &&
+ 	    chg->pr_role != MAX77705_PR_FROM_CC) {
+ 		if (chg->pr_role == MAX77705_PR_SWAPPED_SINK)
+@@ -1719,6 +1733,28 @@ static void max77705_otg_attach_work(struct work_struct *work)
+ 		container_of(work, struct max77705_charger_data,
+ 			     otg_attach_work.work);
+ 
++	/*
++	 * prefer_device: before powering a pin-only partner, ask it once to be
++	 * the source with a manual Rp/Rd swap (what Samsung's dual-role "mode"
++	 * does without PD). Another phone or a computer then becomes source and
++	 * host and this phone stays a USB device (its NCM network gadget); a
++	 * flash drive cannot be a source, the swap falls back, and the
++	 * debounce that follows takes it for a sink as before.
++	 */
++	if (prefer_device && !READ_ONCE(chg->role_swap_tried)) {
++		u8 mode = MAX77705_USBC_SWAP_MANUAL;
++		int ret;
++
++		WRITE_ONCE(chg->role_swap_tried, true);
++		ret = max77705_usbc_cmd(chg, MAX77705_USBC_OP_SWAP_REQUEST, &mode, 1, NULL, 0);
++		dev_info(chg->dev, "pin-only attach: asking the partner to be the source: %d\n", ret);
++		if (!ret) {
++			mod_delayed_work(chg->wqueue, &chg->otg_attach_work,
++					 msecs_to_jiffies(MAX77705_ROLE_SWAP_WAIT_MS));
++			return;
++		}
++	}
++
+ 	/* re-read the port: OTG starts only if the pin-only attach held */
+ 	mutex_lock(&chg->port_lock);
+ 	chg->otg_attach_settled = true;
+diff --git a/include/linux/power/max77705_charger.h b/include/linux/power/max77705_charger.h
+index 9d810da62..6441a7f45 100644
+--- a/include/linux/power/max77705_charger.h
++++ b/include/linux/power/max77705_charger.h
+@@ -192,6 +192,9 @@
+ /* USB-C block opcodes (Samsung max77705.h, max77705-muic.h) */
+ #define MAX77705_OP_BC_CTRL2_WRITE	0x04
+ #define MAX77705_USBC_OP_CONTROL1_WRITE	0x06
++/* Samsung OPCODE_SWAP_REQUEST: 0x01 DR_SWAP, 0x02 PR_SWAP, 0x04 manual (Rp/Rd) swap */
++#define MAX77705_USBC_OP_SWAP_REQUEST	0x37
++#define MAX77705_USBC_SWAP_MANUAL	0x04
+ #define MAX77705_USBC_CONTROL1_USB	0x09
+ #define MAX77705_OP_SAMSUNG_FACTORY_TEST	0x54
+ #define MAX77705_OP_AFC_RESULT_READ	0x21
+@@ -306,6 +309,7 @@ struct max77705_charger_data {
+ 	bool			otg_allowed;
+ 	bool			otg_attach_settled;	/* the debounce ran out */
+ 	u8			otg_attach_cc0;		/* CC_STATUS0 it is timing */
++	bool			role_swap_tried;	/* manual swap asked this attach */
+ 	u8			otg_prev_mode;
+ 	/*
+ 	 * The power role after a USB PD swap, until the partner detaches:
+-- 
+2.39.5
+

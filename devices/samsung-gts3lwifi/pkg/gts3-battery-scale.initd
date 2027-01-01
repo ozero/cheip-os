@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+# OpenRC counterpart of gts3-battery-scale.service.
+description="Restore and save Galaxy Tab S3 battery capacity scale"
+
+depend() {
+	need localmount
+	after bootmisc
+}
+
+start() {
+	[ -x /usr/libexec/gts3-battery-scale ] || return 0
+	ebegin "Restoring battery percentage scale"
+	/usr/libexec/gts3-battery-scale restore
+	eend $?
+}
+
+stop() {
+	[ -x /usr/libexec/gts3-battery-scale ] || return 0
+	ebegin "Saving battery percentage scale"
+	/usr/libexec/gts3-battery-scale save
+	eend $?
+}

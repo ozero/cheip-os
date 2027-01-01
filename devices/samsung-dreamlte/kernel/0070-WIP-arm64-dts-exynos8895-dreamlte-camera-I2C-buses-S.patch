@@ -1,0 +1,58 @@
+From 1531cc3772556599bf0f7f98f0fbb5360b6cac77 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 10:31:20 +0000
+Subject: [PATCH 70/81] WIP: arm64: dts: exynos8895-dreamlte: camera I2C buses
+ (S2MPB02, sensors, AF, EEPROM)
+
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   | 37 +++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index b5e5d9f94..30ec7419c 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -866,3 +866,40 @@ &pwm {
+ 	samsung,pwm-outputs = <1>;
+ 	status = "okay";
+ };
++
++/*
++ * Camera buses, for bring-up from userspace (camera/NOTES.md):
++ * hsi2c_25 = S2MPB02 camera PMIC (0x59); hsi2c_27 = front sensor (S5K3H1 0x35
++ * or IMX320 0x10); hsi2c_28 = front AF (AK7372 0x0c) and EEPROM (0x51);
++ * hsi2c_1 = rear sensor (IMX333 0x1a / S5K2L2 0x2d) and 73C3 companion
++ * (0x3d); hsi2c_2 = rear AF (AK7371 0x0c), OIS (0x24).
++ */
++&usi10 {
++	samsung,mode = <USI_MODE_I2C>;
++	status = "okay";
++};
++
++&hsi2c_25 {
++	status = "okay";
++};
++
++&usi11 {
++	samsung,mode = <USI_MODE_I2C0_1>;
++	status = "okay";
++};
++
++&hsi2c_27 {
++	status = "okay";
++};
++
++&hsi2c_28 {
++	status = "okay";
++};
++
++&hsi2c_1 {
++	status = "okay";
++};
++
++&hsi2c_2 {
++	status = "okay";
++};
+-- 
+2.39.5
+

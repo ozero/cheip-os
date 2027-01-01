@@ -1,0 +1,27 @@
+From 64261b32440b07f3e0c78950fc3be9b71685a106 Mon Sep 17 00:00:00 2001
+From: "Eugene San (eugenesan)" <eugenesan@gmail.com>
+Date: Tue, 15 Dec 2026 08:34:08 -0700
+Subject: [PATCH] ARM: dts: qcom: msm8974: power CCI from CAMSS_VFE_GDSC
+
+CCI registers and clocks sit inside the CAMSS VFE power\ndomain on MSM8974. Without a power-domains reference,\ntransfers (e.g. DW9714) time out whenever CAMSS is\nruntime-suspended. Reference the shared GDSC so the i2c\ncore's per-transfer resume powers the domain.
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 5d7737c2b46a..96951f3b75f1 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2264,6 +2264,12 @@
+ 			pinctrl-0 = <&cci_default>;
+ 			pinctrl-1 = <&cci_sleep>;
+ 
++			/* CCI registers/clocks live in the CAMSS VFE
++			 * power domain on MSM8974; without this ref,
++			 * transfers time out whenever CAMSS is
++			 * runtime-suspended. */
++			power-domains = <&mmcc CAMSS_VFE_GDSC>;
++
+ 			status = "disabled";
+ 
+ 			cci_i2c0: i2c-bus@0 {

@@ -514,6 +514,35 @@ pub fn install_linux(pkg: &str) {
     });
 }
 
+/// A Cheip Bridge app: its APK and its own home go
+pub fn uninstall_bridge(id: &str) {
+    let id = id.to_string();
+    let name = crate::bridge::name(&id).unwrap_or_default();
+    #[cfg(feature = "native")]
+    crate::ctl_wl::kill_app(&id);
+    std::thread::spawn(move || {
+        let gone = crate::bridge::forget(&id);
+        #[cfg(feature = "native")]
+        if gone {
+            crate::ctl_wl::forget_home(&id);
+        }
+        controller::toast_any(&if gone { format!("{name} removed") } else { format!("Couldn't remove {name}, try again") });
+        with_ui(move |ui| {
+            if let Some(st) = controller::shared() {
+                let mut s = st.borrow_mut();
+                if gone {
+                    s.store.data.app_order.retain(|o| *o != id);
+                    s.store.data.dock.retain(|d| *d != id);
+                    s.recents.retain(|r| r.id.as_str() != id);
+                    s.store.save();
+                }
+                controller::push_apps(ui, &s);
+                controller::push_recents(ui, &s);
+            }
+        });
+    });
+}
+
 pub fn uninstall_linux(id: &str) {
     let Some(c) = crate::linux_apps::by_id(id) else { return };
     let (id, pkg, name) = (id.to_string(), c.pkg.to_string(), c.name.to_string());
@@ -653,7 +682,8 @@ fn install_blocking(app: App) {
                     last = got;
                     let text = format!("Downloading {} of {}", size_text(got), size_text(total));
                     let p = got as f32 / total as f32;
-                    set_busy(&id, Some((text.clone(), p)));
+                    // one line for the whole install: it went to the end and back (#396)
+                    set_busy(&id, Some((text.clone(), p * 0.7)));
                     note(&text, Some(p * 0.7));
                 }
             }
@@ -685,7 +715,9 @@ fn install_blocking(app: App) {
         set_busy(&id, Some((verb.into(), 0.9)));
         note(verb, Some(0.9));
         let mut done = false;
-        for _ in 0..3 {
+        // an Android that never came up takes nothing: said at once, not after
+        // three more tries
+        for _ in 0..if android_booted() { 3 } else { 0 } {
             if crate::system::run("waydroid", &["app", "install", &path.to_string_lossy()]) {
                 done = true;
                 break;
@@ -904,6 +936,10 @@ fn set_removed(ui: &AppWindow, id: &str, gone: bool) {
         }
         s.store.save();
         controller::push_apps(ui, &s);
+        // its events are on the home screen too
+        if id == "calendar" {
+            controller::push_calendar(ui, &s);
+        }
     }
     let name = controller::SYSTEM_APPS.iter().find(|a| a.0 == id).map(|a| a.1).unwrap_or(id);
     controller::toast(ui, &if gone { format!("{name} uninstalled. Get it again from the Store") } else { format!("{name} is back on the home screen") });

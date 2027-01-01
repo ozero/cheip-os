@@ -1,0 +1,37 @@
+# Reference: <https://postmarketos.org/devicepkg>
+# Based on pmaports merge request 9503 (Alicja Michalska)
+maintainer="zortald <10535561+zortald@users.noreply.github.com>"
+pkgname=device-samsung-b2q
+pkgdesc="Samsung Galaxy Z Flip3 5G"
+pkgver=1
+pkgrel=0
+url="https://postmarketos.org"
+arch="aarch64"
+license="MIT"
+depends="
+	android-tools-mkbootimg
+	firmware-samsung-b2q
+	linux-firmware-ath11k
+	linux-firmware-qca
+	linux-firmware-qcom
+	linux-samsung-b2q
+	postmarketos-base
+	soc-qcom
+	soc-qcom-modem
+	"
+makedepends="devicepkg-dev"
+source="
+	deviceinfo
+	kernel-cmdline.conf
+	modules-initfs
+	"
+options="!archcheck !check"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+}
+sha512sums=""

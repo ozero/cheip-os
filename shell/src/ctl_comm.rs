@@ -569,6 +569,28 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         }
         true
     });
+    p.on_import_contacts(move || {
+        let Some(ui) = crate::controller::ui_handle() else { return };
+        crate::ctl_pick::ask(&ui, &crate::i18n::tr("Import contacts"), false, false, "Downloads", |files| {
+            if let Some(path) = files.and_then(|f| f.into_iter().next()) {
+                import_vcf(std::path::PathBuf::from(path));
+            }
+        });
+    });
+    p.on_export_contacts(with!(ui, st, |ui, s| {
+        let list = s.store.data.contacts.clone();
+        if list.is_empty() {
+            crate::controller::toast(&ui, "No contacts to export");
+            return;
+        }
+        crate::bg(move || {
+            let msg = match save_vcf(&list) {
+                Some(name) => crate::i18n::tr("Saved in Documents: %1").replace("%1", &name),
+                None => crate::i18n::tr("Could not save the file"),
+            };
+            crate::controller::toast_any(&msg);
+        });
+    }));
     p.on_remove_contact(with!(ui, st, |ui, s, number| {
         s.store.remove_contact(&number);
         s.store.save();
@@ -1159,4 +1181,88 @@ mod tests {
         // the clock goes back an hour (network time)
         assert_eq!(run(&mut c, 10_000_000 - 3_600_000, 16), vec![6416]);
     }
+}
+
+/// Reads a .vcf (off the interface thread) and adds its contacts: Contacts >
+/// Import, a .vcf opened in Files, a Mail attachment. A short line says how
+/// many came in
+pub fn import_vcf(path: std::path::PathBuf) {
+    crate::bg(move || {
+        let list = std::fs::read(&path).map(|b| crate::vcard::parse(&vcf_text(b))).unwrap_or_default();
+        let _ = slint::invoke_from_event_loop(move || import_contacts(list));
+    });
+}
+
+/// The same for a .vcf already in memory (a Mail attachment)
+pub fn import_vcf_bytes(b: Vec<u8>) {
+    crate::bg(move || {
+        let list = crate::vcard::parse(&vcf_text(b));
+        let _ = slint::invoke_from_event_loop(move || import_contacts(list));
+    });
+}
+
+/// What a .vcf holds, to read before adding it: how many contacts, then
+/// each name with its numbers
+pub fn vcf_summary(list: &[crate::store::Contact]) -> String {
+    if list.is_empty() {
+        return crate::i18n::tr("No contacts in this file");
+    }
+    let mut out = crate::i18n::tr("Contacts in this file: %1").replace("%1", &list.len().to_string());
+    for c in list {
+        out.push_str("\n\n");
+        out.push_str(&c.name);
+        for n in &c.numbers {
+            let kind = match n.label.as_str() {
+                "home" => crate::i18n::tr("Home"),
+                "work" => crate::i18n::tr("Work"),
+                "other" => crate::i18n::tr("Other"),
+                _ => crate::i18n::tr("Mobile"),
+            };
+            out.push_str(&format!("\n{}  ·  {kind}", n.number));
+        }
+    }
+    out
+}
+
+/// Adds contacts already read from a .vcf; on the interface thread
+pub fn import_contacts(list: Vec<crate::store::Contact>) {
+    let (Some(ui), Some(shared)) = (crate::controller::ui_handle(), crate::controller::shared()) else { return };
+    if list.is_empty() {
+        crate::controller::toast(&ui, "No contacts in this file");
+        return;
+    }
+    let Ok(mut s) = shared.try_borrow_mut() else { return };
+    let (added, merged) = s.store.import_contacts(list);
+    s.store.save();
+    push_phone(&ui, &s);
+    push_threads(&ui, &s);
+    let msg = if merged == 0 {
+        crate::i18n::tr("Contacts added: %1").replace("%1", &added.to_string())
+    } else {
+        crate::i18n::tr("Contacts added: %1, already there: %2").replace("%1", &added.to_string()).replace("%2", &merged.to_string())
+    };
+    crate::controller::toast(&ui, &msg);
+}
+
+/// A .vcf as text: UTF-8, or Latin-1 from old phones (each byte a letter)
+pub fn vcf_text(b: Vec<u8>) -> String {
+    match String::from_utf8(b) {
+        Ok(s) => s,
+        Err(e) => e.into_bytes().into_iter().map(|c| c as char).collect(),
+    }
+}
+
+/// Writes every contact to Documents/Contacts.vcf ("Contacts (1).vcf" when
+/// there is one already) and gives the file name
+fn save_vcf(list: &[crate::store::Contact]) -> Option<String> {
+    let dir = crate::files::home().join("Documents");
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut path = dir.join("Contacts.vcf");
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("Contacts ({n}).vcf"));
+        n += 1;
+    }
+    std::fs::write(&path, crate::vcard::write(list)).ok()?;
+    Some(path.file_name()?.to_string_lossy().to_string())
 }

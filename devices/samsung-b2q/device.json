@@ -1,0 +1,42 @@
+{
+  "name": "Samsung Galaxy Z Flip3 5G",
+  "codename": "samsung-b2q",
+  "arch": "aarch64",
+  "chip": "Snapdragon 888 (SM8350)",
+  "ram": "8 GB",
+  "pmos_device": "samsung-b2q",
+  "status": "port",
+  "maintainer": "zortald",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "storage",
+    "wifi",
+    "battery",
+    "charging",
+    "sensors",
+    "audio-speaker",
+    "power-key",
+    "volume-keys"
+  ],
+  "missing": [
+    "microphone",
+    "suspend",
+    "fingerprint",
+    "outer-screen",
+    "bluetooth",
+    "camera",
+    "modem",
+    "calls",
+    "sms",
+    "android-apps"
+  ],
+  "install": "heimdall",
+  "notes": "SM-F711B (international). Mainline 7.3.5 with the linux-zflip3 series; main screen 1080x2640 at 120 Hz on the Adreno 660. Runs from the internal storage since 2026-12-25. Listed as missing but only not tried yet: Bluetooth pairing (the controller is up with its factory address), the three cameras (all detected), the modem with a SIM (it is up), Android apps. Not working: the main microphone, fingerprint, deep sleep, the outer screen (a draft for it is in issue 450). Samsung's firmware is not redistributable: each owner extracts it from the stock firmware, so the release cannot build this image yet.",
+  "tested": "0.6.46",
+  "known_issues": [
+    "the main microphone records silence: the audio DSP times out the LPI pin controller's clock vote at boot; the second microphone works"
+  ]
+}

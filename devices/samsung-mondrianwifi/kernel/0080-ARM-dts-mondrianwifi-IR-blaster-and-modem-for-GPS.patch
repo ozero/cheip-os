@@ -1,0 +1,93 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] ARM: dts: qcom: mondrianwifi: add the IR blaster and the modem processor for GPS
+
+- IR blaster: iCE40 FPGA wired as in Samsung's msm8974-sec-mondrian-r08.dtsi,
+  with the LED switch on PM8941 GPIO 35.
+- Modem processor: Android runs it on this Wi-Fi model too, GPS lives in its
+  firmware. It only starts when rmtfs asks for it.
+---
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -1862,3 +1862,81 @@
+ 	/delete-property/ interrupts;
+ 	/delete-property/ interrupt-names;
+ };
++
++/*
++ * IR blaster: an IR LED driven by a Lattice iCE40 FPGA. gpio108/91 carry the
++ * bitstream at probe and are its I2C bus afterwards, gpio64 is the status
++ * line, gpio132 low = active, gpio58 feeds it GP2 at 24 MHz.
++ */
++/ {
++	vreg_ir_led: regulator-ir-led {
++		compatible = "regulator-fixed";
++		regulator-name = "ir_led";
++		gpio = <&pm8941_gpios 35 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		pinctrl-0 = <&ir_led_pin>;
++		pinctrl-names = "default";
++	};
++
++	ir-transmitter {
++		compatible = "samsung,mondrianwifi-ice40-ir", "samsung,klte-ice40-ir";
++
++		clocks = <&gcc GCC_GP2_CLK>;
++		assigned-clocks = <&gcc GP2_CLK_SRC>;
++		assigned-clock-rates = <24000000>;
++
++		vled-supply = <&vreg_ir_led>;
++
++		scl-gpios = <&tlmm 108 GPIO_ACTIVE_HIGH>;
++		sda-gpios = <&tlmm 91 GPIO_ACTIVE_HIGH>;
++		ack-gpios = <&tlmm 64 GPIO_ACTIVE_HIGH>;
++		creset-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
++		enable-gpios = <&tlmm 132 GPIO_ACTIVE_LOW>;
++
++		firmware-name = "ice40xx/mondrianwifi.fw";
++
++		pinctrl-0 = <&ir_clk_pin>, <&ir_bus_pins>, <&ir_ctrl_pins>;
++		pinctrl-names = "default";
++	};
++};
++
++&pm8941_gpios {
++	ir_led_pin: ir-led-state {
++		pins = "gpio35";
++		function = "normal";
++		bias-disable;
++		power-source = <PM8941_GPIO_S3>;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
++	};
++};
++
++&tlmm {
++	ir_clk_pin: ir-clk-state {
++		pins = "gpio58";
++		function = "gcc_gp_clk2";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
++	ir_bus_pins: ir-bus-state {
++		pins = "gpio91", "gpio108";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	ir_ctrl_pins: ir-ctrl-state {
++		pins = "gpio57", "gpio64", "gpio132";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++};
++
++/* No SIM or phone here: the modem firmware is only used for GPS */
++&remoteproc_mss {
++	mss-supply = <&pm8841_s3>;
++	mx-supply = <&pm8841_s1>;
++	pll-supply = <&pm8941_l12>;
++	status = "okay";
++};

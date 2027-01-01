@@ -1,0 +1,99 @@
+Subject: [PATCH] powervr: import fence fds and expose native fence fds
+
+The driver could export a sync file but not import one, so EGL_ANDROID_native_fence_sync stayed off.
+Applies to Linux-Mainline-on-MT6765/mesa-pvr-ge8320, branch ci/enable-gallium-powervr, 36bb74ad963.
+
+How tested: Redmi 9A, a Wayland compositor and the Cheip OS shell on it.
+---
+diff --git a/src/gallium/drivers/powervr/powervr_context.c b/src/gallium/drivers/powervr/powervr_context.c
+index 996f0b1..a605a5e 100644
+--- a/src/gallium/drivers/powervr/powervr_context.c
++++ b/src/gallium/drivers/powervr/powervr_context.c
+@@ -670,6 +670,7 @@ powervr_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
+    ctx->base.destroy = powervr_context_destroy;
+    ctx->base.flush = powervr_context_flush_cb;
+    ctx->base.fence_server_sync = powervr_fence_server_sync;
++   ctx->base.create_fence_fd = powervr_create_fence_fd;
+    ctx->base.invalidate_resource = powervr_invalidate_resource;
+    ctx->base.get_device_reset_status = powervr_context_get_device_reset_status;
+ 
+diff --git a/src/gallium/drivers/powervr/powervr_fence.c b/src/gallium/drivers/powervr/powervr_fence.c
+index 5207ee6..9a67276 100644
+--- a/src/gallium/drivers/powervr/powervr_fence.c
++++ b/src/gallium/drivers/powervr/powervr_fence.c
+@@ -210,6 +210,44 @@ fail:
+    return NULL;
+ }
+ 
++/* Import a sync_file or a syncobj fd: the wait is queued on the GPU by
++ * fence_server_sync(), like any other binary point of this device file.
++ */
++void
++powervr_create_fence_fd(struct pipe_context *pctx,
++                        struct pipe_fence_handle **out, int fd,
++                        enum pipe_fd_type type)
++{
++   struct powervr_context *ctx = powervr_context(pctx);
++   struct powervr_fence *fence = CALLOC_STRUCT(powervr_fence);
++
++   *out = NULL;
++   if (!fence)
++      return;
++
++   fence->file = ctx->screen->sync_file;
++   if (type == PIPE_FD_TYPE_NATIVE_SYNC) {
++      if (drmSyncobjCreate(fence->file->fd, 0, &fence->point.handle))
++         goto fail;
++      if (drmSyncobjImportSyncFile(fence->file->fd, fence->point.handle, fd)) {
++         drmSyncobjDestroy(fence->file->fd, fence->point.handle);
++         goto fail;
++      }
++   } else if (type != PIPE_FD_TYPE_SYNCOBJ ||
++              drmSyncobjFDToHandle(fence->file->fd, fd, &fence->point.handle)) {
++      goto fail;
++   }
++
++   pipe_reference_init(&fence->reference, 1);
++   pipe_reference(NULL, &fence->file->reference);
++   *out = (struct pipe_fence_handle *)fence;
++   return;
++
++fail:
++   mesa_logw("powervr: could not import fence fd %d type %d", fd, type);
++   FREE(fence);
++}
++
+ static void
+ powervr_fence_reference(struct pipe_screen *pscreen,
+                         struct pipe_fence_handle **ptr,
+diff --git a/src/gallium/drivers/powervr/powervr_fence.h b/src/gallium/drivers/powervr/powervr_fence.h
+index 0e75f01..9c92cde 100644
+--- a/src/gallium/drivers/powervr/powervr_fence.h
++++ b/src/gallium/drivers/powervr/powervr_fence.h
+@@ -67,6 +67,10 @@ void powervr_timeline_unref(struct powervr_timeline *timeline);
+ struct pipe_fence_handle *powervr_fence_create(struct powervr_context *ctx,
+                                                bool signaled);
+ 
++void powervr_create_fence_fd(struct pipe_context *pctx,
++                             struct pipe_fence_handle **out, int fd,
++                             enum pipe_fd_type type);
++
+ void powervr_wait_record(struct powervr_sync_file *file,
+                          enum powervr_wait_reason reason, bool timeline,
+                          bool poll, uint64_t ns, int ret);
+diff --git a/src/gallium/drivers/powervr/powervr_screen.c b/src/gallium/drivers/powervr/powervr_screen.c
+index 973c37b..3a9b706 100644
+--- a/src/gallium/drivers/powervr/powervr_screen.c
++++ b/src/gallium/drivers/powervr/powervr_screen.c
+@@ -409,10 +409,7 @@ powervr_init_caps(struct powervr_screen *screen)
+    caps->glsl_feature_level = 130;
+    caps->essl_feature_level = 300;
+ 
+-   /* Fences are sync object waits; fence_fd export is implemented but import
+-    * is not wired up yet, so don't advertise native fence fds.
+-    */
+-   caps->native_fence_fd = false;
++   caps->native_fence_fd = true;
+ 
+    /* A GLES2 context cannot be created without this extension. The M1
+     * fragment shader always blends with ONE/ZERO, so the separate equation

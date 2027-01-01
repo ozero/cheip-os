@@ -300,7 +300,12 @@ fn bt_tap(ui: &AppWindow, mac: &str) {
 const CUSTOM: [&str; 10] = ["wifi", "sound", "battery", "storage", "android", "update", "appinfo", "style", "display", "keyboard"];
 
 fn row(kind: i32, key: &str, title: &str, sub: &str, glyph: SharedString, on: bool, value: f32) -> SRow {
-    SRow { kind, key: key.into(), title: crate::i18n::tr(title).into(), subtitle: crate::i18n::tr(sub).into(), glyph, on, value }
+    SRow { kind, key: key.into(), title: crate::i18n::tr(title).into(), subtitle: crate::i18n::tr(sub).into(), glyph, on, value, fault: "".into() }
+}
+/// A row whose words are the user's or a server's: never translated.
+/// `fault`: what went wrong, on a line of its own under the subtitle
+fn own(kind: i32, key: &str, title: &str, sub: &str, glyph: SharedString, fault: &str) -> SRow {
+    SRow { kind, key: key.into(), title: title.into(), subtitle: sub.into(), glyph, on: false, value: 0.0, fault: fault.into() }
 }
 fn h(t: &str) -> SRow {
     row(0, "", t, "", "".into(), false, 0.0)
@@ -547,9 +552,14 @@ fn credit_rows() -> Vec<SRow> {
     }
     let mut v = vec![h("Credits"), note("Cheip OS is made with people who port it to their phones, build apps, translate and test. Thank you!")];
     for p in people {
-        v.push(SRow { kind: 3, key: "".into(), title: p.who.into(), subtitle: p.did.into(), glyph: "".into(), on: false, value: 0.0 });
+        v.push(SRow { kind: 3, key: "".into(), title: p.who.into(), subtitle: p.did.into(), glyph: "".into(), on: false, value: 0.0, fault: "".into() });
     }
     v
+}
+/// Accounts sync under Calendar's Network permission: said where they are
+/// when it is off
+fn calendar_net_off() -> Option<SRow> {
+    (!crate::perms::allowed("calendar", "net")).then(|| note("The Network permission is off for Calendar in Settings > Apps"))
 }
 fn note(t: &str) -> SRow {
     row(8, "", t, "", "".into(), false, 0.0)
@@ -585,7 +595,6 @@ fn opt(st: &State, k: &str) -> String {
         "gridcols" => "4 columns, rows that fit".into(),
         "iconsize" => "Normal".into(),
         "lock_right" => "Camera".into(),
-        "lang" => crate::i18n::languages().iter().map(|(_, n)| n.to_string()).collect(),
         _ => OPTIONS.iter().find(|(n, _)| *n == k).map(|(_, v)| v[0].to_string()).unwrap_or_default(),
     }
 }
@@ -594,6 +603,7 @@ fn opt(st: &State, k: &str) -> String {
 fn opt_list(ui: &AppWindow, _st: &State, k: &str) -> Vec<String> {
     use slint::Model;
     match k {
+        "lang" => crate::i18n::languages().iter().map(|(_, n)| n.to_string()).collect(),
         "lock_left" | "lock_right" | "powerapp" => {
             let mut v: Vec<String> = vec![if k == "powerapp" { "Off" } else { "None" }.into(), "Flashlight".into(), "Camera".into()];
             let mut apps: Vec<String> = ui.global::<Shell>().get_apps().iter()
@@ -869,7 +879,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             let v = catalog()
                 .into_iter()
                 .map(|(id, name, android, _)| {
-                    let kind = if android { "Android app".to_string() } else if id.starts_with("linux.") { "Linux app".to_string() } else { trf("System app  ·  version %1", &[&crate::appinfo::local(&id).version.to_string()]) };
+                    let kind = if android || crate::bridge::is(&id) { "Android app".to_string() } else if id.starts_with("linux.") { "Linux app".to_string() } else { trf("System app  ·  version %1", &[&crate::appinfo::local(&id).version.to_string()]) };
                     nav(&format!("app:{id}"), &name, &kind, glyph(ui, &id))
                 })
                 .collect();
@@ -877,7 +887,11 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
         }
         "notifications" => {
             // Do Not Disturb, then every app with its own switch
-            let mut v = vec![sw("t:dnd", "Do Not Disturb", "Silences calls and alerts", t("dnd")), h("Apps")];
+            let mut v = vec![sw("t:dnd", "Do Not Disturb", "Silences calls and alerts", t("dnd"))];
+            if crate::system::notif_led().is_some() || !st.live {
+                v.push(sw("p:notiflight", "Notification light", "Blinks with the screen off when something new is there", pb(st, "notiflight", true)));
+            }
+            v.push(h("Apps"));
             for (id, name, _) in crate::controller::SYSTEM_APPS.iter().filter(|a| !crate::controller::removed(a.0)) {
                 let on = !crate::controller::notif_off(st, id);
                 // Settings speaks for the system: updates of Cheip OS, Android starting
@@ -943,6 +957,41 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             h("Notifications"),
             val("opt:lockscreen", "On the lock screen", &opt(st, "lockscreen")),
         ]),
+        "accounts" => {
+            let now = chrono::Local::now();
+            let mut v: Vec<SRow> = st.store.data.accounts.iter().map(|a| {
+                let (status, failed) = crate::ctl_accounts::shown_status(a, now);
+                own(1, &format!("nav:account:{}", a.id), &a.label, &if failed { a.user.clone() } else { format!("{}\n{status}", a.user) }, i.get_account_f(), if failed { &status } else { "" })
+            }).collect();
+            v.push(act("act:accadd", "Add account", "", i.get_plus()));
+            v.push(note("Calendars on Fastmail, iCloud, Nextcloud and other servers with CalDAV. Their events show in the Calendar app"));
+            v.extend(calendar_net_off());
+            ("Accounts".into(), v)
+        }
+        p if p.starts_with("account:") => {
+            let id = &p["account:".len()..];
+            let Some(a) = st.store.data.accounts.iter().find(|a| a.id == id) else {
+                return ("Accounts".into(), vec![note("This account is no longer there")]);
+            };
+            let (status, failed) = crate::ctl_accounts::shown_status(a, chrono::Local::now());
+            let mut v = vec![
+                own(3, "", &tr("Username"), &a.user, "".into(), ""),
+                own(3, "", &tr("Server"), &a.server, "".into(), ""),
+                if failed { own(3, "", &tr("Status"), "", "".into(), &status) } else { own(3, "", &tr("Status"), &status, "".into(), "") },
+                // `on`: the wheel turns
+                SRow { on: crate::ctl_caldav::syncing(id), ..act(&format!("{}{id}", crate::ctl_accounts::SYNC), "Sync now", "", i.get_sync()) },
+            ];
+            v.extend(calendar_net_off());
+            let cals: Vec<SRow> = st.store.data.account_cals.iter().filter(|c| c.account == id).map(|c| own(3, "", &c.name, &if c.writable { String::new() } else { tr("Read only") }, i.get_calendar(), "")).collect();
+            if !cals.is_empty() {
+                v.push(h("Calendars"));
+                v.extend(cals);
+            }
+            v.push(h("Account"));
+            v.push(act(&format!("{}{id}", crate::ctl_accounts::PASS), "Change password", "", i.get_password()));
+            v.push(danger(&format!("{}{id}", crate::ctl_accounts::REMOVE), &tr("Remove account"), &tr("Its events leave this phone")));
+            (a.label.clone(), v)
+        }
         "location" => {
             // the same switch as the Location tile in quick settings
             let mut v = vec![sw("t:gps", "Use location", if hw().gps { "GPS of the modem" } else { "Works once the modem starts" }, t("gps"))];
@@ -957,7 +1006,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             let sysg = ui.global::<Sys>();
             let (zu, zt, fu, ft) = if st.live { sys::swap_parts() } else { (65, 512, 0, 0) };
             let mut v = vec![
-                val("opt:lang", "Languages", &opt(st, "lang")),
+                nav("opt:lang", "Languages", &opt(st, "lang"), i.get_language_f()),
                 nav("nav:gestures", "Gestures", &format!("{}: {}", crate::i18n::tr("Press power twice"), if opt(st, "powerapp") == "Off" { crate::i18n::tr("nothing") } else { crate::i18n::tr(&opt(st, "powerapp")) }), i.get_gesture_f()),
                 nav("nav:keyboard", "Keyboard", "Vibration, key popup", i.get_keyboard_f()),
                 nav("nav:datetime", "Date & time", &ui.global::<Settings>().get_timezone(), i.get_clock_f()),
@@ -1063,7 +1112,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
         "reset" => ("Reset options".into(), vec![
             act("act:resetnet", "Reset Wi-Fi, mobile & Bluetooth", "Forget saved networks and paired devices", i.get_wifi_off()),
             act("act:resetprefs", "Reset app preferences", "Settings go back to their defaults, some after a restart. The screen lock stays", i.get_tune()),
-            danger("act:erase", "Erase all data", if ERASE_ARMED.with(|e| e.get()) { "Tap again to erase notes, messages, calls and alarms" } else { "Notes, messages, contacts, alarms" }),
+            danger("act:erase", "Erase all data", &tr(if ERASE_ARMED.with(|e| e.get()) { "Tap again to erase notes, messages, calls, contacts, alarms, events and calendar accounts" } else { "Notes, messages, contacts, alarms, events, calendar accounts" })),
         ]),
         "developer" => ("Developer options".into(), vec![
             sw("p:fps", "Show frame rate", "Frames per second and renderer, in a corner", pb(st, "fps", false)),
@@ -1242,6 +1291,7 @@ pub fn storage_scan(ui: &AppWindow, st: &State) {
 fn show(ui: &AppWindow, st: &State) {
     let top = STACK.with(|s| s.borrow().last().cloned());
     let g = ui.global::<Settings>();
+    crate::ctl_accounts::page_shown(ui, top.as_deref().unwrap_or(""));
     match top {
         None => g.set_page("".into()),
         Some(p) if CUSTOM.contains(&p.as_str()) => {
@@ -1285,16 +1335,38 @@ pub fn refresh(ui: &AppWindow) {
     }
 }
 
+/// Settings > Accounts or an account's page, if that is what is open
+pub fn refresh_accounts(ui: &AppWindow) {
+    if STACK.with(|s| s.borrow().last().is_some_and(|p| p == "accounts" || p.starts_with("account:"))) {
+        refresh(ui);
+    }
+}
+
+/// An account was removed: its page goes with it
+pub fn account_gone(ui: &AppWindow, st: &State, id: &str) {
+    STACK.with(|s| s.borrow_mut().retain(|p| p.strip_prefix("account:") != Some(id)));
+    show(ui, st);
+}
+
 /// Apre una pagina dall'esterno (per esempio Info app)
 pub fn push_page(ui: &AppWindow, st: &State, page: &str) {
     STACK.with(|s| s.borrow_mut().push(page.to_string()));
     show(ui, st);
 }
 
+/// The entries of the main list
+const ENTRIES: [&str; 17] = ["network", "devices", "apps", "notifications", "battery", "storage", "sound", "display", "style", "a11y", "security", "accounts", "location", "android", "system", "update", "about"];
+
+/// The entry of the main list to mark (wide screens) when `page` opens, also
+/// when it was not picked there. "": none, and no old mark stays
+fn entry_of(page: &str) -> &str {
+    if ENTRIES.contains(&page) { page } else { "" }
+}
+
 /// Pages made of generated rows: their rows are searched one by one
-const GEN_PAGES: [&str; 15] = ["network", "devices", "apps", "notifications", "display", "nightlight", "security", "lockscreen", "location", "system", "gestures", "datetime", "reset", "developer", "about"];
+const GEN_PAGES: [&str; 16] = ["network", "devices", "apps", "notifications", "display", "nightlight", "security", "lockscreen", "accounts", "location", "system", "gestures", "datetime", "reset", "developer", "about"];
 /// Hand-made pages: searched by title and these words
-const CUSTOM_INDEX: [(&str, &str, &str); 10] = [
+const CUSTOM_INDEX: [(&str, &str, &str); 11] = [
     ("wifi", "Wi-Fi", "internet wireless network password connect"),
     ("sound", "Sound & vibration", "volume ringtone ringer vibrate vibration silent mute sounds"),
     ("battery", "Battery", "charge charging level power percentage saver"),
@@ -1303,6 +1375,7 @@ const CUSTOM_INDEX: [(&str, &str, &str); 10] = [
     ("update", "System update", "ota version update upgrade"),
     ("style", "Wallpaper & home", "labels names widget home theme dark light colors colour icons wallpaper grid background"),
     ("display", "Display & touch", "brightness adaptive screen timeout navigation buttons gestures hardware keys sleep rotate rotation night frame rate fps refresh hz smooth"),
+    ("accounts", "Accounts", "calendar calendars caldav sync account server email login password fastmail icloud nextcloud"),
     ("datetime", "Date & time", "clock time zone date hour"),
     ("keyboard", "Keyboard", "typing vibration popup keys input"),
 ];
@@ -1348,6 +1421,8 @@ fn search(ui: &AppWindow, st: &State, q: &str) -> Vec<SRow> {
 /// crashed on opening Settings in 0.4.88). Only for "" and custom pages
 pub fn go(ui: &AppWindow, page: &str) {
     STACK.with(|k| *k.borrow_mut() = if page.is_empty() { vec![] } else { vec![page.to_string()] });
+    crate::ctl_accounts::page_shown(ui, page);
+    ui.global::<Settings>().set_entry(entry_of(page).into());
     ui.global::<Settings>().set_page(page.into());
 }
 
@@ -1426,6 +1501,7 @@ fn clean_name(t: &str) -> String {
 }
 
 pub fn wire(ui: &AppWindow, st: &Shared) {
+    crate::ctl_accounts::wire(ui, st);
     // the language chosen in Settings > System > Language
     if let Ok(s) = st.try_borrow() {
         if let Some(l) = s.store.data.prefs.get("lang") {
@@ -1597,6 +1673,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     s.on_open_page(with!(ui, st, |ui, s, page| {
         STACK.with(|k| *k.borrow_mut() = if page.is_empty() { vec![] } else { vec![page.to_string()] });
         ERASE_ARMED.with(|e| e.set(false));
+        ui.global::<Settings>().set_entry(entry_of(&page).into());
         show(&ui, &s);
         if page.as_str() == "display" {
             apply_frame_rate(&ui, &s);
@@ -1646,6 +1723,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             set.set_info_id(id.into());
             set.set_info_name(name.into());
             set.set_info_android(android);
+            set.set_info_bridge(crate::bridge::is(id));
             set.set_info_kind((if android { "Android app" } else if id.starts_with("linux.") { "Linux app" } else { "System app" }).into());
             set.set_info_glyph(glyph(&ui, id));
             app_perms(&ui, id, android);
@@ -1662,6 +1740,17 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 g.set_choice_items(slint::ModelRc::new(slint::VecModel::from(list.into_iter().map(|x| slint::SharedString::from(tr(&x))).collect::<Vec<_>>())));
                 g.set_choice_open(true);
             }
+        } else if key == "act:accadd" {
+            crate::ctl_accounts::open_add(&ui);
+        } else if let Some(id) = key.strip_prefix(crate::ctl_accounts::SYNC) {
+            drop(s);
+            if let Some(st) = shared() {
+                crate::ctl_accounts::sync(&ui, &st, id);
+            }
+        } else if let Some(id) = key.strip_prefix(crate::ctl_accounts::PASS) {
+            crate::ctl_accounts::open_change(&ui, &s, id);
+        } else if let Some(id) = key.strip_prefix(crate::ctl_accounts::REMOVE) {
+            crate::ctl_accounts::ask_remove(&ui, &s, id);
         } else if key == "act:devname" {
             ask_text(&ui, "", &crate::i18n::tr("Device name"), &device_name(&s), "", false, false);
         } else if key.starts_with("apn:") || key.starts_with("act:apn:") {
@@ -1787,10 +1876,12 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 d.messages.clear();
                 d.calls.clear();
                 d.contacts.clear();
-                d.events.clear();
+                crate::controller::wipe_calendar(d, true);
                 d.alarms.clear();
                 s.store.save();
                 crate::ctl_clock::push_alarms(&ui, &[]);
+                // the events are on the home screen too
+                crate::controller::push_calendar(&ui, &s);
                 toast(&ui, "All data erased");
             }
             show(&ui, &s);
@@ -2136,4 +2227,16 @@ pub fn busy_while(key: &str, work: impl FnOnce() + Send + 'static) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_marked_entry_goes_with_the_page() {
+        assert_eq!(entry_of("accounts"), "accounts");
+        assert_eq!(entry_of("wifi"), "", "no old mark stays");
+        assert_eq!(entry_of(""), "");
+    }
 }

@@ -1,0 +1,43 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] msm8974: reset the USB PHY as well
+
+After a warm reboot from mainline Linux the HS PHY can be left suspended and
+fastboot never shows up on the host.
+---
+diff --git a/platform/msm8974/acpuclock.c b/platform/msm8974/acpuclock.c
+index abe45c81..d48dd49f 100644
+--- a/platform/msm8974/acpuclock.c
++++ b/platform/msm8974/acpuclock.c
+@@ -68,13 +68,19 @@ void hsusb_clock_init(void)
+ 
+ 	mdelay(20);
+ 
+-	/* Start the block reset for usb */
++	/*
++	 * Start the block reset for usb. Also reset the HS PHY: after a warm
++	 * reboot from mainline Linux it can be left suspended, and then the
++	 * device never shows up on the host.
++	 */
++	writel(1, GCC_USB2A_PHY_BCR);
+ 	writel(1, USB_HS_BCR);
+ 
+ 	mdelay(20);
+ 
+ 	/* Take usb block out of reset */
+ 	writel(0, USB_HS_BCR);
++	writel(0, GCC_USB2A_PHY_BCR);
+ 
+ 	mdelay(20);
+ 
+diff --git a/platform/msm8974/include/platform/iomap.h b/platform/msm8974/include/platform/iomap.h
+index b799019c..2bad21ed 100644
+--- a/platform/msm8974/include/platform/iomap.h
++++ b/platform/msm8974/include/platform/iomap.h
+@@ -113,6 +113,7 @@
+ 
+ 
+ #define USB_HS_BCR                  (CLK_CTL_BASE + 0x480)
++#define GCC_USB2A_PHY_BCR           (CLK_CTL_BASE + 0x4A8)
+ 
+ #define SPMI_BASE                   0xFC4C0000
+ #define SPMI_GENI_BASE              (SPMI_BASE + 0xA000)

@@ -68,7 +68,7 @@ pub fn kind_of(name: &str, is_dir: bool) -> Kind {
     }
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
     match ext.as_str() {
-        "txt" | "md" | "log" | "json" | "csv" | "conf" | "cfg" | "ini" | "sh" | "rs" | "py" | "xml" | "html" | "srt" => Kind::Text,
+        "txt" | "md" | "log" | "json" | "csv" | "vcf" | "conf" | "cfg" | "ini" | "sh" | "rs" | "py" | "xml" | "html" | "srt" => Kind::Text,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => Kind::Image,
         "mp4" | "mkv" | "webm" | "avi" | "mov" | "3gp" | "m4v" | "mpg" | "mpeg" => Kind::Video,
         "mp3" | "ogg" | "oga" | "opus" | "flac" | "wav" | "m4a" | "aac" | "wma" => Kind::Audio,

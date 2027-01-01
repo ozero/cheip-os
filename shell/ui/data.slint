@@ -11,10 +11,17 @@ export struct NotifItem { id: int, app: string, app-id: string, glyph: string, t
 export struct ToggleItem { id: string, label: string, glyph: string, on: bool }
 export struct RecentItem { id: string, name: string, glyph: string, mem: int, state: string, android: bool, shot: image, has-shot: bool }
 export struct DayCell { n: int, col: int, row: int, in-month: bool, today: bool, selected: bool, has-events: bool }
-// readonly: from a calendar link (source: its name); end: "" when not known
-export struct EventItem { id: int, h: int, m: int, time: string, title: string, remind: int, remind-label: string, day: string, past: bool, end: string, all-day: bool, place: string, readonly: bool, source: string }
+// readonly: from a calendar link, or an account's event that only the server
+// can change; source: the name of its calendar; end: "" when not known;
+// color: the server's (see Cal.mark), when from-account
+export struct EventItem { id: int, h: int, m: int, time: string, title: string, remind: int, remind-label: string, day: string, past: bool, end: string, all-day: bool, place: string, readonly: bool, source: string, cal: string, from-account: bool, color: color, repeats: bool }
 // a calendar added by its link: status is when it was updated, or what went wrong
 export struct CalLinkItem { id: string, name: string, host: string, status: string, failed: bool, events: int }
+// a calendar an event can be put in: "" is this phone, with no account
+export struct CalChoice { id: string, name: string, account: string, color: color }
+// an account's calendars, each shown in the Calendar or not
+export struct CalShownItem { id: string, name: string, color: color, shown: bool, readonly: bool }
+export struct CalAccountItem { name: string, cals: [CalShownItem] }
 // one line of a checklist: idx is its place in the note (for edits)
 export struct CheckRow { idx: int, text: string, done: bool }
 export struct NoteItem { id: int, title: string, body: string, pinned: bool, col: int, row: int, checklist: bool, preview: [CheckRow], more: int }
@@ -47,7 +54,9 @@ export struct CountryRow { cc: string, name: string, dial: string }
 export struct CityRow { city: string, time: string, diff: string, night: bool, home: bool }
 export struct LapRow { n: int, lap: string, total: string }
 // Riga di impostazioni: 0 titolo sezione, 1 pagina, 2 interruttore, 3 valore, 4 cursore, 5 scelta, 6 azione, 7 azione pericolosa, 8 testo
-export struct SRow { kind: int, key: string, title: string, subtitle: string, glyph: string, on: bool, value: float }
+export struct SRow { kind: int, key: string, title: string, subtitle: string, glyph: string, on: bool, value: float,
+    // what went wrong, in red under the subtitle
+    fault: string }
 export struct Swatch { id: int, label: string, primary: color, secondary: color, tertiary: color, selected: bool }
 
 export enum ScreenId { lock, home, switcher }
@@ -266,6 +275,10 @@ export global Sys {
     callback install-update();
     callback android-toggle();
     in property <bool> android-warm: false;
+    // Cheip Bridge (bridge.rs): on the phone, or on its way there or out
+    in property <bool> bridge-on: false;
+    in property <bool> bridge-busy: false;
+    callback bridge-set(bool);
     callback android-warm-set(bool);
 }
 
@@ -296,6 +309,8 @@ export global Shell {
     // GPU path: the window's surfaces as layers (no copy)
     in-out property <[WlLayer]> wl-layers;
     in-out property <bool> wl-scene: false;
+    // the app takes the whole screen (a video)
+    in-out property <bool> wl-full: false;
     // on-screen keyboard for the outside app (no text-input protocol yet)
     in-out property <bool> wl-kb: false;
     // the outside app's field takes plain letters only (a password, a number)
@@ -315,6 +330,25 @@ export global Shell {
     in-out property <length> from-size: 56px;
     // height of the start/end rectangle when it is not a square icon (a switcher card); -1 = square
     in-out property <length> from-h: -1px;
+    // a widget: the window grows out of its own rectangle, with its corners
+    // and its colour, and goes back into it
+    in-out property <bool> from-widget: false;
+    in-out property <length> from-r: 20px;
+    in-out property <color> from-color;
+    // where the widget just touched is, taken by the next app that opens
+    in-out property <bool> w-set: false;
+    in-out property <length> w-x;
+    in-out property <length> w-y;
+    in-out property <length> w-w;
+    in-out property <length> w-h;
+    in-out property <length> w-r;
+    in-out property <color> w-color;
+    public function open-widget(kind: string, x: length, y: length, w: length, h: length, r: length, c: color) {
+        self.w-x = x; self.w-y = y; self.w-w = w; self.w-h = h; self.w-r = r; self.w-color = c;
+        self.w-set = true;
+        self.widget-open(kind);
+        self.w-set = false;
+    }
     in-out property <bool> searching: false;
     in property <[AppEntry]> apps;
     in property <[AppEntry]> dock;
@@ -421,8 +455,34 @@ export global Cal {
     callback today();
     callback select(int);
     callback add-event(string, string);
-    // id (-1 new), time, title, reminder index
-    callback save-event(int, string, string, int);
+    // What is open over the month, innermost last. Here for the back key
+    // event sheet: -2 closed, -1 new, or the id being edited
+    in-out property <int> editing: -2;
+    // ...with the time or the calendar being picked
+    in-out property <bool> picking: false;
+    in-out property <bool> choosing: false;
+    // an event shown read only
+    in-out property <bool> viewing: false;
+    // the calendar picked in the sheet
+    in-out property <CalChoice> ev-choice;
+    // the reminder of the event the sheet opened on
+    in property <int> ev-remind;
+    // the sheet opens on this event: save and delete mean it as it is now
+    callback open-event(EventItem);
+    // ...or on a new one, in the calendar last used
+    callback open-new();
+    // where an event can go: on this phone, then the accounts' calendars
+    in property <[CalChoice]> choices;
+    // the accounts' calendars, and which are shown
+    in property <[CalAccountItem]> accounts;
+    callback set-shown(string, bool);
+    // Settings > Accounts
+    callback open-accounts();
+    // a server's colour, made to be seen on the second one; the third when
+    // the server gave none
+    pure callback mark(color, color, color) -> color;
+    // id (-1 new), time, title, reminder index, calendar ("" on this phone)
+    callback save-event(int, string, string, int, string);
     callback delete-event(int);
     // Other calendars: added by their link, and .ics files
     in property <[CalLinkItem]> links;
@@ -533,6 +593,7 @@ export global Cam {
     callback set-ev(float);
     callback reset-ev();
     callback shutter();
+    callback focus();
     callback flip();
     callback next-lens();
     callback flash-mode();
@@ -628,6 +689,9 @@ export global Phone {
     // blocked numbers: calls rejected, texts hidden
     pure callback is-blocked(string) -> bool;
     callback set-blocked(string, bool);
+    // Contacts menu: every contact to and from a .vcf file (vCard)
+    callback import-contacts();
+    callback export-contacts();
     // open Messages on this number
     callback message(string);
     // contacts matching what is on the keypad (digits or letters, T9)
@@ -777,7 +841,7 @@ export global Weather {
 
 export struct MailRow { uid: int, from: string, subject: string, snippet: string, when: string, unread: bool, attach: bool, initial: string, flag: bool }
 export struct MailBox { label: string, kind: string }
-export struct MailAtt { name: string, size: string }
+export struct MailAtt { name: string, size: string, vcf: bool }
 // Mail: IMAP and SMTP straight to the mail server, only while the app is open
 export global MailG {
     in property <bool> ready: false;
@@ -845,6 +909,8 @@ export global MailG {
     callback star-open();
     callback move-open(int);
     callback save-att(int);
+    // a .vcf attachment: its contacts go to Phone
+    callback add-contacts(int);
     callback view-html();
     callback email-typed(string);
     callback setup(string, string, string, string, string);
@@ -865,7 +931,14 @@ export global Audio {
     in property <float> progress: 0;
     in property <string> pos: "";
     in property <string> dur: "";
+    // how long it is in seconds, 0 when nobody knows
+    in property <int> secs: 0;
     in property <string> source: "";
+    // the app to open for it: "music", "radio", or the app that plays (ctl_mpris)
+    in property <string> app: "music";
+    // the shell's own player, which Music and Radio have their bar and full screen for
+    in property <bool> own: true;
+    in property <bool> can-seek: true;
     in-out property <bool> full: false;
     callback toggle();
     callback next();
@@ -987,6 +1060,9 @@ export global Files {
     in property <string> viewer-pos: "";
     in property <image> viewer-image;
     in property <string> viewer-text: "";
+    // a .vcf is open: the viewer offers Add to contacts
+    in property <bool> viewer-vcf: false;
+    callback add-contacts();
     // Lettore
     in property <bool> playing: false;
     in property <float> progress: 0;
@@ -1073,7 +1149,35 @@ export global Settings {
     in property <bool> name-secret: false;
     in property <bool> name-empty: false;
     callback name-done(string);
+    // Settings > Accounts: the sheet that adds a calendar account. The
+    // password is only in its field, which goes away with the sheet
+    in property <bool> acc-open: false;
+    in property <bool> acc-checking: false;
+    in property <string> acc-error: "";
+    // the calendars of the account just added; none: still the form
+    in property <[string]> acc-found;
+    // email or username, server, password
+    callback add-account(string, string, string);
+    // the same sheet for a new password of the account with this id ("":
+    // it adds one), and whose it is
+    in property <string> acc-change-id: "";
+    in property <string> acc-user;
+    in property <string> acc-server;
+    // id, password
+    callback change-password(string, string);
+    // the hint for the email of a known provider ("" when not known)
+    pure callback acc-hint(string) -> string;
+    // closes the sheet and the question; a running check adds nothing
+    callback acc-close();
+    // the question before the account with this id is removed ("": none)
+    in property <string> acc-ask-id: "";
+    in property <string> acc-ask-title;
+    in property <string> acc-ask-text;
+    callback remove-account(string);
     in-out property <string> page: "";
+    // wide screens: the entry of the list the page on the right belongs to
+    // (it stays while you go deeper: Network, then Wi-Fi)
+    in-out property <string> entry: "";
     // Lock screen setup: 1 choose a PIN, 2 a pattern; verify the current one first
     in-out property <int> lock-setup: 0;
     in-out property <bool> lock-setup-open: false;
@@ -1101,6 +1205,8 @@ export global Settings {
     in property <string> timezone: "Europe/Rome";
     in property <string> info-name: "";
     in property <string> info-kind: "";
+    in property <bool> info-bridge: false;
+    in-out property <bool> fresh: false;
     in property <string> info-id: "";
     in property <string> info-glyph: "";
     in property <bool> info-android: false;

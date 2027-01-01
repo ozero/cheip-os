@@ -80,6 +80,11 @@ kernel még nem ismeri őket), rezgés, mobilhálózat
   csinált, ezért a telefon kellemetlenül felmelegedett. Itt egy másik
   szabályozó fut, amely pihenéskor a legkisebb sebességre vált, és csak
   valódi terhelésnél gyorsít.
+- **Sebesség és hő:** a processzor közös gyorsítótára (L2) mindig 384 MHz-en
+  maradt, ezért a magok rá vártak. Most a processzorral együtt gyorsul,
+  legfeljebb 1134 MHz-ig. Két új hővédelmi határ is van, 85 és 95 °C-nál:
+  teljes terhelésnél a telefon korábban 18 másodperc alatt elérte a
+  95 °C-ot, most két és fél perc után sem ment 86 °C fölé.
 - **Háttérvilágítás:** indulás után magától nem kapcsolt be, ezt egy kis
   indítószkript pótolja, amíg nincs rá rendes javítás.
 - **Kernel:** az [apq8064-mainline](https://github.com/apq8064-mainline/linux)

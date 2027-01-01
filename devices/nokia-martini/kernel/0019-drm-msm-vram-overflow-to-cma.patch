@@ -1,0 +1,74 @@
+diff -ru a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+--- a/drivers/gpu/drm/msm/msm_gem.c	2026-12-05 13:53:48.183571872 +0100
++++ b/drivers/gpu/drm/msm/msm_gem.c	2026-12-05 13:53:48.232008619 +0100
+@@ -22,10 +22,19 @@
+ #include "msm_gpu.h"
+ #include "msm_mmu.h"
+ 
++/* Cheip OS: when the VRAM carveout is full, take the buffer from CMA on
++ * its own instead of failing with -ENOSPC (the browser drawing a video on
++ * the GPU filled the 192 MB carveout and every app lost its drawing) */
++static bool vram_overflow = true;
++MODULE_PARM_DESC(vram_overflow, "Without IOMMU: buffers that do not fit in the VRAM carveout come from CMA");
++module_param(vram_overflow, bool, 0600);
++
+ static dma_addr_t physaddr(struct drm_gem_object *obj)
+ {
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+ 	struct msm_drm_private *priv = obj->dev->dev_private;
++	if (msm_obj->cma_cookie)
++		return msm_obj->cma_paddr;
+ 	return (((dma_addr_t)msm_obj->vram_node->start) << PAGE_SHIFT) +
+ 			priv->vram.paddr;
+ }
+@@ -151,6 +160,16 @@
+ 	spin_lock(&priv->vram.lock);
+ 	ret = drm_mm_insert_node(&priv->vram.mm, msm_obj->vram_node, npages);
+ 	spin_unlock(&priv->vram.lock);
++	if (ret && vram_overflow) {
++		/* the same kind of memory as the carveout itself (msm_init_vram) */
++		void *cookie = dma_alloc_attrs(obj->dev->dev, (size_t)npages << PAGE_SHIFT,
++				&msm_obj->cma_paddr, GFP_KERNEL | __GFP_NOWARN,
++				DMA_ATTR_NO_KERNEL_MAPPING | DMA_ATTR_WRITE_COMBINE);
++		if (cookie) {
++			msm_obj->cma_cookie = cookie;
++			ret = 0;
++		}
++	}
+ 	if (ret) {
+ 		kvfree(p);
+ 		return ERR_PTR(ret);
+@@ -217,9 +236,15 @@
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+ 	struct msm_drm_private *priv = obj->dev->dev_private;
+ 
+-	spin_lock(&priv->vram.lock);
+-	drm_mm_remove_node(msm_obj->vram_node);
+-	spin_unlock(&priv->vram.lock);
++	if (msm_obj->cma_cookie) {
++		dma_free_attrs(obj->dev->dev, obj->size, msm_obj->cma_cookie,
++				msm_obj->cma_paddr, DMA_ATTR_NO_KERNEL_MAPPING | DMA_ATTR_WRITE_COMBINE);
++		msm_obj->cma_cookie = NULL;
++	} else {
++		spin_lock(&priv->vram.lock);
++		drm_mm_remove_node(msm_obj->vram_node);
++		spin_unlock(&priv->vram.lock);
++	}
+ 
+ 	kvfree(msm_obj->pages);
+ }
+diff -ru a/drivers/gpu/drm/msm/msm_gem.h b/drivers/gpu/drm/msm/msm_gem.h
+--- a/drivers/gpu/drm/msm/msm_gem.h	2026-12-05 13:53:48.183611205 +0100
++++ b/drivers/gpu/drm/msm/msm_gem.h	2026-12-05 13:53:48.230378095 +0100
+@@ -107,6 +107,11 @@
+ 	 */
+ 	struct drm_mm_node *vram_node;
+ 
++	/* Cheip OS: a buffer that did not fit in the VRAM carveout, taken
++	 * from CMA on its own (contiguous, like the carveout): */
++	void *cma_cookie;
++	dma_addr_t cma_paddr;
++
+ 	char name[32]; /* Identifier to print for the debugfs files */
+ 
+ 	/* userspace metadata backchannel */

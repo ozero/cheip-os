@@ -1,0 +1,150 @@
+From a2c74fa22c19bd6c3ebedb88f933f4c23f15ade8 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 17:26:28 +0000
+Subject: [PATCH 81/81] WIP: Exynos8895 drivers: adapt to the Linux 7.4 API
+
+v4l2 pad set_fmt/get_selection take the client info; drm_simple_encoder_init()
+is gone, use drm_encoder_init() with own funcs.
+---
+ drivers/gpu/drm/exynos/exynos8895_dp.c                   | 9 +++++++--
+ drivers/gpu/drm/exynos/exynos8895_drm_decon.c            | 9 +++++++--
+ drivers/media/i2c/s5k2l2.c                               | 2 ++
+ drivers/media/i2c/s5k3h1.c                               | 4 +++-
+ .../platform/samsung/exynos8895-csis/exynos8895-csis.c   | 4 +++-
+ 5 files changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/exynos/exynos8895_dp.c b/drivers/gpu/drm/exynos/exynos8895_dp.c
+index c58acf467..48a76935c 100644
+--- a/drivers/gpu/drm/exynos/exynos8895_dp.c
++++ b/drivers/gpu/drm/exynos/exynos8895_dp.c
+@@ -65,7 +65,7 @@
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_framebuffer.h>
+ #include <drm/drm_probe_helper.h>
+-#include <drm/drm_simple_kms_helper.h>
++#include <drm/drm_encoder.h>
+ #include <drm/drm_vblank.h>
+ 
+ #include "exynos_drm_crtc.h"
+@@ -1818,6 +1818,10 @@ static const struct drm_connector_helper_funcs dp_connector_helper_funcs = {
+ 	.mode_valid = dp_connector_mode_valid,
+ };
+ 
++static const struct drm_encoder_funcs dp_encoder_funcs = {
++	.destroy = drm_encoder_cleanup,
++};
++
+ static const struct drm_connector_funcs dp_connector_funcs = {
+ 	.detect = dp_connector_detect,
+ 	.fill_modes = drm_helper_probe_single_connector_modes,
+@@ -1847,7 +1851,8 @@ static int dp_bind(struct device *dev, struct device *master, void *data)
+ 	if (IS_ERR(dp->crtc))
+ 		return PTR_ERR(dp->crtc);
+ 
+-	ret = drm_simple_encoder_init(drm, &dp->encoder, DRM_MODE_ENCODER_TMDS);
++	ret = drm_encoder_init(drm, &dp->encoder, &dp_encoder_funcs,
++			       DRM_MODE_ENCODER_TMDS, NULL);
+ 	if (ret)
+ 		return ret;
+ 	drm_encoder_helper_add(&dp->encoder, &dp_encoder_helper_funcs);
+diff --git a/drivers/gpu/drm/exynos/exynos8895_drm_decon.c b/drivers/gpu/drm/exynos/exynos8895_drm_decon.c
+index b25ff98a0..61ca87956 100644
+--- a/drivers/gpu/drm/exynos/exynos8895_drm_decon.c
++++ b/drivers/gpu/drm/exynos/exynos8895_drm_decon.c
+@@ -36,7 +36,7 @@
+ #include <drm/drm_framebuffer.h>
+ #include <drm/drm_modes.h>
+ #include <drm/drm_probe_helper.h>
+-#include <drm/drm_simple_kms_helper.h>
++#include <drm/drm_encoder.h>
+ #include <drm/drm_vblank.h>
+ 
+ #include <video/mipi_display.h>
+@@ -429,6 +429,10 @@ static const struct drm_connector_helper_funcs decon8895_connector_helper_funcs
+ 	.get_modes = decon8895_connector_get_modes,
+ };
+ 
++static const struct drm_encoder_funcs decon8895_encoder_funcs = {
++	.destroy = drm_encoder_cleanup,
++};
++
+ static const struct drm_connector_funcs decon8895_connector_funcs = {
+ 	.fill_modes = drm_helper_probe_single_connector_modes,
+ 	.destroy = drm_connector_cleanup,
+@@ -463,7 +467,8 @@ static int decon8895_bind(struct device *dev, struct device *master, void *data)
+ 
+ 	drm_crtc_enable_color_mgmt(&ctx->crtc->base, 0, false, DECON_GAMMA_SIZE);
+ 
+-	ret = drm_simple_encoder_init(drm, &ctx->encoder, DRM_MODE_ENCODER_DSI);
++	ret = drm_encoder_init(drm, &ctx->encoder, &decon8895_encoder_funcs,
++			       DRM_MODE_ENCODER_DSI, NULL);
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/drivers/media/i2c/s5k2l2.c b/drivers/media/i2c/s5k2l2.c
+index 41b545c97..259bc8b35 100644
+--- a/drivers/media/i2c/s5k2l2.c
++++ b/drivers/media/i2c/s5k2l2.c
+@@ -949,6 +949,7 @@ static const struct s5k2l2_mode *s5k2l2_find_mode(struct s5k2l2 *s, u32 width,
+ }
+ 
+ static int s5k2l2_set_pad_format(struct v4l2_subdev *sd,
++				 const struct v4l2_subdev_client_info *ci,
+ 				 struct v4l2_subdev_state *state,
+ 				 struct v4l2_subdev_format *fmt)
+ {
+@@ -1011,6 +1012,7 @@ static int s5k2l2_enum_frame_size(struct v4l2_subdev *sd,
+ }
+ 
+ static int s5k2l2_get_selection(struct v4l2_subdev *sd,
++				const struct v4l2_subdev_client_info *ci,
+ 				struct v4l2_subdev_state *state,
+ 				struct v4l2_subdev_selection *sel)
+ {
+diff --git a/drivers/media/i2c/s5k3h1.c b/drivers/media/i2c/s5k3h1.c
+index 1c64b2380..06ea228ef 100644
+--- a/drivers/media/i2c/s5k3h1.c
++++ b/drivers/media/i2c/s5k3h1.c
+@@ -457,6 +457,7 @@ static void s5k3h1_update_pad_format(struct s5k3h1 *s5k3h1,
+ }
+ 
+ static int s5k3h1_set_pad_format(struct v4l2_subdev *sd,
++				 const struct v4l2_subdev_client_info *ci,
+ 				 struct v4l2_subdev_state *state,
+ 				 struct v4l2_subdev_format *fmt)
+ {
+@@ -537,6 +538,7 @@ static int s5k3h1_enum_frame_size(struct v4l2_subdev *sd,
+ }
+ 
+ static int s5k3h1_get_selection(struct v4l2_subdev *sd,
++				const struct v4l2_subdev_client_info *ci,
+ 				struct v4l2_subdev_state *sd_state,
+ 				struct v4l2_subdev_selection *sel)
+ {
+@@ -574,7 +576,7 @@ static int s5k3h1_init_state(struct v4l2_subdev *sd,
+ 		},
+ 	};
+ 
+-	s5k3h1_set_pad_format(sd, state, &fmt);
++	s5k3h1_set_pad_format(sd, NULL, state, &fmt);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+index b6e044e87..a9aa468d7 100644
+--- a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
++++ b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+@@ -784,7 +784,9 @@ static int csis_sd_enum_mbus_code(struct v4l2_subdev *sd, struct v4l2_subdev_sta
+ 	return 0;
+ }
+ 
+-static int csis_sd_set_fmt(struct v4l2_subdev *sd, struct v4l2_subdev_state *st,
++static int csis_sd_set_fmt(struct v4l2_subdev *sd,
++			   const struct v4l2_subdev_client_info *ci,
++			   struct v4l2_subdev_state *st,
+ 			   struct v4l2_subdev_format *fmt)
+ {
+ 	struct v4l2_mbus_framefmt *f;
+-- 
+2.39.5
+

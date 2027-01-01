@@ -40,7 +40,7 @@ Any phone or tablet whose bootloader can be unlocked can run it. It started on a
 
 - **A real Linux.** The mainline kernel instead of a vendor kernel frozen years ago, with updates that keep coming over Wi-Fi.
 - **Fast on 1 GB.** The home screen and the everyday apps are written in Rust and drawn on the GPU.
-- **Android and Linux apps.** One Store with three shelves: Android apps through Waydroid (Aurora Store, F-Droid, VLC, NewPipe), Linux apps (Tuba, Dialect, Console, Chess) and the system's own apps.
+- **Android and Linux apps.** One Store with three shelves: Android apps through Waydroid (Aurora Store, F-Droid, VLC, NewPipe) or, experimental, one by one with [Cheip Bridge](docs/CHEIP-BRIDGE.md), Linux apps (Tuba, Dialect, Console, Chess) and the system's own apps.
 - **Yours.** Eleven wallpapers, four icon styles, light and dark, widgets you move like apps, a home grid of 4, 3 or 2 columns.
 - **Calm and private.** Detox turns the home quiet. No account, no ads, no analytics.
 
@@ -60,9 +60,9 @@ Current stable version: **0.6.40**.
 
 - Screen and home: widgets, folders, a big clock, portrait and landscape with auto-rotate, every app laid out for a turned phone and for tablets, eleven wallpapers, four icon styles, five icon shapes, light and dark, Night Light, adaptive brightness, gestures or three buttons, smooth GPU graphics, screenshots
 - System: quick settings, notifications, lock screen with PIN or pattern, app switcher with memory per app, Do Not Disturb, airplane mode, Detox (one big clock and only the apps you choose), keyboard with copy, paste and clipboard, battery page, compressed swap, signed updates over the air, Windows 10 Mobile kept next to Cheip OS
-- Apps: Maps with turn-by-turn guidance and voice, Novagram (Telegram, with calls and voice messages), Store with Android and Linux apps, web browser with tabs (YouTube as a light page, videos in under a second), Mail (Gmail, iCloud, Libero, any IMAP mailbox), Files (photos, videos, PDF, Word), Music, Radio and Podcasts, Clock, Calendar, Notes, Calculator, Weather, Sudoku, 2048, Mines
+- Apps: Maps with turn-by-turn guidance and voice, Novagram (Telegram, with calls and voice messages), Store with Android and Linux apps, web browser with tabs (YouTube as a light page, videos in under a second), Mail (Gmail, iCloud, Libero, any IMAP mailbox), Files (photos, videos, PDF, Word), Music, Radio and Podcasts, Clock, Calendar (CalDAV accounts and links), Notes, Calculator, Weather, Sudoku, 2048, Mines
 
-Calls, SMS and mobile data work on some ports (Poco F1, Pixel 3a XL). On the Lumia 735 the modem starts and joins the network, calls and texts still have to be tried properly. The camera works on several ports (Mi MAX 3, LG G8X, Poco F1), not on the Lumia 735.
+Calls, SMS and mobile data work on some ports (Poco F1, Pixel 3a XL). On the Lumia 636 they work on its maintainer's own build, and the pieces are coming in one by one. On the Lumia 735 the modem starts and joins the network, calls and texts still have to be tried properly. The camera works on several ports (Mi MAX 3, LG G8X, Poco F1), not on the Lumia 735.
 
 <p align="center">
 <img src="site/img/r/out-l-home.webp" width="46%" alt="Home in landscape"> <img src="site/img/r/out-l-music.webp" width="46%" alt="Music in landscape">

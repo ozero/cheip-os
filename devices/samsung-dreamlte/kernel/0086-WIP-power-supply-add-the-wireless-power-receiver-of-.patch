@@ -1,0 +1,336 @@
+From b2ae3932fb94c849c0063302bbccba7317a5f741 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:09:21 +0000
+Subject: [PATCH 86/88] WIP: power: supply: add the wireless power receiver of
+ the Galaxy S8
+
+Reports the pad (detect line) and the receiver's voltage and current,
+and sets the foreign object detection calibration of the
+vendor kernel. 5 V only.
+---
+ drivers/power/supply/Kconfig           |  10 +
+ drivers/power/supply/Makefile          |   1 +
+ drivers/power/supply/idt_mfc_charger.c | 278 +++++++++++++++++++++++++
+ 3 files changed, 289 insertions(+)
+ create mode 100644 drivers/power/supply/idt_mfc_charger.c
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index e585e1fca..24320398e 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -662,6 +662,16 @@ config CHARGER_MAX77865
+ 	  Reports the state of the charger of the Maxim MAX77865 PMIC, used
+ 	  in the Samsung Galaxy S8 and S8+, and routes USB to the SoC.
+ 
++config CHARGER_IDT_MFC
++	tristate "IDT wireless power receiver of the Samsung Galaxy S8"
++	depends on I2C
++	depends on GPIOLIB || COMPILE_TEST
++	select REGMAP_I2C
++	help
++	  Reports the Qi pad under a Samsung Galaxy S8 and the voltage and
++	  current of its wireless power receiver. The current from the
++	  pad is set by the charger driver (CHARGER_MAX77865).
++
+ config CHARGER_MAX77976
+ 	tristate "Maxim MAX77976 battery charger driver"
+ 	depends on I2C
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index b049e997d..d0e1888b0 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -88,6 +88,7 @@ obj-$(CONFIG_CHARGER_MAX77650)	+= max77650-charger.o
+ obj-$(CONFIG_CHARGER_MAX77693)	+= max77693_charger.o
+ obj-$(CONFIG_CHARGER_MAX77705)	+= max77705_charger.o
+ obj-$(CONFIG_CHARGER_MAX77865)	+= max77865_charger.o
++obj-$(CONFIG_CHARGER_IDT_MFC)	+= idt_mfc_charger.o
+ obj-$(CONFIG_CHARGER_MAX77976)	+= max77976_charger.o
+ obj-$(CONFIG_CHARGER_MAX8971)	+= max8971_charger.o
+ obj-$(CONFIG_CHARGER_MAX8997)	+= max8997_charger.o
+diff --git a/drivers/power/supply/idt_mfc_charger.c b/drivers/power/supply/idt_mfc_charger.c
+new file mode 100644
+index 000000000..28f1fa32a
+--- /dev/null
++++ b/drivers/power/supply/idt_mfc_charger.c
+@@ -0,0 +1,278 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * IDT wireless power receiver of the Samsung Galaxy S8 ("MFC")
++ *
++ * The receiver runs on its own firmware and is powered by the pad: it
++ * negotiates with the pad and gives 5 V to the wireless input of the charger
++ * (MAX77865) without any help. This driver reports the pad and what the
++ * receiver measures, and gives the receiver the calibration of this phone for
++ * the pad's foreign object detection, as the vendor kernel does.
++ *
++ * Not done: Samsung's 9 V mode, the magnetic stripe transmitter (MST) in the
++ * same chip, and firmware updates.
++ *
++ * The chip answers on I2C only while it has power, that is on a pad.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/devm-helpers.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++
++#define MFC_REG_CHIP_ID_L		0x00
++#define MFC_REG_FW_MAJOR_L		0x04
++#define MFC_REG_SYS_OP_MODE		0x2b
++#define MFC_OP_MODE_PAD			GENMASK(7, 5)
++#define MFC_PAD_WPC_BASIC		1
++#define MFC_PAD_WPC_ADV			2
++#define MFC_REG_ADC_VOUT_L		0x3c	/* mV */
++#define MFC_REG_ADC_RX_IOUT_L		0x44	/* mA */
++#define MFC_REG_WPC_FOD_0A		0x70
++#define MFC_REG_RPP_SCALE_COEF		0xf0
++
++#define MFC_NUM_FOD			12
++/* the pad pings before it transfers power: let the detect line settle */
++#define MFC_DEBOUNCE_MS			200
++#define MFC_SETUP_TRIES			5
++
++struct idt_mfc {
++	struct device *dev;
++	struct regmap *regmap;
++	struct gpio_desc *det;
++	struct power_supply *psy;
++	struct delayed_work work;
++	bool online;
++	bool have_fod;
++	u8 fod[MFC_NUM_FOD];
++	u32 rpp_scale;
++};
++
++static const struct regmap_config idt_mfc_regmap_config = {
++	.reg_bits = 16,
++	.val_bits = 8,
++	.max_register = 0x15c,
++};
++
++static int idt_mfc_read16(struct idt_mfc *mfc, unsigned int reg)
++{
++	u8 buf[2];
++	int ret;
++
++	ret = regmap_bulk_read(mfc->regmap, reg, buf, sizeof(buf));
++	if (ret)
++		return ret;
++
++	return buf[0] | buf[1] << 8;
++}
++
++static int idt_mfc_setup(struct idt_mfc *mfc)
++{
++	unsigned int id, mode, pad;
++	int fw, i, ret;
++
++	ret = regmap_read(mfc->regmap, MFC_REG_CHIP_ID_L, &id);
++	if (ret)
++		return ret;
++	ret = regmap_read(mfc->regmap, MFC_REG_SYS_OP_MODE, &mode);
++	if (ret)
++		return ret;
++	fw = idt_mfc_read16(mfc, MFC_REG_FW_MAJOR_L);
++	if (fw < 0)
++		return fw;
++
++	pad = FIELD_GET(MFC_OP_MODE_PAD, mode);
++	dev_info(mfc->dev, "on a pad: chip 0x%02x, firmware 0x%04x, mode %u, %d mV\n",
++		 id, fw, pad, idt_mfc_read16(mfc, MFC_REG_ADC_VOUT_L));
++
++	/* the calibration is for Qi pads */
++	if (pad != MFC_PAD_WPC_BASIC && pad != MFC_PAD_WPC_ADV)
++		return 0;
++
++	if (mfc->have_fod) {
++		for (i = 0; i < MFC_NUM_FOD; i++) {
++			ret = regmap_write(mfc->regmap, MFC_REG_WPC_FOD_0A + i,
++					   mfc->fod[i]);
++			if (ret)
++				return ret;
++		}
++	}
++	if (mfc->rpp_scale)
++		return regmap_write(mfc->regmap, MFC_REG_RPP_SCALE_COEF,
++				    mfc->rpp_scale);
++
++	return 0;
++}
++
++static void idt_mfc_work(struct work_struct *work)
++{
++	struct idt_mfc *mfc = container_of(work, struct idt_mfc, work.work);
++	int i, ret = 0, det = gpiod_get_value_cansleep(mfc->det);
++
++	if (det < 0 || !!det == mfc->online)
++		return;
++
++	if (det) {
++		for (i = 0; i < MFC_SETUP_TRIES; i++) {
++			ret = idt_mfc_setup(mfc);
++			if (!ret || !gpiod_get_value_cansleep(mfc->det))
++				break;
++			msleep(200);
++		}
++		/* it charges without the setup as well */
++		if (ret)
++			dev_warn(mfc->dev, "failed to set up the receiver: %d\n", ret);
++	} else {
++		dev_info(mfc->dev, "off the pad\n");
++	}
++
++	WRITE_ONCE(mfc->online, det);
++	power_supply_changed(mfc->psy);
++}
++
++static irqreturn_t idt_mfc_det_irq(int irq, void *data)
++{
++	struct idt_mfc *mfc = data;
++
++	mod_delayed_work(system_percpu_wq, &mfc->work,
++			 msecs_to_jiffies(MFC_DEBOUNCE_MS));
++
++	return IRQ_HANDLED;
++}
++
++static int idt_mfc_get_property(struct power_supply *psy,
++				enum power_supply_property psp,
++				union power_supply_propval *val)
++{
++	struct idt_mfc *mfc = power_supply_get_drvdata(psy);
++	int ret;
++
++	if (psp == POWER_SUPPLY_PROP_ONLINE) {
++		val->intval = READ_ONCE(mfc->online);
++		return 0;
++	}
++
++	/* no power, no answer */
++	if (!READ_ONCE(mfc->online) || gpiod_get_value_cansleep(mfc->det) <= 0)
++		return -ENODATA;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = idt_mfc_read16(mfc, MFC_REG_ADC_VOUT_L);
++		val->intval = ret * 1000;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = idt_mfc_read16(mfc, MFC_REG_ADC_RX_IOUT_L);
++		val->intval = ret * 1000;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	/* taken off the pad meanwhile */
++	return ret < 0 ? -ENODATA : 0;
++}
++
++static const enum power_supply_property idt_mfc_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++};
++
++static const struct power_supply_desc idt_mfc_desc = {
++	.name		= "mfc-wireless",
++	.type		= POWER_SUPPLY_TYPE_WIRELESS,
++	.properties	= idt_mfc_props,
++	.num_properties	= ARRAY_SIZE(idt_mfc_props),
++	.get_property	= idt_mfc_get_property,
++};
++
++static int idt_mfc_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct power_supply_config psy_cfg = { };
++	struct idt_mfc *mfc;
++	int irq, ret;
++
++	mfc = devm_kzalloc(dev, sizeof(*mfc), GFP_KERNEL);
++	if (!mfc)
++		return -ENOMEM;
++
++	mfc->dev = dev;
++	i2c_set_clientdata(client, mfc);
++
++	mfc->regmap = devm_regmap_init_i2c(client, &idt_mfc_regmap_config);
++	if (IS_ERR(mfc->regmap))
++		return dev_err_probe(dev, PTR_ERR(mfc->regmap),
++				     "failed to init regmap\n");
++
++	mfc->det = devm_gpiod_get(dev, "detect", GPIOD_IN);
++	if (IS_ERR(mfc->det))
++		return dev_err_probe(dev, PTR_ERR(mfc->det),
++				     "failed to get the detect line\n");
++
++	mfc->have_fod = !device_property_read_u8_array(dev, "idt,wpc-fod",
++						       mfc->fod, MFC_NUM_FOD);
++	device_property_read_u32(dev, "idt,rpp-scale", &mfc->rpp_scale);
++
++	psy_cfg.drv_data = mfc;
++	psy_cfg.fwnode = dev_fwnode(dev);
++	mfc->psy = devm_power_supply_register(dev, &idt_mfc_desc, &psy_cfg);
++	if (IS_ERR(mfc->psy))
++		return dev_err_probe(dev, PTR_ERR(mfc->psy),
++				     "failed to register power supply\n");
++
++	ret = devm_delayed_work_autocancel(dev, &mfc->work, idt_mfc_work);
++	if (ret)
++		return ret;
++
++	irq = gpiod_to_irq(mfc->det);
++	if (irq < 0)
++		return dev_err_probe(dev, irq, "no interrupt for the detect line\n");
++	ret = devm_request_threaded_irq(dev, irq, NULL, idt_mfc_det_irq,
++					IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING |
++					IRQF_ONESHOT, "wireless-detect", mfc);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to request the detect interrupt\n");
++
++	/* it may have been on a pad all along */
++	schedule_delayed_work(&mfc->work, 0);
++
++	return 0;
++}
++
++static int idt_mfc_resume(struct device *dev)
++{
++	struct idt_mfc *mfc = dev_get_drvdata(dev);
++
++	schedule_delayed_work(&mfc->work, 0);
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(idt_mfc_pm_ops, NULL, idt_mfc_resume);
++
++static const struct of_device_id idt_mfc_of_match[] = {
++	{ .compatible = "idt,mfc-charger" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, idt_mfc_of_match);
++
++static struct i2c_driver idt_mfc_driver = {
++	.driver = {
++		.name = "idt-mfc-charger",
++		.of_match_table = idt_mfc_of_match,
++		.pm = pm_sleep_ptr(&idt_mfc_pm_ops),
++	},
++	.probe = idt_mfc_probe,
++};
++module_i2c_driver(idt_mfc_driver);
++
++MODULE_DESCRIPTION("IDT wireless power receiver of the Samsung Galaxy S8");
++MODULE_LICENSE("GPL");
+-- 
+2.39.5
+

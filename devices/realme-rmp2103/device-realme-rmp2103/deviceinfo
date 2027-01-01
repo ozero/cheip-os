@@ -1,0 +1,36 @@
+# Reference: <https://postmarketos.org/deviceinfo>
+# Please use double quotes only. You can source this file in shell
+# scripts.
+
+deviceinfo_format_version="0"
+deviceinfo_name="realme Pad"
+deviceinfo_manufacturer="realme"
+deviceinfo_codename="realme-rmp2103"
+deviceinfo_year="2021"
+deviceinfo_arch="aarch64"
+
+# Device related
+deviceinfo_chassis="tablet"
+deviceinfo_drm="true"
+deviceinfo_external_storage="true"
+deviceinfo_screen_width="1200"
+deviceinfo_screen_height="2000"
+# RNDIS works on Windows, macOS and Linux hosts without extra drivers.
+deviceinfo_usb_network_function="rndis.usb0"
+
+# Boot image: MediaTek lk wants bootopt and the MTK addresses (tested in E11..E70).
+# The board DTB is installed by linux-realme-rmp2103 at /boot/dtbs/mediatek/.
+deviceinfo_bootimg_custom_args="--header_version 2 --dtb /boot/dtbs/mediatek/mt6768-realme-rmp2103.dtb"
+deviceinfo_generate_bootimg="true"
+
+# Bootloader related
+deviceinfo_flash_method="fastboot"
+deviceinfo_flash_kernel_on_update="true"
+deviceinfo_flash_offset_base="0x40000000"
+deviceinfo_flash_offset_kernel="0x00080000"
+deviceinfo_flash_offset_ramdisk="0x07c80000"
+deviceinfo_flash_offset_second="0x00f00000"
+deviceinfo_flash_offset_tags="0x0bc80000"
+deviceinfo_flash_offset_dtb="0x0bc80000"
+deviceinfo_flash_pagesize="2048"
+deviceinfo_flash_sparse="true"

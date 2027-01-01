@@ -766,6 +766,9 @@ pub fn brightness() -> Option<f32> {
 
 /// Spegne o riaccende il pannello (bl_power: 0 acceso, 4 spento)
 pub fn set_screen(on: bool) {
+    if on {
+        notif_light(false);
+    }
     if let Some(d) = backlight_dir() {
         let _ = fs::write(d.join("bl_power"), if on { "0" } else { "4" });
     }
@@ -780,6 +783,24 @@ pub fn set_key_lights(on: bool) {
         if n.contains("touchkey") || n.contains("button-backlight") || n.ends_with("kbd_backlight") {
             let max = read_trim(d.join("max_brightness")).unwrap_or_else(|| "1".into());
             let _ = fs::write(d.join("brightness"), if on { max } else { "0".into() });
+        }
+    }
+}
+
+/// The light for notifications: the LED the kernel calls a status or an
+/// indicator one. Of several colours blue, red and green tell about charging
+pub fn notif_led() -> Option<String> {
+    let names = class_dirs("leds").into_iter().filter_map(|d| Some(d.file_name()?.to_str()?.to_string()));
+    names.filter(|n| n.ends_with(":status") || n.ends_with(":indicator")).min_by_key(|n| !n.starts_with("blue"))
+}
+
+/// Blinks until the screen comes on. The kernel does the blinking (the helper
+/// sets it up), so nothing stays awake for it
+pub fn notif_light(on: bool) {
+    static LIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LIT.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+        if let Some(led) = notif_led() {
+            std::thread::spawn(move || helper(&["blink", &led, if on { "on" } else { "off" }]));
         }
     }
 }
@@ -817,6 +838,14 @@ pub fn helper(args: &[&str]) -> bool {
     let mut full = vec!["/usr/libexec/cheip/cheip-helper"];
     full.extend_from_slice(args);
     run("doas", &full)
+}
+
+/// A phone with less than about 1.8 GB for everything
+pub fn low_ram() -> bool {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok()))
+        .is_some_and(|kb| kb < 1_800_000)
 }
 
 /// A marker file of Cheip OS in /var/lib/cheip, set or cleared. The shell
@@ -1196,14 +1225,26 @@ pub fn waydroid_running() -> bool {
 /// (pacchetto, nome, percorso icona)
 /// Packages that come with the Android image (LineageOS for Waydroid)
 pub fn is_android_system_app(pkg: &str) -> bool {
-    const PREFIXES: [&str; 6] = ["com.android.", "org.lineageos.", "android.", "com.google.android.", "org.codeaurora.", "com.qualcomm."];
-    PREFIXES.iter().any(|p| pkg.starts_with(p))
+    const PREFIXES: [&str; 5] = ["com.android.", "org.lineageos.", "android.", "org.codeaurora.", "com.qualcomm."];
+    // Google's apps are not in the image: someone installed them (YouTube
+    // from Aurora Store), so they belong on the home. Only the services under
+    // them are nothing to open. Chrome has a name like Android's own
+    const SERVICES: [&str; 2] = ["com.google.android.gms", "com.google.android.gsf"];
+    SERVICES.contains(&pkg) || (pkg != "com.android.chrome" && PREFIXES.iter().any(|p| pkg.starts_with(p)))
+}
+
+fn android_apps_dir() -> Option<PathBuf> {
+    Some(Path::new(&std::env::var_os("HOME")?).join(".local/share/applications"))
+}
+
+/// Changes when an Android app is installed, updated or removed, whoever did it
+pub fn android_apps_stamp() -> Option<std::time::SystemTime> {
+    fs::metadata(android_apps_dir()?).ok()?.modified().ok()
 }
 
 pub fn android_apps() -> Vec<(String, String, Option<PathBuf>)> {
     let mut out = Vec::new();
-    let Some(home) = std::env::var_os("HOME") else { return out };
-    let dir = Path::new(&home).join(".local/share/applications");
+    let Some(dir) = android_apps_dir() else { return out };
     if let Ok(it) = fs::read_dir(dir) {
         for e in it.flatten() {
             let fname = e.file_name().to_string_lossy().to_string();
@@ -1502,6 +1543,37 @@ pub fn fastest_policy_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/sys/devices/system/cpu/cpu0/cpufreq"))
 }
 
+/// TAS2552 loudspeaker amplifier (Nokia Lumia 930/1520): "Loudspeaker Volume"
+/// raw 0..31 = -7..+24 dB (full TAS2552 PGA range), with a separate
+/// "Loudspeaker Mute" control giving real silence at 0. `None` on cards
+/// without this amplifier.
+fn loudspeaker_amp() -> Option<u32> {
+    let out = Command::new("amixer").args(["cget", "name=Loudspeaker Volume"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_cget_int(&String::from_utf8_lossy(&out.stdout)).map(|v| v.clamp(0, 31) as u32)
+}
+
+fn loudspeaker_muted() -> Option<bool> {
+    let out = Command::new("amixer").args(["cget", "name=Loudspeaker Mute"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_cget_switch(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// True when the sound card exposes the softvol "Master" (the Lumia
+/// loudspeaker slider, with the TAS2552 PGA kept fixed at +15 dB)
+fn has_master_control(names: &[String]) -> bool {
+    names.iter().any(|n| n == "Master")
+}
+
+/// Fallback TAS2552 PGA gain 0..22 (+15 dB top) when there is no "Master"
+fn tas_fallback_raw(v: f32) -> u32 {
+    (v.clamp(0.0, 1.0) * 22.0).round().clamp(0.0, 22.0) as u32
+}
+
 /// Volume ALSA 0..1 (la shell gira fuori dalla sessione utente, niente PipeWire)
 pub fn volume() -> Option<f32> {
     // the codec sits at the top under a volume before the mix: nothing to
@@ -1509,13 +1581,28 @@ pub fn volume() -> Option<f32> {
     if soft_volume() {
         return None;
     }
+    if let Some(raw) = loudspeaker_amp() {
+        if mixer_controls().is_some_and(|names| has_master_control(&names)) {
+            if let Ok(out) = Command::new("amixer").args(["-M", "get", "Master"]).output() {
+                if out.status.success() {
+                    if let Some(v) = parse_volume(&String::from_utf8_lossy(&out.stdout)) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        if loudspeaker_muted().unwrap_or(false) {
+            return Some(0.0);
+        }
+        return Some(raw as f32 / 31.0);
+    }
     let names = mixer_controls()?;
     let ctl = pick_control(&names)?;
     if ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital") {
         // Codec digital gain (WCD9306/9302): read in dB from RX1, the slider
         // maps -40..0 dB (the summed speaker path runs 6 dB lower)
         let out = Command::new("amixer").args(["get", "RX1 Digital"]).output().ok()?;
-        return parse_db(&String::from_utf8_lossy(&out.stdout)).map(|db| db_to_level(db - HP_TOP_DB as f32));
+        return parse_db(&String::from_utf8_lossy(&out.stdout)).map(|db| db_to_level(db - hp_top_db() as f32));
     }
     if is_speaker_digital_pair(&names, &ctl) {
         if let Ok(out) = Command::new("amixer").args(["-M", "get", "Digital"]).output() {
@@ -1570,6 +1657,28 @@ pub fn parse_volume(s: &str) -> Option<f32> {
     s[start + 1..end].parse::<f32>().ok().map(|v| v / 100.0)
 }
 
+/// `amixer cget` value line (": values=22")
+pub fn parse_cget_int(s: &str) -> Option<i64> {
+    s.lines()
+        .find_map(|l| l.trim_start().strip_prefix(": values="))
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse().ok())
+}
+
+/// `amixer cget` boolean value line (": values=on" / "off")
+pub fn parse_cget_switch(s: &str) -> Option<bool> {
+    let v = s
+        .lines()
+        .find_map(|l| l.trim_start().strip_prefix(": values="))?
+        .split_whitespace()
+        .next()?;
+    match v {
+        "on" | "1" => Some(true),
+        "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 /// "[-20.00dB]" in amixer output
 pub fn parse_db(s: &str) -> Option<f32> {
     let end = s.find("dB]")?;
@@ -1590,8 +1699,11 @@ pub fn db_to_level(db: f32) -> f32 {
 
 /// The top of the slider on the codec: below 0 dB, because the speaker and
 /// the headphone amplifiers distorted at full level (music crackled, 05/12).
-/// The speaker sums both channels, so it sits lower again
-const HP_TOP_DB: i32 = -4;
+/// A device whose amplifiers stay clean says so in its shell.env
+/// (CHEIP_HP_TOP_DB=0). The speaker sums both channels, so it sits lower again
+fn hp_top_db() -> i32 {
+    std::env::var("CHEIP_HP_TOP_DB").ok().and_then(|v| v.parse().ok()).unwrap_or(-4).min(0)
+}
 const SPK_TOP_DB: i32 = -12;
 
 /// The output's volume goes in dB (Lumia codec) rather than in percent:
@@ -1675,12 +1787,37 @@ fn set_soft_volume(v: f32) {
 }
 
 pub fn set_volume(v: f32) {
+    let v = v.clamp(0.0, 1.0);
     LAST_VOLUME.store(v.to_bits(), Ordering::Relaxed);
     if soft_volume() {
         set_soft_volume(v);
         return;
     }
-    let Some(names) = mixer_controls() else { return };
+    let amp = loudspeaker_amp();
+    let names = mixer_controls();
+    let has_master = names.as_ref().is_some_and(|n| has_master_control(n));
+    if let Some(amp) = amp {
+        if has_master {
+            // The Lumia 930 loudspeaker is the TAS2552 on SEC_MI2S_RX: keep
+            // its PGA fixed at Windows' +15 dB (raw 22), unmuted. The slider
+            // drives the "Master" softvol instead, so the amp adds no delay
+            // or AGC and cannot distort. Only write when it differs.
+            if amp != 22 {
+                run("amixer", &["-q", "cset", "name=Loudspeaker Volume", "22"]);
+            }
+            if loudspeaker_muted() == Some(true) {
+                run("amixer", &["-q", "cset", "name=Loudspeaker Mute", "0"]);
+            }
+        } else {
+            // No "Master" softvol (older device package): safe fallback on
+            // the TAS2552 PGA, capped at +15 dB (raw 22) instead of 31
+            let raw = tas_fallback_raw(v);
+            let muted = if v <= 0.001 { "1" } else { "0" };
+            run("amixer", &["-q", "cset", "name=Loudspeaker Volume", &raw.to_string()]);
+            run("amixer", &["-q", "cset", "name=Loudspeaker Mute", muted]);
+        }
+    }
+    let Some(names) = names else { return };
     let Some(ctl) = pick_control(&names) else { return };
     let codec = ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital");
     CODEC_DB.store(codec, std::sync::atomic::Ordering::Relaxed);
@@ -1689,7 +1826,7 @@ pub fn set_volume(v: f32) {
         // earpiece (RX1, RX2) together, so the level does not jump when the
         // output changes. The speaker sums both channels: 6 dB less there
         let raw = level_to_db(v);
-        let d = if raw <= -84 { -84 } else { raw + HP_TOP_DB };
+        let d = if raw <= -84 { -84 } else { raw + hp_top_db() };
         let spk = if raw <= -84 { -84 } else { raw + SPK_TOP_DB };
         let spk_ctl = if ctl.starts_with("RX4") { "RX4 Digital" } else { "RX3 Digital" };
         // "--": a level like -16dB was read as options and amixer refused
@@ -1819,6 +1956,11 @@ pub fn asound_mark(bt: Option<&str>) -> String {
         Some(mac) => format!("# Cheip OS: sound goes to Bluetooth {mac}"),
         None => "# Cheip OS: sound goes to the phone, v3".into(),
     }
+}
+
+/// The sound goes to Bluetooth headphones
+pub fn bt_route() -> bool {
+    fs::read_to_string(ASOUND_CONF).is_ok_and(|c| c.starts_with("# Cheip OS: sound goes to Bluetooth"))
 }
 
 /// ALSA "default" for every app: the Bluetooth headphones when connected
@@ -1984,14 +2126,26 @@ pub fn country_of(table: &str, tz: &str) -> Option<String> {
 }
 
 pub fn timezone() -> String {
-    fs::read_link("/etc/localtime")
-        .ok()
-        .and_then(|p| p.to_str().and_then(|s| s.split("zoneinfo/").nth(1)).map(|s| s.to_string()))
-        .unwrap_or_else(|| "Europe/Rome".into())
+    timezone_set().unwrap_or_else(|| "Europe/Rome".into())
+}
+
+/// The phone's time zone by name, None when there is none
+pub fn timezone_set() -> Option<String> {
+    fs::read_link("/etc/localtime").ok().and_then(|p| p.to_str().and_then(|s| s.split("zoneinfo/").nth(1)).map(|s| s.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn android_apps_someone_installed() {
+        for p in ["com.android.settings", "org.lineageos.eleven", "com.google.android.gms"] {
+            assert!(is_android_system_app(p), "{p}");
+        }
+        for p in ["com.aurora.store", "com.google.android.youtube", "com.android.chrome"] {
+            assert!(!is_android_system_app(p), "{p}");
+        }
+    }
+
     #[test]
     fn tablet_words() {
         TABLET.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2126,6 +2280,25 @@ mod tests {
     fn volume_parse() {
         let s = "Simple mixer control 'Master',0\n  Mono: Playback 42 [65%] [on]";
         assert_eq!(parse_volume(s), Some(0.65));
+    }
+
+    #[test]
+    fn tas_volume_helpers() {
+        assert!(has_master_control(&["Mic".into(), "Master".into()]));
+        assert!(!has_master_control(&["Master Playback".into(), "PCM".into()]));
+        assert_eq!(tas_fallback_raw(0.0), 0);
+        assert_eq!(tas_fallback_raw(0.5), 11);
+        assert_eq!(tas_fallback_raw(1.0), 22);
+        assert_eq!(tas_fallback_raw(2.0), 22);
+    }
+
+    #[test]
+    fn cget_parse() {
+        assert_eq!(parse_cget_int("numid=14,iface=MIXER,name='Loudspeaker Volume'\n  ; type=INTEGER\n  : values=22\n"), Some(22));
+        assert_eq!(parse_cget_switch("  : values=on\n"), Some(true));
+        assert_eq!(parse_cget_switch("  : values=off\n"), Some(false));
+        assert_eq!(parse_cget_switch("  : values=1\n"), Some(true));
+        assert_eq!(parse_cget_int("no value"), None);
     }
 
     #[test]

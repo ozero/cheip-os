@@ -1,0 +1,41 @@
+# postmarketOS device package for the Nokia Lumia 930 (nokia-martini)
+maintainer="Cheip OS Lumia 930 port"
+pkgname=device-nokia-martini
+pkgver=1
+pkgrel=0
+pkgdesc="Nokia Lumia 930 (RM-1045, MSM8974)"
+url="https://postmarketos.org"
+arch="armv7"
+license="MIT"
+depends="
+	firmware-qcom-adreno-a330
+	linux-postmarketos-qcom-msm8974
+	mkbootimg
+	postmarketos-base
+	soc-qcom-msm8974
+"
+makedepends="devicepkg-dev"
+source="
+	30-gpu-a330-firmware.files
+	deviceinfo
+	kernel-cmdline.conf
+	modules-initfs
+"
+options="!check !archcheck"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+	install -Dm644 "$srcdir"/30-gpu-a330-firmware.files \
+		"$pkgdir"/usr/share/mkinitfs/files/30-gpu-a330-firmware.files
+}
+
+sha512sums="
+aea50e283c8936c389e64777e63e7c1ada2021c7bf01ed7faf95fc7fb9c47319123c4b547e9d31d2bb1e6a3df33ba19fbbadaddeb13bad1f7aae722d7d969e99  30-gpu-a330-firmware.files
+5b9031cef4be0a84e659ea4d1858227412844dcc188a23f367ab224ecd7c9599d957cfef2e5ff4ab55ff5dea9639e1a27c5d17d59981fa4ff07e9f0e260c78d3  deviceinfo
+3e5d5b3a9b7772d98a92114dd4fcdc07b0a1ff5fdc501f84cdefef2ff949d7a036fcd5fa4d158ae11832d04dbfab6c704a9475edf407fc4ee75c491d79f53e67  kernel-cmdline.conf
+bafd673086258f0f1a3d2e72b000893bc894c88ce3b9edfe067e372d8bc8edec9aa4d5819c676857d20384089738c50e683fd2c94ad9a5d92ee5d766470c51d8  modules-initfs
+"

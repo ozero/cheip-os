@@ -6,7 +6,7 @@
   "ram": "1.5 GB",
   "status": "port",
   "maintainer": "Kyoto-v1",
-  "tested": "0.6.40",
+  "tested": "0.6.46",
   "works": [
     "display",
     "touch",

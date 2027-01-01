@@ -1,0 +1,195 @@
+From 44c656d93e5b7530c56866c42f1f9dbf9116ccf6 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 20:58:43 +0100
+Subject: [PATCH] drm/sysfb: simpledrm: support interconnect paths;
+ mondrianwifi: own simplefb + reboot modes
+
+Without a driver for the display controller nobody votes for the
+MDP -> DDR path, so the interconnect sync_state drops it and the
+bootloader splash underflows (solid blue screen). Let simpledrm vote
+peak bandwidth on the paths listed in an "interconnects" property and
+describe the SM-T320 boot framebuffer in the DT (lk2nd.pass-simplefb
+cannot carry the property). Also add the msm8974 restart reasons so
+"reboot recovery" reaches lk2nd on the RECOVERY partition.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../qcom-apq8074-samsung-mondrianwifi.dts     | 40 ++++++++++
+ drivers/gpu/drm/sysfb/simpledrm.c             | 78 +++++++++++++++++++
+ 2 files changed, 118 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index e8f7c220f..cb0b91827 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -44,10 +44,38 @@ aliases {
+ 	};
+ 
+ 	chosen {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
+ 		stdout-path = "serial0:115200n8";
++
++		/*
++		 * Boot splash left running by the Samsung bootloader (dual-DSI,
++		 * video mode). Described here instead of via lk2nd.pass-simplefb
++		 * so the MDP -> DDR path can be voted for: without a vote the
++		 * interconnect sync_state drops it and scanout underflows (solid
++		 * blue screen).
++		 */
++		framebuffer@3200000 {
++			compatible = "simple-framebuffer";
++			reg = <0x03200000 (1600 * 2560 * 3)>;
++			memory-region = <&cont_splash_mem>;
++			width = <1600>;
++			height = <2560>;
++			stride = <(1600 * 3)>;
++			format = "r8g8b8";
++
++			interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 &bimc BIMC_SLV_EBI_CH0>;
++		};
+ 	};
+ 
+ 	reserved-memory {
++		cont_splash_mem: memory@3200000 {
++			reg = <0x03200000 (1600 * 2560 * 3)>;
++			no-map;
++		};
++
+ 		/*
+ 		 * The downstream kernel removes these ranges from memory on
+ 		 * Samsung APQ8074 devices (qcom,memblock-remove). They are not
+@@ -461,6 +489,18 @@ &sdhc_2 {
+ 	status = "okay";
+ };
+ 
++/*
++ * Same restart reasons as the other msm8974 boards; Samsung's aboot boots
++ * the RECOVERY partition for 0x77665502 ("reboot recovery").
++ */
++&imem {
++	reboot-mode {
++		mode-normal = <0x77665501>;
++		mode-bootloader = <0x77665500>;
++		mode-recovery = <0x77665502>;
++	};
++};
++
+ &pm8941_gpios {
+ 	gpio_keys_active_pin: gpio-keys-active-state {
+ 		pins = "gpio2", "gpio3", "gpio5", "gpio31";
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index a1c311933..71b83cb3e 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -2,6 +2,7 @@
+ 
+ #include <linux/aperture.h>
+ #include <linux/clk.h>
++#include <linux/interconnect.h>
+ #include <linux/of_clk.h>
+ #include <linux/minmax.h>
+ #include <linux/of_address.h>
+@@ -225,6 +226,11 @@ struct simpledrm_device {
+ 	struct device **pwr_dom_devs;
+ 	struct device_link **pwr_dom_links;
+ #endif
++	/* interconnects */
++#if defined CONFIG_OF && defined CONFIG_INTERCONNECT
++	unsigned int icc_count;
++	struct icc_path **icc_paths;
++#endif
+ 
+ 	/* modesetting */
+ 	u32 formats[DRM_SYSFB_PLANE_NFORMATS(1)];
+@@ -547,6 +553,75 @@ static int simpledrm_device_attach_genpd(struct simpledrm_device *sdev)
+ }
+ #endif
+ 
++#if defined CONFIG_OF && defined CONFIG_INTERCONNECT
++/*
++ * Interconnect handling
++ *
++ * The display controller that scans out the framebuffer needs memory
++ * bandwidth. Without a vote the interconnect provider drops the unused
++ * paths in its sync_state() callback and the scanout underflows. Vote
++ * maximum peak bandwidth on every path in the "interconnects" property
++ * for as long as the device is bound.
++ */
++static void simpledrm_device_release_icc(void *res)
++{
++	struct simpledrm_device *sdev = res;
++	unsigned int i;
++
++	for (i = 0; i < sdev->icc_count; ++i)
++		icc_put(sdev->icc_paths[i]);
++}
++
++static int simpledrm_device_init_icc(struct simpledrm_device *sdev)
++{
++	struct drm_device *dev = &sdev->sysfb.dev;
++	struct device_node *of_node = dev->dev->of_node;
++	struct icc_path *path;
++	unsigned int i;
++	int count, ret;
++
++	count = of_count_phandle_with_args(of_node, "interconnects",
++					   "#interconnect-cells");
++	if (count < 0)
++		return 0;
++
++	/* Two phandles (source and destination) per path */
++	count /= 2;
++	sdev->icc_paths = drmm_kcalloc(dev, count, sizeof(*sdev->icc_paths),
++				       GFP_KERNEL);
++	if (!sdev->icc_paths)
++		return -ENOMEM;
++
++	for (i = 0; i < count; ++i) {
++		path = of_icc_get_by_index(dev->dev, i);
++		if (IS_ERR(path)) {
++			ret = dev_err_probe(dev->dev, PTR_ERR(path),
++					    "failed to get interconnect path %u\n", i);
++			goto err;
++		}
++		sdev->icc_paths[i] = path;
++		sdev->icc_count++;
++
++		ret = icc_set_bw(path, 0, UINT_MAX);
++		if (ret) {
++			drm_err(dev, "failed to set bandwidth on path %u: %d\n", i, ret);
++			goto err;
++		}
++	}
++
++	return devm_add_action_or_reset(dev->dev, simpledrm_device_release_icc, sdev);
++
++err:
++	simpledrm_device_release_icc(sdev);
++	return ret;
++}
++#else
++static int simpledrm_device_init_icc(struct simpledrm_device *sdev)
++{
++	return 0;
++}
++#endif
++
+ /*
+  * Modesetting
+  */
+@@ -633,6 +708,9 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 	ret = simpledrm_device_attach_genpd(sdev);
++	if (ret)
++		return ERR_PTR(ret);
++	ret = simpledrm_device_init_icc(sdev);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 
+-- 
+2.56.1
+

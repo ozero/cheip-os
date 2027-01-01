@@ -2,6 +2,7 @@
 # Galaxy Tab 3 10.1 Wi-Fi: fix the archived postmarketOS kernel package so
 # it builds again. Run by the Port images workflow, or by hand:
 #   sh devices/samsung-santos10wifi/build/prepare-aports.sh "$(pmbootstrap config aports)" "$PWD"
+# (postmarketos-ui-cheip must already be in pmaports, under cheip/)
 #
 # - The kernel source repo of the pmOS port (github.com/dpdudek) is gone.
 #   The same commit is in github.com/santos10-dev; its tarball has the same
@@ -12,6 +13,12 @@ A=$1
 REPO=${2:-$(cd "$(dirname "$0")/../../.." && pwd)}
 K=$(dirname "$(ls "$A"/device/*/linux-samsung-santos10wifi/APKBUILD | head -n 1)")
 [ -d "$K" ] || { echo "linux-samsung-santos10wifi not found in $A" >&2; exit 1; }
+
+# The checksums below make pmbootstrap's native chroot, for the channel of
+# the device and UI set at that moment: they are set first, or a fresh
+# pmbootstrap makes it for systemd-edge and later refuses it on edge
+pmbootstrap config device samsung-santos10wifi
+pmbootstrap config ui cheip
 
 sed -i 's#https://github.com/dpdudek/#https://github.com/santos10-dev/#' "$K/APKBUILD"
 

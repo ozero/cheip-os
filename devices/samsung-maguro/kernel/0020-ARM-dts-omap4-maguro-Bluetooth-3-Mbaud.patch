@@ -1,0 +1,21 @@
+From: port <port@localhost>
+Subject: [PATCH] ARM: dts: omap4: maguro: run the Bluetooth UART at 3 Mbaud
+
+Without max-speed hci_bcm keeps the BCM4330 at 115200 baud, about 11 KB/s:
+devices pair, but A2DP audio does not fit and playback times out. Android
+used 3000000 on this phone.
+
+---
+diff --git a/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts b/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
+index d6142ed..a8acf73 100644
+--- a/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
++++ b/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
+@@ -567,6 +567,8 @@
+ 	/* Broadcom BCM4330 Bluetooth, vendor UART2 (4-wire). */
+ 	bluetooth: bluetooth {
+ 		compatible = "brcm,bcm4330-bt";
++		/* without it the link stays at 115200 baud: too slow for music */
++		max-speed = <3000000>;
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&bluetooth_pins>;
+ 		shutdown-gpios = <&gpio4 7 GPIO_ACTIVE_HIGH>;		/* BT_EN, GPIO 103 */

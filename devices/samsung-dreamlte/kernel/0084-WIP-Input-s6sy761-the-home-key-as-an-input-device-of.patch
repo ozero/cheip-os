@@ -1,0 +1,68 @@
+From dc6030fe9e0cdff4136809818c4e660b92b87e9a Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 19:54:25 +0000
+Subject: [PATCH] WIP: Input: s6sy761: the home key as an input device of its
+ own
+
+Userspace that sorts input devices by their keys (Cheip OS does) took the
+touchscreen for a keypad: touches did not count as activity and the screen
+went off 30 s after the last key press, in the middle of use.
+---
+ drivers/input/touchscreen/s6sy761.c | 26 +++++++++++++++++++++-----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/input/touchscreen/s6sy761.c b/drivers/input/touchscreen/s6sy761.c
+index 855e6b1fc..d29780e24 100644
+--- a/drivers/input/touchscreen/s6sy761.c
++++ b/drivers/input/touchscreen/s6sy761.c
+@@ -116,6 +116,7 @@ struct s6sy761_data {
+ 	struct i2c_client *client;
+ 	struct regulator_bulk_data regulators[2];
+ 	struct input_dev *input;
++	struct input_dev *home_key;
+ 	struct touchscreen_properties prop;
+ 
+ 	u8 data[S6SY761_EVENT_SIZE * S6SY761_EVENT_COUNT];
+@@ -231,10 +232,10 @@ static void s6sy761_handle_events(struct s6sy761_data *sdata, u8 n_events)
+ 			    ((event[0] >> 2) & 0xf) == S6SY761_STYPE_SPONGE_INFO &&
+ 			    event[1] == S6SY761_SPONGE_FORCE_KEY) {
+ 				if (event[2] & S6SY761_FORCE_TOUCHED)
+-					input_report_key(sdata->input, KEY_HOMEPAGE, 1);
++					input_report_key(sdata->home_key, KEY_HOMEPAGE, 1);
+ 				else if (event[2] & S6SY761_FORCE_RELEASED)
+-					input_report_key(sdata->input, KEY_HOMEPAGE, 0);
+-				input_sync(sdata->input);
++					input_report_key(sdata->home_key, KEY_HOMEPAGE, 0);
++				input_sync(sdata->home_key);
+ 			}
+ 			break;
+ 
+@@ -512,8 +513,23 @@ static int s6sy761_probe(struct i2c_client *client)
+ 
+ 	sdata->force_key = device_property_read_bool(&client->dev,
+ 						      "samsung,force-home-key");
+-	if (sdata->force_key)
+-		input_set_capability(sdata->input, EV_KEY, KEY_HOMEPAGE);
++	if (sdata->force_key) {
++		/*
++		 * A device of its own: userspace takes a touchscreen that has
++		 * keys for a keypad and does not count touches as activity.
++		 */
++		sdata->home_key = devm_input_allocate_device(&client->dev);
++		if (!sdata->home_key)
++			return -ENOMEM;
++
++		sdata->home_key->name = "s6sy761 home key";
++		sdata->home_key->id.bustype = BUS_I2C;
++		input_set_capability(sdata->home_key, EV_KEY, KEY_HOMEPAGE);
++
++		err = input_register_device(sdata->home_key);
++		if (err)
++			return err;
++	}
+ 
+ 	touchscreen_parse_properties(sdata->input, true, &sdata->prop);
+ 
+-- 
+2.39.5
+

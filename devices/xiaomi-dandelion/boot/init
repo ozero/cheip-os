@@ -1,0 +1,31 @@
+#!/bin/busybox sh
+# Redmi 9A: find userdata, mount it, start the system on it. Nothing else: no shell, no login.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+# the kernel does not feed the hardware watchdog: a hang before this point restarts the phone
+[ -c /dev/watchdog ] && watchdog -T 30 -t 5 /dev/watchdog
+
+# USB network (CDC-ECM), 10.90.0.1 on the phone: the way in when Wi-Fi is not set up yet (ssh, if installed)
+mount -t configfs none /sys/kernel/config
+G=/sys/kernel/config/usb_gadget/g1
+mkdir -p $G/strings/0x409 $G/functions/ecm.usb0 $G/configs/c.1/strings/0x409
+echo 0x1d6b > $G/idVendor; echo 0x0104 > $G/idProduct
+echo Xiaomi > $G/strings/0x409/manufacturer; echo "Redmi 9A" > $G/strings/0x409/product
+echo ECM > $G/configs/c.1/strings/0x409/configuration
+echo 02:90:00:00:01:01 > $G/functions/ecm.usb0/dev_addr; echo 02:90:00:00:01:02 > $G/functions/ecm.usb0/host_addr
+ln -s $G/functions/ecm.usb0 $G/configs/c.1/
+
+part() { for u in /sys/class/block/*/uevent; do grep -q "^PARTNAME=$1\$" $u && sed -n 's/^DEVNAME=//p' $u; done; }
+i=0; while [ -z "$(part userdata)" ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+i=0; while [ -z "$(ls /sys/class/udc)" ] && [ $i -lt 15 ]; do sleep 0.2; i=$((i+1)); done
+ls /sys/class/udc | head -n 1 > $G/UDC && ifconfig usb0 10.90.0.1 netmask 255.255.255.0 up
+
+mkdir -p /newroot
+if mount -t ext4 -o noatime "/dev/$(part userdata)" /newroot && [ -x /newroot/sbin/init ]; then
+	killall watchdog 2>/dev/null
+	umount /sys/kernel/config; umount /proc; umount /sys; mount --move /dev /newroot/dev
+	exec switch_root /newroot /sbin/init
+fi
+echo "no system on userdata" > /dev/kmsg
+while true; do sleep 3600; done

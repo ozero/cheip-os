@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""Headphone jack of the Nokia Lumia 930 (nokia-martini): switch between the
+TAS2552 loudspeaker (SEC_MI2S_RX) and the WCD9320 headphone output
+(SLIMBUS_0_RX).  The ASoC jack core already turns the Headphones pin on and
+off; this script switches the QDSP6 routing and the loudspeaker pin.
+
+Like ef65s-jack-watch on the Pantech, it watches the "Lumia930-Q6 Headphone
+Jack" input device for EV_SW / SW_HEADPHONE_INSERT (2).
+"""
+import glob
+import os
+import struct
+import subprocess
+import sys
+
+CARD = "0"
+SPEAKER_ROUTE = "SEC_MI2S_RX Audio Mixer MultiMedia1"
+HEADPHONE_ROUTE = "SLIMBUS_0_RX Audio Mixer MultiMedia1"
+
+
+def amixer(*args):
+    return subprocess.run(["amixer", "-q", "-c", CARD, *args],
+                          capture_output=True, text=True)
+
+
+def cset(name, value):
+    amixer("cset", f"name={name}", str(value))
+
+
+def set_route(headphones):
+    if headphones:
+        cset(SPEAKER_ROUTE, 0)
+        cset("Loudspeaker Switch", 0)
+        cset(HEADPHONE_ROUTE, 1)
+        cset("Headphones Switch", 1)
+    else:
+        cset(HEADPHONE_ROUTE, 0)
+        cset("Headphones Switch", 0)
+        cset(SPEAKER_ROUTE, 1)
+        cset("Loudspeaker Switch", 1)
+
+
+def get_jack_state():
+    out = amixer("cget", "iface=CARD,name=Headphones Jack")
+    return ": values=on" in out.stdout
+
+
+def find_jack_evdev():
+    for namep in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        try:
+            if "Headphone Jack" in open(namep).read():
+                ev = namep.split("/")[4]
+                return f"/dev/input/{ev}"
+        except OSError:
+            pass
+    return None
+
+
+if len(sys.argv) == 3 and sys.argv[1] == "--route":
+    # manual test hook: --route 1 switches to headphones, --route 0 to the
+    # loudspeaker
+    set_route(sys.argv[2] == "1")
+    raise SystemExit(0)
+
+set_route(get_jack_state())
+evpath = find_jack_evdev()
+if not evpath:
+    raise SystemExit(0)
+
+# struct input_event on 32-bit armv7:
+# sec(u32), usec(u32), type(u16), code(u16), value(i32) = 16 bytes
+fd = os.open(evpath, os.O_RDONLY)
+while True:
+    buf = os.read(fd, 16)
+    if len(buf) < 16:
+        break
+    _, _, ev_type, code, val = struct.unpack("<IIHHi", buf)
+    if ev_type == 5 and code == 2:  # EV_SW, SW_HEADPHONE_INSERT
+        set_route(bool(val))

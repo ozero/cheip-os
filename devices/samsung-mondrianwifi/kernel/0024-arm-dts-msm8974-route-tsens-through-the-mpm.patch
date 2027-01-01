@@ -1,0 +1,45 @@
+From 33f9c3f267dd5a14c6ab14f88b27d015fde80dad Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:06 +0100
+Subject: [PATCH 24/46] arm dts msm8974 route tsens through the mpm
+
+Taken from MahanHD/postmarketos-amami patches/0074-arm-dts-msm8974-route-tsens-through-the-mpm.patch (Xperia Z1 Compact, msm8974).
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 65b6ff0c0..edb8cbc1c 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -1446,7 +1446,26 @@ tsens: thermal-sensor@fc4a9000 {
+ 					   "s9_p1_backup", "s9_p2_backup",
+ 					   "s10_p1_backup", "s10_p2_backup";
+ 			#qcom,sensors = <11>;
+-			interrupts = <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>;
++			/*
++			 * Routed through the MPM rather than straight to the
++			 * GIC, on pin 2, which is where downstream has this
++			 * interrupt too.
++			 *
++			 * The MPM is a hierarchical domain that forwards to the
++			 * GIC, so this is transparent while the SoC is awake -
++			 * it is only when the APSS collapses that the pin
++			 * matters, because the MPM is the only thing still
++			 * watching. Nothing else changes: the parent is still
++			 * GIC_SPI 184, which pin 2 maps to.
++			 *
++			 * tsens is deliberately the first interrupt moved over.
++			 * It exercises the domain while being harmless if the
++			 * routing is wrong - losing it degrades thermal trip
++			 * points, where getting the SPMI arbiter wrong would
++			 * take the PMIC, the charger and the USB extcon with
++			 * it, and leave the phone needing fastboot.
++			 */
++			interrupts-extended = <&mpm 2 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "uplow";
+ 			#thermal-sensor-cells = <1>;
+ 		};
+-- 
+2.56.1
+

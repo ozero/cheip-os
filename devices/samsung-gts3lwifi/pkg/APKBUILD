@@ -1,0 +1,60 @@
+# Device fixes for Cheip OS on the Samsung Galaxy Tab S3 (SM-T820 / SM-T825)
+pkgname=cheip-device-samsung-gts3lwifi
+pkgver=0.1
+pkgrel=0
+pkgdesc="Cheip OS: Samsung Galaxy Tab S3 (samsung-gts3lwifi) device fixes and OpenRC helpers"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell device-samsung-gts3lwifi-openrc libcamera-gstreamer"
+options="!check"
+install="$pkgname.post-install"
+source="
+	shell.env
+	gts3-battery-scale.initd
+	gts3-clock.initd
+	gts3-recovery-done.initd
+	gts3-charger.initd
+	gts3-cpu-governor.initd
+	gts3-audio-user.initd
+	gts3-gnome-keyring-cleanup
+	gts3-touch-resume
+	imx258.yaml
+	s5k5e3.yaml
+"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+
+	# OpenRC counterparts for the systemd units of device-samsung-gts3lwifi
+	install -Dm755 "$srcdir"/gts3-battery-scale.initd "$pkgdir"/etc/init.d/gts3-battery-scale
+	install -Dm755 "$srcdir"/gts3-clock.initd "$pkgdir"/etc/init.d/gts3-clock
+	install -Dm755 "$srcdir"/gts3-recovery-done.initd "$pkgdir"/etc/init.d/gts3-recovery-done
+	install -Dm755 "$srcdir"/gts3-charger.initd "$pkgdir"/etc/init.d/gts3-charger
+	install -Dm755 "$srcdir"/gts3-cpu-governor.initd "$pkgdir"/etc/init.d/gts3-cpu-governor
+	install -Dm755 "$srcdir"/gts3-audio-user.initd "$pkgdir"/etc/init.d/gts3-audio-user
+
+	# Helper to clear a stuck RMI4 touch grab after resume
+	install -Dm755 "$srcdir"/gts3-touch-resume "$pkgdir"/usr/sbin/gts3-touch-resume
+
+	# Periodic cleanup of duplicate gnome-keyring-daemon processes
+	install -Dm755 "$srcdir"/gts3-gnome-keyring-cleanup "$pkgdir"/etc/periodic/15min/gts3-gnome-keyring-cleanup
+
+	# Minimal libcamera IPA tuning for the Tab S3 sensors (softisp)
+	install -Dm644 "$srcdir"/imx258.yaml "$pkgdir"/usr/share/libcamera/ipa/softisp/imx258.yaml
+	install -Dm644 "$srcdir"/s5k5e3.yaml "$pkgdir"/usr/share/libcamera/ipa/softisp/s5k5e3.yaml
+}
+
+sha512sums="
+cde5abf44ae78260ba6718144215a81c4e8952bc40cf50ca6b6af346bdd5ebca0497d44d4bfd312bff66e3a41428aa632d49f387f3480e5d7e61d647cac6ecd9  shell.env
+2ea4108ddff09451957ff5b891ad16aeae2f91fdc8a216bd37ed1040b3a76242f814f27857b8b1300749d2330aa695f0d2a69cf791b3c78254d25bd6aac3ef70  gts3-battery-scale.initd
+6e233d1b0c0feff9369b4bfbb43d82ecb88a11cb267c442314f63b4af53f7e4df8174a46aa6b2336f3275f77efdf24d7bd7ae30331045156fb76a4280c0fb01b  gts3-clock.initd
+22baf65424f7e78ebec29eaadfb13bb2488d28f2abbfe8f3df546070f1e271345b58bf2bad521ea828a0451054828504a217a1c9bf2fa1b838aff632ce2e7536  gts3-recovery-done.initd
+9a29a669641e9f3d7a67c325ca7a58fde6ae88d0e2f013ee3ad454e9f7105ebd0701c22182cf302098447f5e0861a452a3b6ecc3e9aa2084b15ed5dcd127a5eb  gts3-charger.initd
+2e306850d8a71c36dde7326dd0e3df3926908fa7b0bca49489ca528235eca7df9077aa90353d6060ebf8be3d7bd386ddc06208f193826f7b6cb256abbda18882  gts3-cpu-governor.initd
+f624b1e2030d977f55743038f09fb94214d2d4f8b53e5d5ca8e1e378eb85b2ca71d02f41def76bdca5c3932b5a8ae293b2c7466daa2630c60d10f7fd17b3e457  gts3-audio-user.initd
+e12b7172defc5dcc18f03aaf0f34a1f8d0404f290e06f0cbba962fab0cb3616b4595fdd6a409346c92068f694377e8338129a51a4444fa7aa6afd15691fa34a5  gts3-gnome-keyring-cleanup
+d0908a0ad128117917d2e02cf56d360b3c842a576a2d6aa7faf233f34b76234b6a7c7e04dcb52226cee56615b04a1487a86c452ed3c6b4b4114b607df0273461  gts3-touch-resume
+6937df579caf6a02a78fd03bb30056119eeb46f5438bd9e024eb0f0702ba102fd3eb361ae9bad67ee7143082ab02b82b34ee38ea6d11a4179764648c4276ff8c  imx258.yaml
+a60879159b8a397de062a563ea11c800f2f91c5e59c7d4055e6d4d9f3b1340293eb0cf7e9c140bf645da2714df07e4bcd244b66e784b74ce5c32748b4534bcb7  s5k5e3.yaml
+"

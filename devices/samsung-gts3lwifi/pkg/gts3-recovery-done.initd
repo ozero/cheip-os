@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+# OpenRC counterpart of gts3-recovery-done.service.
+description="Clear restart-to-recovery request in misc partition (LineageOS layout)"
+
+depend() {
+	need localmount
+	after udev
+}
+
+start() {
+	[ -x /usr/libexec/gts3-recovery-done ] || return 0
+	ebegin "Clearing recovery boot flag if present"
+	/usr/libexec/gts3-recovery-done
+	eend $?
+}

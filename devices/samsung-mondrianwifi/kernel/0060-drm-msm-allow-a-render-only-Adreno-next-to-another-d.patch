@@ -1,0 +1,69 @@
+From b81ba875023c2602f178d4fb652a2e573e0411a8 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:03:15 +0100
+Subject: [PATCH 60/61] drm/msm: allow a render-only Adreno next to another
+ display driver
+
+Add msm.headless_gpu=1 to bind the GPU on its own, as is done for
+amd,imageon, when the display is driven by another driver (simpledrm on
+a bootloader-initialised panel that MDP5 cannot drive yet). Without a
+KMS there is no MDP device, so buffers must go through the GPU IOMMU
+instead of the VRAM carveout, which cannot be imported by the
+compositor.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/adreno/adreno_device.c | 12 +++++++++++-
+ drivers/gpu/drm/msm/msm_drv.c              |  6 +++++-
+ 2 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index 16e7ac444..79672f57f 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -282,6 +282,15 @@ static void adreno_device_register_headless(void)
+ 	platform_device_register_full(&dummy_info);
+ }
+ 
++/*
++ * Render-only GPU: bind the GPU on its own (like imageon) when the display
++ * side is handled by another driver (e.g. simpledrm on a bootloader-
++ * initialised dual-DSI panel that MDP5 cannot drive yet).
++ */
++static bool headless_gpu;
++MODULE_PARM_DESC(headless_gpu, "Bind the GPU without the MDP/MDSS display driver");
++module_param(headless_gpu, bool, 0400);
++
+ static int adreno_probe(struct platform_device *pdev)
+ {
+ 
+@@ -291,7 +300,8 @@ static int adreno_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	if (of_device_is_compatible(pdev->dev.of_node, "amd,imageon"))
++	if (of_device_is_compatible(pdev->dev.of_node, "amd,imageon") ||
++	    headless_gpu)
+ 		adreno_device_register_headless();
+ 
+ 	return 0;
+diff --git a/drivers/gpu/drm/msm/msm_drv.c b/drivers/gpu/drm/msm/msm_drv.c
+index f0d016ce8..6928371ce 100644
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -118,7 +118,11 @@ bool msm_use_mmu(struct drm_device *dev)
+ 	 * On other platforms IOMMU can be declared specified either for the
+ 	 * MDP/DPU device or for its parent, MDSS device.
+ 	 */
+-	return priv->is_a2xx ||
++	/*
++	 * A headless (render-only) GPU has no MDP device; its buffers are
++	 * mapped through the GPU's own IOMMU, so never fall back to VRAM.
++	 */
++	return priv->is_a2xx || !priv->kms_init ||
+ 		device_iommu_mapped(dev->dev) ||
+ 		device_iommu_mapped(dev->dev->parent);
+ }
+-- 
+2.56.1
+

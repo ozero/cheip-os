@@ -1,0 +1,553 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] Input: add OnePlus MXM1120 Hall alert slider driver
+
+The OnePlus Nord 2 5G has two Magnachip MXM1120 Hall sensors on I2C9
+addresses 0x0c (down) and 0x0d (up), placed next to the alert slider
+magnet.  The stock dtbo already adds the "oplus,hall-mxm1120,up/down"
+nodes; only the vendor tri-state-key driver was missing.
+
+Add a small mainline driver that powers and initialises both chips,
+polls their signed 10-bit Hall readings every 100 ms while awake and
+reports the three slider positions as EV_ABS/ABS_SND_PROFILE values
+(SILENT/VIBRATE/RING).  The up/down difference is +70 at the top stop,
+about +3 in the middle and -67 at the bottom stop on this device, so a
+30-count threshold with a two-sample debounce separates the positions.
+The polling work is disabled during system suspend and restarted on
+resume; raw values are exposed as a "raw" sysfs attribute for bring-up.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz): both MXM1120 chips probe,
+the input device advertises ABS_SND_PROFILE, moving the slider through
+top/middle/bottom reports positions 0/1/2, and s2idle suspend/resume
+still completes and restarts polling.
+---
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -140,6 +140,18 @@
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called aw8697.
+ 
++config INPUT_OPLUS_HALL_MXM1120
++	tristate "OnePlus alert slider MXM1120 Hall sensor driver"
++	depends on I2C && INPUT
++	select REGULATOR
++	help
++	  Driver for the two Magnachip MXM1120 Hall sensors used by the
++	  OnePlus alert slider (tri-state key).  It exposes the three
++	  positions as EV_ABS/ABS_SND_PROFILE events on an input device.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called oplus-hall-mxm1120.
++
+ config INPUT_AW86927
+ 	tristate "Awinic AW86927 Haptic Driver Support"
+ 	depends on I2C && INPUT
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -23,6 +23,7 @@
+ obj-$(CONFIG_INPUT_ATI_REMOTE2)		+= ati_remote2.o
+ obj-$(CONFIG_INPUT_ATLAS_BTNS)		+= atlas_btns.o
+ obj-$(CONFIG_INPUT_ATMEL_CAPTOUCH)	+= atmel_captouch.o
++obj-$(CONFIG_INPUT_OPLUS_HALL_MXM1120)	+= oplus-hall-mxm1120.o
+ obj-$(CONFIG_INPUT_AW8697)		+= aw8697.o
+ obj-$(CONFIG_INPUT_AW86927)		+= aw86927.o
+ obj-$(CONFIG_INPUT_BBNSM_PWRKEY)	+= nxp-bbnsm-pwrkey.o
+diff --git a/drivers/input/misc/oplus-hall-mxm1120.c b/drivers/input/misc/oplus-hall-mxm1120.c
+new file mode 100644
+index 000000000..23418a674
+--- /dev/null
++++ b/drivers/input/misc/oplus-hall-mxm1120.c
+@@ -0,0 +1,494 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * OnePlus alert slider (tri-state key) driver for Magnachip MXM1120
++ * Hall sensors.
++ *
++ * OnePlus phones use two MXM1120 Hall sensors ("up" and "down") on the
++ * same I2C bus, placed next to the alert slider magnet.  The two signed
++ * 10-bit readings are polled and their difference selects one of the
++ * three sound profiles, reported as EV_ABS / ABS_SND_PROFILE.
++ */
++
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/pm.h>
++#include <linux/pinctrl/consumer.h>
++#include <linux/regulator/consumer.h>
++#include <linux/sysfs.h>
++#include <linux/workqueue.h>
++
++#define MXM1120_REG_PERSINT	0x00
++#define MXM1120_REG_INTSRS	0x01
++#define MXM1120_REG_SRST	0x07
++#define MXM1120_REG_OPF		0x08
++#define MXM1120_REG_DID		0x09
++#define MXM1120_REG_ST1		0x10
++#define MXM1120_REG_HSL		0x11
++#define MXM1120_REG_HSH		0x12
++
++#define MXM1120_VAL_DID		0x9c
++
++#define MXM1120_PERSINT_COUNT	0xf0
++#define MXM1120_DETECTION_POLL	0x00
++#define MXM1120_OPF_FREQ_80HZ	0x40
++#define MXM1120_OPF_HSSON_ON	0x01
++
++#define MXM1120_ST1_DRDY	BIT(0)
++
++#define MXM1120_SLIDER_THRESHOLD	30
++#define MXM1120_POLL_INTERVAL_MS	100
++
++struct mxm1120_chip {
++	struct i2c_client *client;
++	struct regulator *vdd;
++	struct regulator *vio;
++	bool is_up;
++	int raw;
++};
++
++static DEFINE_MUTEX(mxm1120_slider_lock);
++static struct mxm1120_chip *mxm1120_up;
++static struct mxm1120_chip *mxm1120_down;
++static struct mxm1120_chip *mxm1120_owner;
++static struct input_dev *mxm1120_input;
++static int mxm1120_position = -1;
++static int mxm1120_candidate = -1;
++static int mxm1120_candidate_count;
++static bool mxm1120_suspended;
++static void mxm1120_work_fn(struct work_struct *work);
++static DECLARE_DELAYED_WORK(mxm1120_work, mxm1120_work_fn);
++
++static int mxm1120_read_block(struct i2c_client *client, u8 reg, u8 *buf,
++			      unsigned int len)
++{
++	struct i2c_msg msgs[2] = {
++		{
++			.addr = client->addr,
++			.flags = 0,
++			.len = 1,
++			.buf = &reg,
++		},
++		{
++			.addr = client->addr,
++			.flags = I2C_M_RD,
++			.len = len,
++			.buf = buf,
++		},
++	};
++	int ret;
++
++	ret = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
++	if (ret < 0)
++		return ret;
++	if (ret != ARRAY_SIZE(msgs))
++		return -EIO;
++	return 0;
++}
++
++static int mxm1120_write_reg(struct i2c_client *client, u8 reg, u8 val)
++{
++	u8 tx[2] = { reg, val };
++	int ret;
++
++	ret = i2c_master_send(client, tx, sizeof(tx));
++	if (ret < 0)
++		return ret;
++	if (ret != sizeof(tx))
++		return -EIO;
++	return 0;
++}
++
++static int mxm1120_init_chip(struct mxm1120_chip *chip)
++{
++	struct i2c_client *client = chip->client;
++	u8 id = 0;
++	int ret;
++
++	ret = mxm1120_write_reg(client, MXM1120_REG_SRST, 0x01);
++	if (ret)
++		return ret;
++	msleep(20);
++
++	ret = mxm1120_read_block(client, MXM1120_REG_DID, &id, 1);
++	if (ret)
++		return ret;
++	if (id != MXM1120_VAL_DID) {
++		dev_err(&client->dev,
++			"MXM1120 ID mismatch: got 0x%02x, expected 0x%02x\n",
++			id, MXM1120_VAL_DID);
++		return -ENODEV;
++	}
++
++	ret = mxm1120_write_reg(client, MXM1120_REG_PERSINT,
++				MXM1120_PERSINT_COUNT);
++	if (ret)
++		return ret;
++
++	ret = mxm1120_write_reg(client, MXM1120_REG_INTSRS,
++				MXM1120_DETECTION_POLL);
++	if (ret)
++		return ret;
++
++	/* 80 Hz, 10-bit resolution, measurement mode. */
++	ret = mxm1120_write_reg(client, MXM1120_REG_OPF,
++				MXM1120_OPF_FREQ_80HZ);
++	if (ret)
++		return ret;
++
++	ret = mxm1120_write_reg(client, MXM1120_REG_OPF,
++				MXM1120_OPF_FREQ_80HZ |
++				MXM1120_OPF_HSSON_ON);
++	if (ret)
++		return ret;
++
++	msleep(20);
++	return 0;
++}
++
++static int mxm1120_read_raw(struct mxm1120_chip *chip, int *value)
++{
++	struct i2c_client *client = chip->client;
++	u8 buf[3];
++	s16 x;
++	int ret;
++
++	ret = mxm1120_read_block(client, MXM1120_REG_ST1, buf, sizeof(buf));
++	if (ret)
++		return ret;
++	if (!(buf[0] & MXM1120_ST1_DRDY))
++		return -EAGAIN;
++
++	/* 10-bit two's complement, HSH bits [6] and [7] are sign/bit 8. */
++	x = (((buf[2] & 0x40) >> 6) << 8) | buf[1];
++	if (buf[2] & 0x80)
++		x -= 0x200;
++
++	*value = x;
++	return 0;
++}
++
++static int mxm1120_read_sample(struct mxm1120_chip *chip, int *value)
++{
++	int ret;
++	int i;
++
++	for (i = 0; i < 3; i++) {
++		ret = mxm1120_read_raw(chip, value);
++		if (ret != -EAGAIN)
++			return ret;
++		usleep_range(1000, 2000);
++	}
++	return ret;
++}
++
++static int mxm1120_slider_state(int raw_up, int raw_down)
++{
++	int diff = raw_up - raw_down;
++
++	if (diff > MXM1120_SLIDER_THRESHOLD)
++		return SND_PROFILE_SILENT;
++	if (diff < -MXM1120_SLIDER_THRESHOLD)
++		return SND_PROFILE_RING;
++	return SND_PROFILE_VIBRATE;
++}
++
++static void mxm1120_work_fn(struct work_struct *work)
++{
++	int raw_up = 0, raw_down = 0;
++	bool have_up = false, have_down = false;
++	int ret;
++
++	mutex_lock(&mxm1120_slider_lock);
++
++	if (!mxm1120_up || !mxm1120_down) {
++		mutex_unlock(&mxm1120_slider_lock);
++		return;
++	}
++
++	ret = mxm1120_read_sample(mxm1120_up, &raw_up);
++	if (!ret) {
++		mxm1120_up->raw = raw_up;
++		have_up = true;
++	} else {
++		dev_err_ratelimited(&mxm1120_up->client->dev,
++				    "failed to read up Hall sensor: %d\n", ret);
++	}
++
++	ret = mxm1120_read_sample(mxm1120_down, &raw_down);
++	if (!ret) {
++		mxm1120_down->raw = raw_down;
++		have_down = true;
++	} else {
++		dev_err_ratelimited(&mxm1120_down->client->dev,
++				    "failed to read down Hall sensor: %d\n", ret);
++	}
++
++	if (have_up && have_down && mxm1120_input) {
++		int pos = mxm1120_slider_state(raw_up, raw_down);
++
++		if (pos == mxm1120_candidate) {
++			if (mxm1120_candidate_count < 3)
++				mxm1120_candidate_count++;
++		} else {
++			mxm1120_candidate = pos;
++			mxm1120_candidate_count = 1;
++		}
++
++		if (mxm1120_position < 0 ||
++		    (mxm1120_candidate_count >= 2 && pos != mxm1120_position)) {
++			mxm1120_position = pos;
++			dev_dbg(&mxm1120_up->client->dev,
++				"alert slider position %d (up=%d down=%d)\n",
++				pos, raw_up, raw_down);
++			input_report_abs(mxm1120_input, ABS_SND_PROFILE, pos);
++			input_sync(mxm1120_input);
++		}
++	}
++
++	if (!mxm1120_suspended)
++		schedule_delayed_work(&mxm1120_work,
++				      msecs_to_jiffies(
++					      MXM1120_POLL_INTERVAL_MS));
++	mutex_unlock(&mxm1120_slider_lock);
++}
++
++static ssize_t raw_show(struct device *dev, struct device_attribute *attr,
++			char *buf)
++{
++	struct mxm1120_chip *chip = dev_get_drvdata(dev);
++	int raw;
++
++	mutex_lock(&mxm1120_slider_lock);
++	raw = chip ? chip->raw : 0;
++	mutex_unlock(&mxm1120_slider_lock);
++
++	return sysfs_emit(buf, "%d\n", raw);
++}
++static DEVICE_ATTR_RO(raw);
++
++static struct attribute *mxm1120_attrs[] = {
++	&dev_attr_raw.attr,
++	NULL,
++};
++static const struct attribute_group mxm1120_attr_group = {
++	.attrs = mxm1120_attrs,
++};
++
++static int mxm1120_register_slider(struct device *dev,
++				   struct mxm1120_chip *owner)
++{
++	struct input_dev *input;
++	int ret;
++
++	input = devm_input_allocate_device(dev);
++	if (!input)
++		return -ENOMEM;
++
++	input->name = "oplus-alert-slider";
++	input->phys = "i2c/oplus-alert-slider";
++	input->id.bustype = BUS_I2C;
++	input_set_capability(input, EV_ABS, ABS_SND_PROFILE);
++	input_set_abs_params(input, ABS_SND_PROFILE, SND_PROFILE_SILENT,
++			     SND_PROFILE_RING, 0, 0);
++
++	ret = input_register_device(input);
++	if (ret)
++		return ret;
++
++	mxm1120_input = input;
++	mxm1120_owner = owner;
++	return 0;
++}
++
++static int mxm1120_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct mxm1120_chip *chip;
++	const char *state_name;
++	struct pinctrl *pinctrl;
++	struct pinctrl_state *state;
++	int ret;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
++		return -EOPNOTSUPP;
++
++	chip = devm_kzalloc(dev, sizeof(*chip), GFP_KERNEL);
++	if (!chip)
++		return -ENOMEM;
++
++	chip->client = client;
++	chip->is_up = of_device_is_compatible(dev->of_node,
++					      "oplus,hall-mxm1120,up");
++	chip->raw = 0;
++	i2c_set_clientdata(client, chip);
++
++	chip->vdd = devm_regulator_get_optional(dev, "vdd");
++	if (IS_ERR(chip->vdd)) {
++		ret = PTR_ERR(chip->vdd);
++		if (ret == -ENODEV)
++			chip->vdd = NULL;
++		else
++			return ret;
++	}
++	chip->vio = devm_regulator_get_optional(dev, "vio");
++	if (IS_ERR(chip->vio)) {
++		ret = PTR_ERR(chip->vio);
++		if (ret == -ENODEV)
++			chip->vio = NULL;
++		else
++			return ret;
++	}
++
++	if (chip->vdd) {
++		ret = regulator_enable(chip->vdd);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to enable vdd\n");
++	}
++	if (chip->vio) {
++		ret = regulator_enable(chip->vio);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to enable vio\n");
++	}
++
++	pinctrl = devm_pinctrl_get(dev);
++	if (!IS_ERR(pinctrl) &&
++	    !of_property_read_string_index(dev->of_node, "pinctrl-names", 0,
++					   &state_name)) {
++		state = pinctrl_lookup_state(pinctrl, state_name);
++		if (!IS_ERR(state))
++			pinctrl_select_state(pinctrl, state);
++	}
++
++	ret = mxm1120_init_chip(chip);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to initialize MXM1120\n");
++
++	ret = mxm1120_read_sample(chip, &chip->raw);
++	if (ret)
++		dev_warn(dev, "initial Hall sample failed: %d\n", ret);
++
++	ret = devm_device_add_group(dev, &mxm1120_attr_group);
++	if (ret)
++		return ret;
++
++	mutex_lock(&mxm1120_slider_lock);
++	if (chip->is_up)
++		mxm1120_up = chip;
++	else
++		mxm1120_down = chip;
++
++	if (mxm1120_up && mxm1120_down && !mxm1120_input) {
++		mxm1120_position = -1;
++		mxm1120_candidate = -1;
++		mxm1120_candidate_count = 0;
++		ret = mxm1120_register_slider(dev, chip);
++		if (ret) {
++			mutex_unlock(&mxm1120_slider_lock);
++			return dev_err_probe(dev, ret,
++					     "failed to register slider input\n");
++		}
++		schedule_delayed_work(&mxm1120_work, 0);
++	}
++	mutex_unlock(&mxm1120_slider_lock);
++
++	dev_info(dev, "MXM1120 %s Hall sensor registered\n",
++		 chip->is_up ? "up" : "down");
++	return 0;
++}
++
++static void mxm1120_remove(struct i2c_client *client)
++{
++	struct mxm1120_chip *chip = i2c_get_clientdata(client);
++
++	mutex_lock(&mxm1120_slider_lock);
++	mxm1120_suspended = true;
++	mutex_unlock(&mxm1120_slider_lock);
++	disable_delayed_work_sync(&mxm1120_work);
++
++	mutex_lock(&mxm1120_slider_lock);
++	if (mxm1120_up == chip)
++		mxm1120_up = NULL;
++	if (mxm1120_down == chip)
++		mxm1120_down = NULL;
++	if (mxm1120_owner == chip) {
++		mxm1120_input = NULL;
++		mxm1120_owner = NULL;
++	}
++	mutex_unlock(&mxm1120_slider_lock);
++
++	if (chip->vio)
++		regulator_disable(chip->vio);
++	if (chip->vdd)
++		regulator_disable(chip->vdd);
++}
++
++static int mxm1120_suspend(struct device *dev)
++{
++	bool disable = false;
++
++	mutex_lock(&mxm1120_slider_lock);
++	if (!mxm1120_suspended) {
++		mxm1120_suspended = true;
++		disable = true;
++	}
++	mutex_unlock(&mxm1120_slider_lock);
++
++	if (disable)
++		disable_delayed_work_sync(&mxm1120_work);
++	return 0;
++}
++
++static int mxm1120_resume(struct device *dev)
++{
++	bool schedule = false;
++
++	mutex_lock(&mxm1120_slider_lock);
++	if (mxm1120_suspended) {
++		mxm1120_suspended = false;
++		schedule = mxm1120_up && mxm1120_down && mxm1120_input;
++		if (schedule) {
++			enable_delayed_work(&mxm1120_work);
++			schedule_delayed_work(&mxm1120_work, 0);
++		}
++	}
++	mutex_unlock(&mxm1120_slider_lock);
++	return 0;
++}
++
++static const struct dev_pm_ops mxm1120_pm_ops = {
++	.suspend = mxm1120_suspend,
++	.resume = mxm1120_resume,
++};
++
++static const struct of_device_id mxm1120_of_match[] = {
++	{ .compatible = "oplus,hall-mxm1120,up" },
++	{ .compatible = "oplus,hall-mxm1120,down" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mxm1120_of_match);
++
++static const struct i2c_device_id mxm1120_id[] = {
++	{ "hall_m1120_up" },
++	{ "hall_m1120_down" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, mxm1120_id);
++
++static struct i2c_driver mxm1120_driver = {
++	.driver = {
++		.name = "oplus-hall-mxm1120",
++		.of_match_table = mxm1120_of_match,
++		.pm = pm_sleep_ptr(&mxm1120_pm_ops),
++	},
++	.probe = mxm1120_probe,
++	.remove = mxm1120_remove,
++	.id_table = mxm1120_id,
++};
++module_i2c_driver(mxm1120_driver);
++
++MODULE_DESCRIPTION("OnePlus alert slider MXM1120 Hall sensor driver");
++MODULE_LICENSE("GPL");

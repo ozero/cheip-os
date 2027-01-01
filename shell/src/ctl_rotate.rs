@@ -14,6 +14,8 @@ use slint::ComponentHandle;
 /// Wanted rotation from the sensor, degrees (0, 90, 270)
 static WANTED: AtomicU32 = AtomicU32::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// The search for a sensor that counts: an older one still asleep ends itself
+static SEARCH: AtomicU32 = AtomicU32::new(0);
 static SCREEN_ON: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
@@ -188,7 +190,11 @@ fn start_sensor() {
         // the driver is a module: at boot it can show up after the shell;
         // a DSP's sensors (iio-sensor-proxy) take longer still
         let mut tries = 0;
+        let search = SEARCH.fetch_add(1, Ordering::SeqCst) + 1;
         let dir = loop {
+            if !RUNNING.load(Ordering::SeqCst) || SEARCH.load(Ordering::SeqCst) != search {
+                return;
+            }
             if let Some(d) = accel_dir() {
                 break d;
             }
@@ -201,13 +207,14 @@ fn start_sensor() {
                 return;
             }
             tries += 1;
-            let limit = if crate::sensorproxy::may_come() { 120 } else { 30 };
-            if tries > limit || !RUNNING.load(Ordering::SeqCst) {
-                eprintln!("rotate: no accelerometer");
-                RUNNING.store(false, Ordering::SeqCst);
-                return;
+            // a sensor service that came later than this found nobody
+            // waiting, and the screen did not turn until the next start:
+            // looked for as long as it is wanted, only less often
+            let often = if crate::sensorproxy::may_come() { 120 } else { 30 };
+            if tries == often {
+                eprintln!("rotate: no accelerometer yet");
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(std::time::Duration::from_secs(if tries < often { 1 } else { 15 }));
         };
         let m = mount_matrix(&dir);
         let mounted = is_mounted(&dir, &m);
@@ -298,6 +305,8 @@ fn allowed(ui: &AppWindow) -> bool {
 /// Turned by hand (the viewers' rotate button): wins over the sensor until
 /// the app closes. u32::MAX = not set
 static MANUAL: AtomicU32 = AtomicU32::new(u32::MAX);
+/// ... or, for a full screen, until the phone is held that way
+static UNTIL_HELD: AtomicBool = AtomicBool::new(false);
 
 /// Called often on the UI thread: follow the sensor when allowed
 fn tick() {
@@ -305,15 +314,18 @@ fn tick() {
     let on = ui.global::<Sys>().get_auto_rotate();
     SCREEN_ON.store(!ui.global::<Shell>().get_screen_off(), Ordering::Relaxed);
     let ok = allowed(&ui);
-    let manual = MANUAL.load(Ordering::Relaxed);
-    if manual != u32::MAX && !ok {
+    let held = WANTED.load(Ordering::Relaxed);
+    let mut manual = MANUAL.load(Ordering::Relaxed);
+    let agree = UNTIL_HELD.load(Ordering::Relaxed) && (manual == 0) == (held == 0);
+    if manual != u32::MAX && (!ok || agree) {
         // the app closed: upright again, the hand turn is over
-        MANUAL.store(u32::MAX, Ordering::Relaxed);
+        manual = u32::MAX;
+        MANUAL.store(manual, Ordering::Relaxed);
         if !on {
             TIMER.with(|t| *t.borrow_mut() = None);
         }
     }
-    let want = if !ok { 0 } else if manual != u32::MAX { manual } else if on { WANTED.load(Ordering::Relaxed) } else { 0 };
+    let want = if !ok { 0 } else if manual != u32::MAX { manual } else if on { held } else { 0 };
     turn(&ui, want);
 }
 
@@ -324,10 +336,24 @@ pub fn current() -> u32 {
 
 /// The rotate button: portrait to landscape and back, whatever the sensor says
 pub fn rotate_by_hand(ui: &AppWindow) {
-    let now = NOW.with(|n| n.get());
-    let next = if now == 0 { 90 } else { 0 };
-    MANUAL.store(next, Ordering::Relaxed);
-    turn(ui, next);
+    hold(ui, if current() == 0 { 90 } else { 0 }, false);
+}
+
+/// A video in full screen lies on its side, however the phone is held, and
+/// comes back after it. Once the phone is held that way the sensor goes on. A
+/// tablet has room for it either way
+pub fn full_screen(ui: &AppWindow, on: bool) {
+    if on == (current() != 0) || ui.global::<Sys>().get_dev() == "tablet" {
+        return;
+    }
+    let side = if WANTED.load(Ordering::Relaxed) == 270 { 270 } else { 90 };
+    hold(ui, if on { side } else { 0 }, true);
+}
+
+fn hold(ui: &AppWindow, deg: u32, until_held: bool) {
+    MANUAL.store(deg, Ordering::Relaxed);
+    UNTIL_HELD.store(until_held, Ordering::Relaxed);
+    turn(ui, deg);
     // the tick that ends it when the app closes, also with auto-rotate off
     TIMER.with(|t| {
         let mut t = t.borrow_mut();

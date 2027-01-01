@@ -1,0 +1,626 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] drm/panel: add Samsung AMS643YE05 AMOLED panel driver
+
+Add a DRM panel driver for the Samsung AMS643YE05 1080x2400 command-mode
+AMOLED panel (vendor names oplus20615_samsung_ams643ye05/ye01).  It uses the
+mainline regulator/GPIO/backlight interfaces and the MediaTek v2 panel
+extension API for the DSI command sequences.
+---
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 1b8c50998..417099cff 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -727,6 +727,16 @@ config DRM_PANEL_NOVATEK_NT37703
+ 	  Say Y here to enable Novatek NT37703-based AMOLED panels.  The
+ 	  currently supported Panda variant is a 1080x2400 120 Hz DSC panel.
+ 
++config DRM_PANEL_SAMSUNG_AMS643YE05
++	tristate "Samsung AMS643YE05 AMOLED panel"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on DRM_MEDIATEK_V2
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y here to enable the Samsung AMS643YE05 1080x2400 AMOLED
++	  DSI command-mode panel used on the OnePlus Nord 2 5G.
++
+ config DRM_PANEL_NOVATEK_NT37801
+ 	tristate "Novatek NT37801/NT37810 AMOLED DSI panel"
+ 	depends on OF
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index ca01ceb53..931306d51 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -71,6 +71,7 @@ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT36672A) += panel-novatek-nt36672a.o
+ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT36672E) += panel-novatek-nt36672e.o
+ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT37700F) += panel-novatek-nt37700f.o
+ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT37703) += panel-novatek-nt37703.o
++obj-$(CONFIG_DRM_PANEL_SAMSUNG_AMS643YE05) += panel-samsung-ams643ye05.o
+ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT37801) += panel-novatek-nt37801.o
+ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT39016) += panel-novatek-nt39016.o
+ obj-$(CONFIG_DRM_PANEL_MANTIX_MLAF057WE51) += panel-mantix-mlaf057we51.o
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ams643ye05.c b/drivers/gpu/drm/panel/panel-samsung-ams643ye05.c
+new file mode 100644
+index 000000000..50231e2a9
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-samsung-ams643ye05.c
+@@ -0,0 +1,579 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung AMS643YE05 1080x2400 AMOLED panel (DSI command mode)
++ *
++ * Found on the OnePlus Nord 2 5G (oneplus-denniz, project 20831).
++ * Init sequence, timings, DSC and power data were recovered from the
++ * stock OnePlus kernel driver
++ * oplus20615_samsung_ams643ye05_1080p_dsi_cmd.c.
++ */
++
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/fb.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++
++#include <drm/display/drm_dsc.h>
++#include <drm/drm_connector.h>
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++#include <video/mipi_display.h>
++
++#include "../mediatek/mediatek_v2/mtk_panel_ext.h"
++#include "../mediatek/mediatek_v2/mtk_drm_graphics_base.h"
++
++#define AMS643YE05_WIDTH		1080
++#define AMS643YE05_HEIGHT		2400
++#define AMS643YE05_WIDTH_MM		68
++#define AMS643YE05_HEIGHT_MM		152
++#define AMS643YE05_DATA_RATE		600
++#define AMS643YE05_PLL_CLK		300
++#define AMS643YE05_MAX_PARAMS		128
++#define AMS643YE05_MAX_BRIGHTNESS	2047
++
++struct panel_seq {
++	u16 delay_ms;
++	u8 len;
++	u8 data[AMS643YE05_MAX_PARAMS + 1];
++};
++
++static const struct panel_seq ams_init_seq[] = {
++	{ .delay_ms = 0, .len = 129, .data = { 0x9e, 0x11, 0x00, 0x00, 0x89, 0x30, 0x80, 0x09, 0x60, 0x04, 0x38, 0x00, 0x1e, 0x02, 0x1c, 0x02, 0x1c, 0x02, 0x00, 0x02, 0x0e, 0x00, 0x20, 0x02, 0xe3, 0x00, 0x07, 0x00, 0x0c, 0x03, 0x50, 0x03, 0x64, 0x18, 0x00, 0x10, 0xf0, 0x03, 0x0c, 0x20, 0x00, 0x06, 0x0b, 0x0b, 0x33, 0x0e, 0x1c, 0x2a, 0x38, 0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b, 0x7d, 0x7e, 0x01, 0x02, 0x01, 0x00, 0x09, 0x40, 0x09, 0xbe, 0x19, 0xfc, 0x19, 0xfa, 0x19, 0xf8, 0x1a, 0x38, 0x1a, 0x78, 0x1a, 0xb6, 0x2a, 0xf6, 0x2b, 0x34, 0x2b, 0x74, 0x3b, 0x74, 0x6b, 0xf4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0xc2, 0x14 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0x9d, 0x01 } },
++	{ .delay_ms = 10, .len = 1, .data = { 0x11 } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xf0, 0x5a, 0x5a } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xb0, 0x01, 0x63 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0x63, 0x13 } },
++	{ .delay_ms = 85, .len = 3, .data = { 0xf0, 0xa5, 0xa5 } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xf0, 0x5a, 0x5a } },
++	{ .delay_ms = 0, .len = 2, .data = { 0x5d, 0x86 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0x62, 0x00 } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xb0, 0x2b, 0x62 } },
++	{ .delay_ms = 0, .len = 22, .data = { 0x62, 0xd8, 0x00, 0x04, 0x00, 0xff, 0x02, 0x00, 0x00, 0xff, 0x18, 0xff, 0xe4, 0xfb, 0x00, 0xf0, 0xf6, 0xea, 0x01, 0xff, 0xff, 0xff } },
++	{ .delay_ms = 20, .len = 3, .data = { 0xf0, 0xa5, 0xa5 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0x35, 0x00 } },
++	{ .delay_ms = 0, .len = 5, .data = { 0x2a, 0x00, 0x00, 0x04, 0x37 } },
++	{ .delay_ms = 0, .len = 5, .data = { 0x2b, 0x00, 0x00, 0x09, 0x5f } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xf0, 0x5a, 0x5a } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xb0, 0x27, 0xf2 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0xf2, 0x00 } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xf0, 0xa5, 0xa5 } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xf0, 0x5a, 0x5a } },
++	{ .delay_ms = 0, .len = 3, .data = { 0x60, 0x00, 0x00 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0xf7, 0x0f } },
++	{ .delay_ms = 0, .len = 3, .data = { 0xf0, 0xa5, 0xa5 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0x53, 0x20 } },
++	{ .delay_ms = 0, .len = 2, .data = { 0x55, 0x00 } },
++	{ .delay_ms = 0, .len = 1, .data = { 0x29 } },
++};
++
++static const struct panel_seq ams643ye05_suspend_seq[] = {
++	{ .delay_ms = 0,	.len = 1, .data = { 0x28 } },
++	{ .delay_ms = 10,	.len = 1, .data = { 0x10 } },
++	{ .delay_ms = 120,	.len = 1, .data = { 0x00 } },
++};
++
++struct ams643ye05 {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *bias_gpio;
++	struct regulator *vci_supply;
++	struct regulator *panel_supply;
++	struct backlight_device *backlight;
++	struct drm_dsc_config dsc;
++	bool vci_enabled;
++	bool panel_enabled;
++	bool prepared;
++	bool enabled;
++	int error;
++};
++
++static inline struct ams643ye05 *panel_to_ams643ye05(struct drm_panel *panel)
++{
++	return container_of(panel, struct ams643ye05, panel);
++}
++
++static int ams643ye05_write(struct ams643ye05 *ctx, const void *data, size_t len)
++{
++	const u8 *buf = data;
++	ssize_t ret;
++
++	if (ctx->error < 0)
++		return ctx->error;
++
++	if (buf[0] < 0xb0)
++		ret = mipi_dsi_dcs_write_buffer(ctx->dsi, data, len);
++	else
++		ret = mipi_dsi_generic_write(ctx->dsi, data, len);
++	if (ret < 0) {
++		ctx->error = ret;
++		dev_err(&ctx->dsi->dev, "DSI write failed for command 0x%02x: %zd\n",
++			buf[0], ret);
++		return ret;
++	}
++
++	return 0;
++}
++
++static void ams643ye05_push_table(struct ams643ye05 *ctx,
++				  const struct panel_seq *table, size_t count)
++{
++	size_t i;
++
++	for (i = 0; i < count && ctx->error >= 0; i++) {
++		if (table[i].len)
++			ams643ye05_write(ctx, table[i].data, table[i].len);
++		if (table[i].delay_ms)
++			msleep(table[i].delay_ms);
++	}
++}
++
++static int ams643ye05_power_on(struct ams643ye05 *ctx)
++{
++	int ret;
++
++	if (ctx->bias_gpio)
++		gpiod_set_value_cansleep(ctx->bias_gpio, 1);
++	msleep(2);
++
++	if (ctx->vci_supply && !ctx->vci_enabled) {
++		ret = regulator_set_voltage(ctx->vci_supply, 3000000, 3000000);
++		if (ret) {
++			dev_err(&ctx->dsi->dev, "failed to set VCI voltage: %d\n", ret);
++			return ret;
++		}
++		ret = regulator_enable(ctx->vci_supply);
++		if (ret) {
++			dev_err(&ctx->dsi->dev, "failed to enable VCI: %d\n", ret);
++			return ret;
++		}
++		ctx->vci_enabled = true;
++	}
++	msleep(5);
++
++	if (ctx->panel_supply && !ctx->panel_enabled) {
++		ret = regulator_set_voltage(ctx->panel_supply, 1504000, 1504000);
++		if (ret) {
++			dev_err(&ctx->dsi->dev, "failed to set panel supply: %d\n", ret);
++			return ret;
++		}
++		ret = regulator_enable(ctx->panel_supply);
++		if (ret) {
++			dev_err(&ctx->dsi->dev, "failed to enable panel supply: %d\n", ret);
++			return ret;
++		}
++		ctx->panel_enabled = true;
++	}
++	msleep(5);
++	return 0;
++}
++
++static void ams643ye05_power_off(struct ams643ye05 *ctx)
++{
++	if (ctx->reset_gpio)
++		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	msleep(10);
++
++	if (ctx->panel_supply && ctx->panel_enabled) {
++		regulator_disable(ctx->panel_supply);
++		ctx->panel_enabled = false;
++	}
++	msleep(5);
++
++	if (ctx->vci_supply && ctx->vci_enabled) {
++		regulator_disable(ctx->vci_supply);
++		ctx->vci_enabled = false;
++	}
++	msleep(110);
++}
++
++static void ams643ye05_reset(struct ams643ye05 *ctx)
++{
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	msleep(10);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	msleep(2);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	msleep(10);
++}
++
++static int ams643ye05_prepare(struct drm_panel *panel)
++{
++	struct ams643ye05 *ctx = panel_to_ams643ye05(panel);
++	int ret;
++
++	if (ctx->prepared)
++		return 0;
++
++	ret = ams643ye05_power_on(ctx);
++	if (ret)
++		return ret;
++
++	ctx->error = 0;
++	ams643ye05_reset(ctx);
++	ams643ye05_push_table(ctx, ams_init_seq, ARRAY_SIZE(ams_init_seq));
++	ret = ctx->error;
++	if (ret < 0) {
++		ams643ye05_power_off(ctx);
++		return ret;
++	}
++
++	ctx->prepared = true;
++	return 0;
++}
++
++static int ams643ye05_unprepare(struct drm_panel *panel)
++{
++	struct ams643ye05 *ctx = panel_to_ams643ye05(panel);
++
++	if (!ctx->prepared)
++		return 0;
++
++	ctx->error = 0;
++	ams643ye05_push_table(ctx, ams643ye05_suspend_seq,
++			      ARRAY_SIZE(ams643ye05_suspend_seq));
++	ams643ye05_power_off(ctx);
++	ctx->prepared = false;
++	ctx->error = 0;
++	return 0;
++}
++
++static int ams643ye05_enable(struct drm_panel *panel)
++{
++	struct ams643ye05 *ctx = panel_to_ams643ye05(panel);
++
++	if (ctx->enabled)
++		return 0;
++
++	if (ctx->backlight) {
++		ctx->backlight->props.power = FB_BLANK_UNBLANK;
++		backlight_update_status(ctx->backlight);
++	}
++	ctx->enabled = true;
++	return 0;
++}
++
++static int ams643ye05_disable(struct drm_panel *panel)
++{
++	struct ams643ye05 *ctx = panel_to_ams643ye05(panel);
++
++	if (!ctx->enabled)
++		return 0;
++
++	if (ctx->backlight) {
++		ctx->backlight->props.power = FB_BLANK_POWERDOWN;
++		backlight_update_status(ctx->backlight);
++	}
++	ctx->enabled = false;
++	return 0;
++}
++
++static const struct drm_display_mode ams643ye05_modes[] = {
++	{
++		.clock = 163530,
++		.hdisplay = 1080,
++		.hsync_start = 1080 + 40,
++		.hsync_end = 1080 + 40 + 10,
++		.htotal = 1080 + 40 + 10 + 20,
++		.vdisplay = 2400,
++		.vsync_start = 2400 + 20,
++		.vsync_end = 2400 + 20 + 2,
++		.vtotal = 2400 + 20 + 2 + 8,
++		.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
++	},
++};
++
++static int ams643ye05_get_modes(struct drm_panel *panel,
++				struct drm_connector *connector)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(ams643ye05_modes); i++) {
++		struct drm_display_mode *mode;
++
++		mode = drm_mode_duplicate(connector->dev,
++					  &ams643ye05_modes[i]);
++		if (!mode)
++			return -ENOMEM;
++		drm_mode_set_name(mode);
++		drm_mode_probed_add(connector, mode);
++	}
++
++	connector->display_info.width_mm = AMS643YE05_WIDTH_MM;
++	connector->display_info.height_mm = AMS643YE05_HEIGHT_MM;
++	return ARRAY_SIZE(ams643ye05_modes);
++}
++
++static const struct drm_panel_funcs ams643ye05_panel_funcs = {
++	.prepare = ams643ye05_prepare,
++	.unprepare = ams643ye05_unprepare,
++	.enable = ams643ye05_enable,
++	.disable = ams643ye05_disable,
++	.get_modes = ams643ye05_get_modes,
++};
++
++static unsigned int ams643ye05_map_brightness(unsigned int level)
++{
++	level = min(level, (unsigned int)AMS643YE05_MAX_BRIGHTNESS);
++	if (level > 0 && level < 4)
++		level = 4;
++	return level;
++}
++
++static int ams643ye05_bl_update_status(struct backlight_device *bl)
++{
++	struct ams643ye05 *ctx = bl_get_data(bl);
++	unsigned int level = ams643ye05_map_brightness(backlight_get_brightness(bl));
++	u8 tx[] = { 0x51, (level >> 8) & 0x0f, level & 0xff };
++
++	if (!ctx->prepared)
++		return 0;
++	return ams643ye05_write(ctx, tx, sizeof(tx));
++}
++
++static const struct backlight_ops ams643ye05_bl_ops = {
++	.update_status = ams643ye05_bl_update_status,
++};
++
++static int ams643ye05_set_backlight_cmdq(void *dsi, dcs_write_gce cb,
++					 void *handle, unsigned int brightness)
++{
++	unsigned int level = ams643ye05_map_brightness(brightness);
++	u8 tx[] = { 0x51, (level >> 8) & 0x0f, level & 0xff };
++
++	if (!cb)
++		return -EINVAL;
++	cb(dsi, handle, tx, sizeof(tx));
++	return 0;
++}
++
++#define AMS643YE05_DSC_PARAMS { \
++	.enable = 1, .ver = 17, .slice_mode = 1, .rgb_swap = 0, \
++	.dsc_cfg = 34, .rct_on = 1, .bit_per_channel = 8, \
++	.dsc_line_buf_depth = 9, .bp_enable = 1, .bit_per_pixel = 128, \
++	.pic_height = AMS643YE05_HEIGHT, .pic_width = AMS643YE05_WIDTH, \
++	.slice_height = 30, .slice_width = 540, .chunk_size = 540, \
++	.xmit_delay = 512, .dec_delay = 526, .scale_value = 32, \
++	.increment_interval = 739, .decrement_interval = 7, \
++	.line_bpg_offset = 12, .nfl_bpg_offset = 848, \
++	.slice_bpg_offset = 868, .initial_offset = 6144, \
++	.final_offset = 4336, .flatness_minqp = 3, .flatness_maxqp = 12, \
++	.rc_model_size = 8192, .rc_edge_factor = 6, \
++	.rc_quant_incr_limit0 = 11, .rc_quant_incr_limit1 = 11, \
++	.rc_tgt_offset_hi = 3, .rc_tgt_offset_lo = 3, \
++}
++
++static struct mtk_panel_params ams643ye05_ext_60 = {
++	.pll_clk = AMS643YE05_PLL_CLK,
++	.data_rate = AMS643YE05_DATA_RATE,
++	.cust_esd_check = 1,
++	.esd_check_enable = 1,
++	.lcm_esd_check_table[0] = {
++		.cmd = 0x0a, .count = 1, .para_list = { 0x9f },
++		.mask_list = { 0x9d },
++	},
++	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
++	.physical_width_um = AMS643YE05_WIDTH_MM * 1000,
++	.physical_height_um = AMS643YE05_HEIGHT_MM * 1000,
++	.is_cphy = 0,
++	.dsc_params = AMS643YE05_DSC_PARAMS,
++	.output_mode = MTK_PANEL_DSC_SINGLE_PORT,
++};
++
++static int ams643ye05_ext_param_set(struct drm_panel *panel,
++				    struct drm_connector *connector,
++				    unsigned int mode_id)
++{
++	struct mtk_panel_ext *ext = find_panel_ext(panel);
++
++	if (!ext)
++		return -EINVAL;
++	if (mode_id != 0)
++		return -EINVAL;
++	ext->params = &ams643ye05_ext_60;
++	return 0;
++}
++
++static int ams643ye05_ext_reset(struct drm_panel *panel, int on)
++{
++	struct ams643ye05 *ctx = panel_to_ams643ye05(panel);
++
++	if (ctx->reset_gpio)
++		gpiod_set_value_cansleep(ctx->reset_gpio, on);
++	return 0;
++}
++
++static struct mtk_panel_funcs ams643ye05_ext_funcs = {
++	.set_backlight_cmdq = ams643ye05_set_backlight_cmdq,
++	.reset = ams643ye05_ext_reset,
++	.ext_param_set = ams643ye05_ext_param_set,
++};
++
++static int ams643ye05_claim_bootloader_supplies(struct ams643ye05 *ctx)
++{
++	int ret;
++
++	if (ctx->bias_gpio)
++		gpiod_set_value_cansleep(ctx->bias_gpio, 1);
++
++	if (ctx->vci_supply) {
++		ret = regulator_enable(ctx->vci_supply);
++		if (ret)
++			return ret;
++		ctx->vci_enabled = true;
++	}
++	if (ctx->panel_supply) {
++		ret = regulator_enable(ctx->panel_supply);
++		if (ret) {
++			if (ctx->vci_enabled)
++				regulator_disable(ctx->vci_supply);
++			return ret;
++		}
++		ctx->panel_enabled = true;
++	}
++	return 0;
++}
++
++static int ams643ye05_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.max_brightness = AMS643YE05_MAX_BRIGHTNESS,
++		.brightness = AMS643YE05_MAX_BRIGHTNESS,
++	};
++	struct ams643ye05 *ctx;
++	bool boot_on;
++	int ret;
++
++	ctx = devm_drm_panel_alloc(dev, struct ams643ye05, panel,
++				   &ams643ye05_panel_funcs,
++				   DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++
++	ctx->dsi = dsi;
++	ctx->vci_supply = devm_regulator_get_optional(dev, "vci");
++	if (IS_ERR(ctx->vci_supply)) {
++		if (PTR_ERR(ctx->vci_supply) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		ctx->vci_supply = NULL;
++	}
++	ctx->panel_supply = devm_regulator_get_optional(dev, "panel");
++	if (IS_ERR(ctx->panel_supply)) {
++		if (PTR_ERR(ctx->panel_supply) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		ctx->panel_supply = NULL;
++	}
++
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
++				     "failed to get reset GPIO\n");
++	ctx->bias_gpio = devm_gpiod_get_optional(dev, "bias", GPIOD_OUT_HIGH);
++	if (IS_ERR(ctx->bias_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->bias_gpio),
++				     "failed to get bias GPIO\n");
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = MIPI_DSI_MODE_LPM |
++			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	ctx->panel.prepare_prev_first = true;
++
++	ctx->backlight = devm_backlight_device_register(dev, dev_name(dev), dev,
++							ctx, &ams643ye05_bl_ops,
++							&props);
++	if (IS_ERR(ctx->backlight))
++		return dev_err_probe(dev, PTR_ERR(ctx->backlight),
++				     "failed to register backlight\n");
++	ctx->panel.backlight = ctx->backlight;
++
++	boot_on = of_property_read_bool(dev->of_node, "panel-boot-on");
++	if (boot_on) {
++		ret = ams643ye05_claim_bootloader_supplies(ctx);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "failed to claim bootloader supplies\n");
++		ctx->prepared = true;
++		ctx->enabled = true;
++	}
++
++	drm_panel_add(&ctx->panel);
++	ret = mtk_panel_ext_create(dev, &ams643ye05_ext_60,
++				   &ams643ye05_ext_funcs, &ctx->panel);
++	if (ret) {
++		drm_panel_remove(&ctx->panel);
++		return dev_err_probe(dev, ret,
++				     "failed to create MTK panel extension\n");
++	}
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret) {
++		drm_panel_remove(&ctx->panel);
++		return dev_err_probe(dev, ret, "failed to attach DSI device\n");
++	}
++
++	ctx->dsc.dsc_version_major = 1;
++	ctx->dsc.dsc_version_minor = 1;
++	ctx->dsc.slice_height = 30;
++	ctx->dsc.slice_width = 540;
++	ctx->dsc.slice_count = 2;
++	ctx->dsc.bits_per_component = 8;
++	ctx->dsc.bits_per_pixel = 8 << 4;
++	ctx->dsc.block_pred_enable = true;
++	ctx->dsc.pic_width = AMS643YE05_WIDTH;
++	ctx->dsc.pic_height = AMS643YE05_HEIGHT;
++	ctx->dsc.line_buf_depth = 9;
++	dsi->dsc = &ctx->dsc;
++
++	dev_info(dev, "AMS643YE05 panel registered (bootloader handoff: %d)\n",
++		 boot_on);
++	return 0;
++}
++
++static void ams643ye05_remove(struct mipi_dsi_device *dsi)
++{
++	struct ams643ye05 *ctx = mipi_dsi_get_drvdata(dsi);
++
++	mipi_dsi_detach(dsi);
++	drm_panel_remove(&ctx->panel);
++	if (ctx->prepared)
++		ams643ye05_power_off(ctx);
++}
++
++static const struct of_device_id ams643ye05_of_match[] = {
++	{ .compatible = "samsung,ams643ye05" },
++	/*
++	 * The OnePlus dtbo overlay adds panel2@0 with the vendor YE05 string
++	 * and makes it the active panel (the dsi0 ports endpoint points at it,
++	 * matching the lcm=...ams643ye05... kernel command line).  panel1@0
++	 * gets the YE01 string and must stay unbound.
++	 */
++	{ .compatible = "oplus20615_samsung_ams643ye05_1080p_dsi_cmd" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ams643ye05_of_match);
++
++static struct mipi_dsi_driver ams643ye05_driver = {
++	.probe = ams643ye05_probe,
++	.remove = ams643ye05_remove,
++	.driver = {
++		.name = "panel-samsung-ams643ye05",
++		.of_match_table = ams643ye05_of_match,
++	},
++};
++module_mipi_dsi_driver(ams643ye05_driver);
++
++MODULE_AUTHOR("Cheip OS port contributors");
++MODULE_DESCRIPTION("Samsung AMS643YE05 AMOLED panel (OnePlus Nord 2 5G)");
++MODULE_LICENSE("GPL");

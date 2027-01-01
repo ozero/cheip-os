@@ -1,0 +1,10 @@
+# /etc/libcamera/configuration.yaml
+# CPU debayer: without an IOMMU the msm DRM driver cannot import libcamera's
+# GPU-debayer buffers on MSM8974. Two threads keep the Krait cores from
+# hitting their thermal limit during full-size photo capture.
+---
+version: 1
+configuration:
+  software_isp:
+    mode: cpu
+    threads: 2

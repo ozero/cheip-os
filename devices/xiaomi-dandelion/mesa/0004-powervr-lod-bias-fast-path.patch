@@ -1,0 +1,24 @@
+Subject: [PATCH] powervr: skip the filtering workaround for texture() with a LOD bias too
+
+The proof that a texture needs no software filtering covered plain texture() only; FemtoVG samples with a
+bias of -0.5 and carried the whole workaround in its shader.
+
+How tested: Redmi 9A, GE8320, Cheip OS 0.6.46. Applies after the patch before it.
+---
+diff --git a/src/gallium/drivers/powervr/powervr_shader.c b/src/gallium/drivers/powervr/powervr_shader.c
+index ae9502f..283a8e3 100644
+--- a/src/gallium/drivers/powervr/powervr_shader.c
++++ b/src/gallium/drivers/powervr/powervr_shader.c
+@@ -65,7 +65,11 @@ powervr_filtered_units(struct powervr_context *ctx, nir_shader *nir,
+             const bool coord_lod = vs && tex->op == nir_texop_txl && tex->num_srcs == 2 &&
+                                    nir_tex_instr_src_index(tex, nir_tex_src_coord) >= 0 &&
+                                    nir_tex_instr_src_index(tex, nir_tex_src_lod) >= 0;
+-            if ((coord_only || coord_lod) && tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
++            /* A LOD bias only moves the mip selection of the same descriptor pair. */
++            const bool coord_bias = !vs && tex->op == nir_texop_txb && tex->num_srcs == 2 &&
++                                    nir_tex_instr_src_index(tex, nir_tex_src_coord) >= 0 &&
++                                    nir_tex_instr_src_index(tex, nir_tex_src_bias) >= 0;
++            if ((coord_only || coord_lod || coord_bias) && tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+                 !tex->is_array && !tex->is_shadow &&
+                 !tex->texture_non_uniform && !tex->sampler_non_uniform &&
+                 tex->texture_index < POWERVR_MAX_TEXTURE_UNITS &&

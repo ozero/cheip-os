@@ -79,7 +79,15 @@ export global Theme {
     // No blurred shadows: femtovg blurs them in extra passes every frame, too slow on the Adreno 305
     in-out property <bool> flat: false;
     // Lite (phone, software drawing): shorter animations, never none
-    out property <duration> slow: self.lite ? 240ms : 300ms;
+    out property <duration> slow: self.lite ? 260ms : 380ms;
     out property <duration> fast: self.lite ? 120ms : 160ms;
-    out property <duration> spatial: self.lite ? 260ms : 340ms;
+    out property <duration> spatial: self.lite ? 300ms : 460ms;
+    // An app's window growing out of its icon and going back into it, and the
+    // quick settings coming down (0.6.48: slower, and the fastest moment of
+    // the move spread over more frames: at 30 to 60 fps it reads as one move)
+    out property <duration> app-in: self.lite ? 360ms : 680ms;
+    out property <duration> app-out: self.lite ? 340ms : 600ms;
+    out property <duration> shade: self.lite ? 340ms : 560ms;
+    out property <easing> glide: cubic-bezier(0.34, 0.12, 0.12, 1);
+    out property <easing> settle: cubic-bezier(0.32, 0.05, 0.1, 1);
 }

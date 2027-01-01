@@ -29,6 +29,49 @@ const COMMON: &[(&str, &str)] = &[
 const MIC_ON: &[(&str, &str)] = &[("DEC1 MUX", "ADC1"), ("DEC2 MUX", "ADC1")];
 const MIC_OFF: &[(&str, &str)] = &[("DEC1 MUX", "ZERO"), ("DEC2 MUX", "ZERO")];
 
+const MARTINI_COMMON: &[(&str, &str)] = &[
+    // DSP: CS-Voice to and from the SLIMbus back end (per-route below)
+    ("CS-Voice Capture Mixer SLIMBUS_0_TX", "1"),
+    // Codec/amp levels for a call (Lumia 930 WCD9320 + TAS2552)
+    ("RX1 Digital Volume", "84"),
+    ("Earpiece Volume", "6"),
+    ("Capture Digital Volume", "124"),
+];
+
+fn has_control(card: u32, name: &str) -> bool {
+    Command::new("amixer")
+        .args(["-c", &card.to_string(), "cget", &format!("name={name}")])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Lumia 930 (martini) style card: abstract DAPM pin switches instead of the
+/// WCD9306 mixer controls of the Lumia 735.
+fn is_martini_voice(card: u32) -> bool {
+    has_control(card, "Loudspeaker Switch")
+        && has_control(card, "Earpiece Switch")
+        && !has_control(card, "RX1 MIX1 INP1")
+}
+
+fn martini_route(card: u32, speaker: bool) {
+    if speaker {
+        cset(card, &[
+            ("SEC_MI2S_RX Voice Mixer CS-Voice", "1"),
+            ("SLIMBUS_0_RX Voice Mixer CS-Voice", "0"),
+            ("Earpiece Switch", "0"),
+            ("Loudspeaker Switch", "1"),
+            ("Loudspeaker Mute", "0"),
+        ]);
+    } else {
+        cset(card, &[
+            ("SLIMBUS_0_RX Voice Mixer CS-Voice", "1"),
+            ("SEC_MI2S_RX Voice Mixer CS-Voice", "0"),
+            ("Earpiece Switch", "1"),
+        ]);
+    }
+}
+
 const EARPIECE_ON: &[(&str, &str)] = &[
     ("RX1 MIX1 INP1", "RX1"),
     ("RX1 MIX1 INP2", "RX2"),
@@ -144,6 +187,9 @@ pub fn start(speaker: bool) {
     if is_sdm_voice(card) {
         cset(card, SDM_COMMON);
         cset(card, if speaker { SDM_SPEAKER_ROUTE } else { SDM_EARPIECE_ROUTE });
+    } else if is_martini_voice(card) {
+        cset(card, MARTINI_COMMON);
+        martini_route(card, speaker);
     } else {
         cset(card, COMMON);
         cset(card, MIC_ON);
@@ -163,6 +209,8 @@ pub fn route(speaker: bool) {
     let Some((card, _)) = pcm() else { return };
     if is_sdm_voice(card) {
         cset(card, if speaker { SDM_SPEAKER_ROUTE } else { SDM_EARPIECE_ROUTE });
+    } else if is_martini_voice(card) {
+        martini_route(card, speaker);
     } else if speaker {
         cset(card, EARPIECE_OFF);
         cset(card, SPEAKER_ON);
@@ -176,6 +224,8 @@ pub fn mute(on: bool) {
     let Some((card, _)) = pcm() else { return };
     if is_sdm_voice(card) {
         cset(card, if on { SDM_MIC_OFF } else { SDM_MIC_ON });
+    } else if is_martini_voice(card) {
+        cset(card, &[("Capture Digital Volume", if on { "0" } else { "124" })]);
     } else {
         cset(card, if on { MIC_OFF } else { MIC_ON });
     }
@@ -189,6 +239,14 @@ pub fn stop() {
     let Some((card, _)) = pcm() else { return };
     if is_sdm_voice(card) {
         cset(card, SDM_STOP);
+    } else if is_martini_voice(card) {
+        cset(card, &[
+            ("SLIMBUS_0_RX Voice Mixer CS-Voice", "0"),
+            ("SEC_MI2S_RX Voice Mixer CS-Voice", "0"),
+            ("CS-Voice Capture Mixer SLIMBUS_0_TX", "0"),
+            ("Earpiece Switch", "0"),
+            ("Capture Digital Volume", "124"),
+        ]);
     } else {
         cset(card, STOP);
         cset(card, EARPIECE_OFF);

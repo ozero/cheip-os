@@ -1,0 +1,358 @@
+From c46bd7ee9c52d0dfc307f8aaecbcb1a10dd29880 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 08:48:31 +0000
+Subject: [PATCH 55/81] ASoC: samsung: exynos8895-abox: capture through WDMA1
+
+Add the capture direction to the ABOX DAI and PCM: UAIF0 -> NSRC0 -> SPUM
+(no ASRC) -> SIFM0 -> WDMA1, the path the vendor kernel sets with
+"ABOX NSRC0 = UAIF0", "SPUM ASRC1 = Off" and "SIFM0 = WDMA". The
+Calliope firmware runs it as its PCM capture task (IPC_PCMCAPTURE,
+channel 1, buffer at IOVA 0x82100000), signals WDMA1_BUF_FULL and reports
+the position; the WDMA1 status register is the fallback like the RDMA
+one. UAIF0 gets MIC_ENABLE with the stream, SIFM0 is flushed before it
+starts and the SPUM format follows the stream.
+
+Playback and capture keep their own substream, pointer and buffer
+mapping.
+---
+ sound/soc/samsung/exynos8895-abox.c | 162 ++++++++++++++++++++++------
+ 1 file changed, 127 insertions(+), 35 deletions(-)
+
+diff --git a/sound/soc/samsung/exynos8895-abox.c b/sound/soc/samsung/exynos8895-abox.c
+index 5c0856215..5d66ed975 100644
+--- a/sound/soc/samsung/exynos8895-abox.c
++++ b/sound/soc/samsung/exynos8895-abox.c
+@@ -84,6 +84,9 @@
+ #define ROUTE_UAIF_SPK4		GENMASK(19, 16)
+ #define ROUTE_RESERVED		0
+ #define ROUTE_SIFS0		1
++#define ABOX_ROUTE_CTRL1	0x0044
++#define ROUTE_NSRC0		GENMASK(3, 0)
++#define ROUTE_NSRC_UAIF0	8
+ #define ABOX_SPUS_CTRL0		0x0200
+ #define SPUS_RDMA0		GENMASK(3, 0)
+ #define SPUS_ASRC		BIT(0)
+@@ -98,8 +101,26 @@
+ #define ABOX_SPUS_CTRL1		0x0204
+ #define SPUS_MIXP_FORMAT	GENMASK(4, 0)
+ 
++/*
++ * Capture: UAIF0 -> NSRC0 -> SPUM (no ASRC) -> SIFM0 -> WDMA1, the path of
++ * the vendor's "ABOX NSRC0 = UAIF0, SPUM ASRC1 = Off, SIFM0 = WDMA".
++ */
++#define ABOX_SPUM_CTRL0		0x0300
++#define SPUM_NSRC0_ASRC		BIT(4)
++#define SPUM_NSRC0_OUT		BIT(7)	/* 0: SIFM0 to WDMA1 */
++#define ABOX_SPUM_CTRL1		0x0304
++#define SPUM_MIXP_FORMAT	GENMASK(12, 8)
++#define ABOX_SPUM_CTRL3		0x030c
++#define SPUM_SIFM0_FLUSH	BIT(0)
++
++#define ABOX_WDMA1_STATUS	0x2120
++#define WDMA_PROGRESS		BIT(31)
++#define WDMA_RBUF_OFFSET	GENMASK(28, 16)
++#define WDMA_RBUF_CNT		GENMASK(12, 0)
++
+ #define ABOX_UAIF_CTRL0(x)	(0x0500 + 0x10 * (x))
+ #define UAIF_SPK_ENABLE		BIT(0)
++#define UAIF_MIC_ENABLE		BIT(1)
+ /* set: UAIF drives BCLK and LRCLK */
+ #define UAIF_MODE_MASTER	BIT(2)
+ #define ABOX_UAIF_CTRL1(x)	(0x0504 + 0x10 * (x))
+@@ -131,6 +152,7 @@ static const unsigned int abox_uaifs[] = { 0, 4 };
+ #define IOVA_DRAM_FIRMWARE	0x80000000
+ #define DRAM_FIRMWARE_SIZE	(SZ_8M + SZ_4M)
+ #define IOVA_RDMA_BUFFER(x)	(0x81000000 + SZ_1M * (x))
++#define IOVA_WDMA_BUFFER(x)	(0x82000000 + SZ_1M * (x))
+ #define IOVA_IVA_FIRMWARE	0x90000000
+ #define IVA_FIRMWARE_SIZE	SZ_512K
+ /* voice processing memory, shared with the modem on the vendor kernel */
+@@ -145,6 +167,8 @@ static const unsigned int abox_uaifs[] = { 0, 4 };
+ enum abox_ipc_id {
+ 	IPC_SYSTEM = 1,
+ 	IPC_PCMPLAYBACK = 2,
++	IPC_PCMCAPTURE = 3,
++	WDMA1_BUF_FULL = 9,
+ 	IPC_ABOX_CONFIG = 0xa,
+ 	RDMA0_BUF_EMPTY = 0xb,
+ };
+@@ -238,9 +262,22 @@ struct abox {
+ 	unsigned int fmt;
+ 	enum abox_output output;
+ 	bool booted;
+-	struct snd_pcm_substream *substream;
+-	u32 pointer;
+-	bool buffer_mapped;
++	/* [SNDRV_PCM_STREAM_PLAYBACK]: RDMA0, [SNDRV_PCM_STREAM_CAPTURE]: WDMA1 */
++	struct abox_stream {
++		struct snd_pcm_substream *substream;
++		u32 pointer;
++		bool buffer_mapped;
++	} st[2];
++};
++
++/* the firmware's PCM task, channel and buffer address of each direction */
++static const struct {
++	u32 ipcid;
++	s32 channel;
++	u32 iova;
++} abox_dma[2] = {
++	[SNDRV_PCM_STREAM_PLAYBACK] = { IPC_PCMPLAYBACK, 0, IOVA_RDMA_BUFFER(0) },
++	[SNDRV_PCM_STREAM_CAPTURE] = { IPC_PCMCAPTURE, 1, IOVA_WDMA_BUFFER(1) },
+ };
+ 
+ /* sample format code used by SPUS and UAIF */
+@@ -330,23 +367,32 @@ static int abox_ipc(struct abox *abox, struct abox_ipc_msg *msg)
+ 	return 0;
+ }
+ 
+-static int abox_pcm_ipc(struct abox *abox, enum abox_pcm_msg type,
++static int abox_pcm_ipc(struct abox *abox, int stream, enum abox_pcm_msg type,
+ 			struct abox_ipc_msg *msg)
+ {
+-	msg->ipcid = IPC_PCMPLAYBACK;
+-	msg->task_id = 0;
++	msg->ipcid = abox_dma[stream].ipcid;
++	msg->task_id = abox_dma[stream].channel;
+ 	msg->msg.pcmtask.msgtype = type;
+-	msg->msg.pcmtask.channel_id = 0;
++	msg->msg.pcmtask.channel_id = abox_dma[stream].channel;
+ 	return abox_ipc(abox, msg);
+ }
+ 
++static void abox_period(struct abox *abox, int stream)
++{
++	if (abox->st[stream].substream)
++		snd_pcm_period_elapsed(abox->st[stream].substream);
++}
++
+ static void abox_handle_ipc(struct abox *abox, unsigned int irq)
+ {
+ 	struct abox_ipc_msg msg;
+ 
+ 	if (irq == RDMA0_BUF_EMPTY) {
+-		if (abox->substream)
+-			snd_pcm_period_elapsed(abox->substream);
++		abox_period(abox, SNDRV_PCM_STREAM_PLAYBACK);
++		return;
++	}
++	if (irq == WDMA1_BUF_FULL) {
++		abox_period(abox, SNDRV_PCM_STREAM_CAPTURE);
+ 		return;
+ 	}
+ 
+@@ -367,13 +413,17 @@ static void abox_handle_ipc(struct abox *abox, unsigned int irq)
+ 		}
+ 		break;
+ 	case IPC_PCMPLAYBACK:
++	case IPC_PCMCAPTURE: {
++		int stream = msg.ipcid == IPC_PCMCAPTURE ?
++			     SNDRV_PCM_STREAM_CAPTURE : SNDRV_PCM_STREAM_PLAYBACK;
++
+ 		if (msg.msg.pcmtask.msgtype == PCM_PLTDAI_POINTER &&
+-		    msg.msg.pcmtask.channel_id == 0) {
+-			abox->pointer = msg.msg.pcmtask.param.pointer;
+-			if (abox->substream)
+-				snd_pcm_period_elapsed(abox->substream);
++		    msg.msg.pcmtask.channel_id == abox_dma[stream].channel) {
++			abox->st[stream].pointer = msg.msg.pcmtask.param.pointer;
++			abox_period(abox, stream);
+ 		}
+ 		break;
++	}
+ 	default:
+ 		dev_dbg(abox->dev, "IPC %u from firmware\n", msg.ipcid);
+ 		break;
+@@ -620,6 +670,11 @@ static void abox_configure(struct abox *abox)
+ 	abox_update(abox, ABOX_SPUS_CTRL0, SPUS_RDMA0,
+ 		    FIELD_PREP(SPUS_OUT, SPUS_OUT_SIFS0));
+ 	abox_route(abox);
++
++	/* capture: UAIF0 -> NSRC0 -> SIFM0 -> WDMA1, no ASRC either */
++	abox_update(abox, ABOX_ROUTE_CTRL1, ROUTE_NSRC0,
++		    FIELD_PREP(ROUTE_NSRC0, ROUTE_NSRC_UAIF0));
++	abox_update(abox, ABOX_SPUM_CTRL0, SPUM_NSRC0_ASRC | SPUM_NSRC0_OUT, 0);
+ }
+ 
+ /**
+@@ -699,6 +754,9 @@ static int abox_dai_hw_params(struct snd_pcm_substream *substream,
+ 	/* the SPUS mixer output feeding SIFS0 has the same format */
+ 	abox_update(abox, ABOX_SPUS_CTRL1, SPUS_MIXP_FORMAT,
+ 		    FIELD_PREP(SPUS_MIXP_FORMAT, abox_format(width, channels)));
++	/* and so has the SPUM side of the capture */
++	abox_update(abox, ABOX_SPUM_CTRL1, SPUM_MIXP_FORMAT,
++		    FIELD_PREP(SPUM_MIXP_FORMAT, abox_format(width, channels)));
+ 
+ 	return 0;
+ }
+@@ -713,6 +771,12 @@ static int abox_dai_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	case SNDRV_PCM_TRIGGER_START:
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++			/* the microphones come in on UAIF0 only */
++			abox_update(abox, ABOX_UAIF_CTRL0(0), UAIF_MIC_ENABLE,
++				    UAIF_MIC_ENABLE);
++			break;
++		}
+ 		for (i = 0; i < ARRAY_SIZE(abox_uaifs); i++)
+ 			abox_update(abox, ABOX_UAIF_CTRL0(abox_uaifs[i]),
+ 				    UAIF_SPK_ENABLE, UAIF_SPK_ENABLE);
+@@ -728,6 +792,10 @@ static void abox_dai_shutdown(struct snd_pcm_substream *substream,
+ 
+ 	int i;
+ 
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++		abox_update(abox, ABOX_UAIF_CTRL0(0), UAIF_MIC_ENABLE, 0);
++		return;
++	}
+ 	/* disabled only here to avoid pops, like the vendor driver */
+ 	for (i = 0; i < ARRAY_SIZE(abox_uaifs); i++)
+ 		abox_update(abox, ABOX_UAIF_CTRL0(abox_uaifs[i]),
+@@ -750,6 +818,13 @@ static struct snd_soc_dai_driver abox_dai = {
+ 		.rates		= ABOX_RATES,
+ 		.formats	= ABOX_FORMATS,
+ 	},
++	.capture = {
++		.stream_name	= "UAIF0 Capture",
++		.channels_min	= 2,
++		.channels_max	= 2,
++		.rates		= ABOX_RATES,
++		.formats	= ABOX_FORMATS,
++	},
+ 	.ops = &abox_dai_ops,
+ };
+ 
+@@ -793,8 +868,8 @@ static int abox_pcm_open(struct snd_soc_component *component,
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	abox->substream = substream;
+-	return abox_pcm_ipc(abox, PCM_PLTDAI_OPEN, &msg);
++	abox->st[substream->stream].substream = substream;
++	return abox_pcm_ipc(abox, substream->stream, PCM_PLTDAI_OPEN, &msg);
+ }
+ 
+ static int abox_pcm_close(struct snd_soc_component *component,
+@@ -803,8 +878,8 @@ static int abox_pcm_close(struct snd_soc_component *component,
+ 	struct abox *abox = snd_soc_component_get_drvdata(component);
+ 	struct abox_ipc_msg msg = { };
+ 
+-	abox_pcm_ipc(abox, PCM_PLTDAI_CLOSE, &msg);
+-	abox->substream = NULL;
++	abox_pcm_ipc(abox, substream->stream, PCM_PLTDAI_CLOSE, &msg);
++	abox->st[substream->stream].substream = NULL;
+ 	return 0;
+ }
+ 
+@@ -813,23 +888,24 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
+ 			      struct snd_pcm_hw_params *params)
+ {
+ 	struct abox *abox = snd_soc_component_get_drvdata(component);
++	struct abox_stream *st = &abox->st[substream->stream];
++	u32 iova = abox_dma[substream->stream].iova;
+ 	struct abox_ipc_msg msg = { };
+ 	int ret;
+ 
+-	if (abox->buffer_mapped)
+-		iommu_unmap(abox->domain, IOVA_RDMA_BUFFER(0),
+-			    substream->dma_buffer.bytes);
+-	/* all of the preallocated area: the RDMA reads ahead of the end */
+-	ret = abox_alias(abox, IOVA_RDMA_BUFFER(0), substream->dma_buffer.addr,
++	if (st->buffer_mapped)
++		iommu_unmap(abox->domain, iova, substream->dma_buffer.bytes);
++	/* all of the preallocated area: the DMA runs ahead of the end */
++	ret = abox_alias(abox, iova, substream->dma_buffer.addr,
+ 			 substream->dma_buffer.bytes);
+ 	if (ret)
+ 		return ret;
+-	abox->buffer_mapped = true;
++	st->buffer_mapped = true;
+ 
+-	msg.msg.pcmtask.param.setbuff.phyaddr = IOVA_RDMA_BUFFER(0);
++	msg.msg.pcmtask.param.setbuff.phyaddr = iova;
+ 	msg.msg.pcmtask.param.setbuff.size = params_period_bytes(params);
+ 	msg.msg.pcmtask.param.setbuff.count = params_periods(params);
+-	ret = abox_pcm_ipc(abox, PCM_SET_BUFFER, &msg);
++	ret = abox_pcm_ipc(abox, substream->stream, PCM_SET_BUFFER, &msg);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -837,7 +913,7 @@ static int abox_pcm_hw_params(struct snd_soc_component *component,
+ 	msg.msg.pcmtask.param.hw_params.sample_rate = params_rate(params);
+ 	msg.msg.pcmtask.param.hw_params.bit_depth = params_width(params);
+ 	msg.msg.pcmtask.param.hw_params.channels = params_channels(params);
+-	return abox_pcm_ipc(abox, PCM_PLTDAI_HW_PARAMS, &msg);
++	return abox_pcm_ipc(abox, substream->stream, PCM_PLTDAI_HW_PARAMS, &msg);
+ }
+ 
+ static int abox_pcm_hw_free(struct snd_soc_component *component,
+@@ -846,11 +922,13 @@ static int abox_pcm_hw_free(struct snd_soc_component *component,
+ 	struct abox *abox = snd_soc_component_get_drvdata(component);
+ 	struct abox_ipc_msg msg = { };
+ 
+-	abox_pcm_ipc(abox, PCM_PLTDAI_HW_FREE, &msg);
+-	if (abox->buffer_mapped) {
+-		iommu_unmap(abox->domain, IOVA_RDMA_BUFFER(0),
++	struct abox_stream *st = &abox->st[substream->stream];
++
++	abox_pcm_ipc(abox, substream->stream, PCM_PLTDAI_HW_FREE, &msg);
++	if (st->buffer_mapped) {
++		iommu_unmap(abox->domain, abox_dma[substream->stream].iova,
+ 			    substream->dma_buffer.bytes);
+-		abox->buffer_mapped = false;
++		st->buffer_mapped = false;
+ 	}
+ 	return 0;
+ }
+@@ -861,8 +939,12 @@ static int abox_pcm_prepare(struct snd_soc_component *component,
+ 	struct abox *abox = snd_soc_component_get_drvdata(component);
+ 	struct abox_ipc_msg msg = { };
+ 
+-	abox->pointer = 0;
+-	return abox_pcm_ipc(abox, PCM_PLTDAI_PREPARE, &msg);
++	abox->st[substream->stream].pointer = 0;
++	/* start the capture from an empty SIFM0, as the vendor DAPM does */
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
++		abox_update(abox, ABOX_SPUM_CTRL3, SPUM_SIFM0_FLUSH,
++			    SPUM_SIFM0_FLUSH);
++	return abox_pcm_ipc(abox, substream->stream, PCM_PLTDAI_PREPARE, &msg);
+ }
+ 
+ static int abox_pcm_trigger(struct snd_soc_component *component,
+@@ -886,7 +968,7 @@ static int abox_pcm_trigger(struct snd_soc_component *component,
+ 		return -EINVAL;
+ 	}
+ 
+-	return abox_pcm_ipc(abox, PCM_PLTDAI_TRIGGER, &msg);
++	return abox_pcm_ipc(abox, substream->stream, PCM_PLTDAI_TRIGGER, &msg);
+ }
+ 
+ static snd_pcm_uframes_t abox_pcm_pointer(struct snd_soc_component *component,
+@@ -895,11 +977,21 @@ static snd_pcm_uframes_t abox_pcm_pointer(struct snd_soc_component *component,
+ 	struct abox *abox = snd_soc_component_get_drvdata(component);
+ 	size_t buffer_bytes = snd_pcm_lib_buffer_bytes(substream);
+ 	size_t period_bytes = snd_pcm_lib_period_bytes(substream);
++	u32 iova = abox_dma[substream->stream].iova;
++	u32 pointer = abox->st[substream->stream].pointer;
+ 	u32 status, offset, pos = 0;
+ 
+-	if (abox->pointer >= IOVA_RDMA_BUFFER(0)) {
++	if (pointer >= iova) {
+ 		/* reported by the firmware */
+-		pos = abox->pointer - IOVA_RDMA_BUFFER(0);
++		pos = pointer - iova;
++	} else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++		/* the WDMA status, laid out like the RDMA one */
++		status = readl(abox->sfr + ABOX_WDMA1_STATUS);
++		if (status & WDMA_PROGRESS) {
++			offset = FIELD_GET(WDMA_RBUF_OFFSET, status) << 4;
++			offset = rounddown(offset % buffer_bytes, period_bytes);
++			pos = offset + (FIELD_GET(WDMA_RBUF_CNT, status) << 4);
++		}
+ 	} else {
+ 		/*
+ 		 * The firmware only signals the periods (RDMA0_BUF_EMPTY):
+-- 
+2.39.5
+

@@ -1,0 +1,71 @@
+From 02c242efab2fbced2a91cc6a8d31e75ff5ee53f9 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:06 +0100
+Subject: [PATCH 26/46] irqchip qcom mpm flush vmpm at system suspend
+
+Taken from MahanHD/postmarketos-amami patches/0076-irqchip-qcom-mpm-flush-vmpm-at-system-suspend.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/irqchip/irq-qcom-mpm.c | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/drivers/irqchip/irq-qcom-mpm.c b/drivers/irqchip/irq-qcom-mpm.c
+index 8d569f7c5..f0d4a9300 100644
+--- a/drivers/irqchip/irq-qcom-mpm.c
++++ b/drivers/irqchip/irq-qcom-mpm.c
+@@ -21,6 +21,7 @@
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/irq.h>
+ #include <linux/spinlock.h>
++#include <linux/syscore_ops.h>
+ 
+ /*
+  * This is the driver for Qualcomm MPM (MSM Power Manager) interrupt controller,
+@@ -309,6 +310,35 @@ static int mpm_pd_power_off(struct generic_pm_domain *genpd)
+ 	return 0;
+ }
+ 
++/*
++ * Flushing vMPM is a genpd power_off, which assumes something downstream of this
++ * domain gets powered down - on SoCs with PSCI that is the CPU cluster, whose
++ * genpd chain reaches here. This SoC has no genpd-based cpuidle and nothing
++ * consumes this domain, so power_off would never run and vMPM would never reach
++ * the hardware: the wakeup set would be configured and then thrown away.
++ *
++ * Flush from syscore instead. It runs after the noirq phase on the boot CPU with
++ * interrupts already off, which is the same point the genpd path would have
++ * reached, and by then the PM core has disabled every non-wakeup interrupt - so
++ * the ENABLE bits left set in vMPM are exactly the wakeup sources.
++ *
++ * A failure here deliberately aborts the suspend. Going to sleep with vMPM
++ * unflushed means going to sleep with nothing watching for a wakeup.
++ */
++static struct qcom_mpm_priv *qcom_mpm_syscore_priv;
++
++static int qcom_mpm_syscore_suspend(void)
++{
++	if (!qcom_mpm_syscore_priv)
++		return 0;
++
++	return mpm_pd_power_off(&qcom_mpm_syscore_priv->genpd);
++}
++
++static struct syscore_ops qcom_mpm_syscore_ops = {
++	.suspend = qcom_mpm_syscore_suspend,
++};
++
+ static bool gic_hwirq_is_mapped(struct mpm_gic_map *maps, int cnt, u32 hwirq)
+ {
+ 	int i;
+@@ -466,6 +496,9 @@ static int qcom_mpm_init(struct device_node *np, struct device_node *parent)
+ 		goto remove_domain;
+ 	}
+ 
++	qcom_mpm_syscore_priv = priv;
++	register_syscore_ops(&qcom_mpm_syscore_ops);
++
+ 	return 0;
+ 
+ remove_domain:
+-- 
+2.56.1
+

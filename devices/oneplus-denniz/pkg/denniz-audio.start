@@ -1,0 +1,23 @@
+#!/bin/sh
+# OnePlus Nord 2 5G (oneplus-denniz): set the AFE I2S3 -> TFA9874 speaker
+# route once per boot. The mixer controls are volatile and default to the
+# wrong state after a reboot, leaving playback silent even though the DAPM
+# path and the amplifiers report On.
+i=0
+while [ "$i" -lt 30 ]; do
+	grep -q mt6893_mt6359 /proc/asound/cards 2>/dev/null && break
+	i=$((i + 1))
+	sleep 1
+done
+grep -q mt6893_mt6359 /proc/asound/cards 2>/dev/null || exit 0
+
+LOG=/var/log/cheip-denniz-audio.log
+{
+	amixer -c 0 cset name='I2S3_HD_Mux' Low_Jitter
+	amixer -c 0 cset name='I2S3_CH1 DL1_CH1' on
+	amixer -c 0 cset name='I2S3_CH2 DL1_CH2' on
+	amixer -c 0 cset name='I2S3_CH1 PCM_2_CAP_CH1' off
+	amixer -c 0 cset name='I2S3_CH2 PCM_2_CAP_CH1' off
+	amixer -c 0 cset name='I2S3_CH2 PCM_2_CAP_CH2' off
+} > "$LOG" 2>&1
+exit 0

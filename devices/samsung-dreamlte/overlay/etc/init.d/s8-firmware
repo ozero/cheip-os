@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="Galaxy S8: chip firmware from the phone's own SYSTEM partition"
+
+depend() {
+	need devfs sysfs
+	before udev udev-trigger modules
+}
+
+start() {
+	[ -e /lib/firmware/s8/.from-system ] && return 0
+	ebegin "Copying the chip firmware from SYSTEM"
+	/usr/libexec/s8/s8-firmware > /var/log/s8-firmware.log 2>&1
+	eend $?
+}

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Switch between the speakers and the headphones when a plug goes in or out
+C=S84
+c() { amixer -q -c $C cset name="$1" "$2"; }
+route() {
+	if amixer -c $C cget iface=CARD,name="Headphone Jack" | grep -q "values=on"; then
+		[ "$now" = hp ] && return; now=hp
+		c "RX4 MIX1 INP1" ZERO; c "RX6 MIX1 INP1" ZERO
+		c "HPHL Volume" 8; c "HPHR Volume" 8
+		c "RX1 Digital Volume" 70; c "RX2 Digital Volume" 70
+		c "CLASS_H_DSM MUX" DSM_HPHL_RX1; c "HPHL DAC Switch" 1
+		c "RX1 MIX1 INP1" RX1; c "RX2 MIX1 INP1" RX2
+	else
+		[ "$now" = spk ] && return; now=spk
+		c "RX1 MIX1 INP1" ZERO; c "RX2 MIX1 INP1" ZERO; c "HPHL DAC Switch" 0
+		c "RX4 MIX1 INP1" RX2; c "RX6 MIX1 INP1" RX1
+	fi
+	echo "$now"
+}
+ev=
+for n in /sys/class/input/event*/device/name; do
+	grep -q "Headphone Jack" "$n" && ev=${n#/sys/class/input/} && ev=/dev/input/${ev%%/*}
+done
+[ -n "$ev" ] || { echo "no headphone jack input" >&2; exit 1; }
+exec 3<"$ev"
+route
+# Blocks until the plug moves, so it costs nothing in between
+while dd bs=16 count=4 <&3 >/dev/null 2>&1; do route; done

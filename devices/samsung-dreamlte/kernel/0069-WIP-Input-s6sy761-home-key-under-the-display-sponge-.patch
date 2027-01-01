@@ -1,0 +1,137 @@
+From e68069280eb16a9e1b68538724f4537cc48619b1 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 10:13:00 +0000
+Subject: [PATCH 69/81] WIP: Input: s6sy761: home key under the display (sponge
+ FORCE_KEY)
+
+The S8 has no physical home button: a hard press in the bottom zone is
+sensed by the controller firmware (sponge library), which reports it as a
+status event (type SPONGE_INFO, id FORCE_KEY, bit 6 touched / 7 released)
+once the sponge mode byte has FORCE_KEY set (Samsung sec_ts). With the
+samsung,force-home-key DT property it is switched on at open/resume and
+reported as KEY_HOMEPAGE.
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   |  2 +
+ drivers/input/touchscreen/s6sy761.c           | 54 ++++++++++++++++++-
+ 2 files changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 9064a2f5a..b5e5d9f94 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -350,6 +350,8 @@ &hsi2c_23 {
+ 	/* vendor: sec,sec_ts @ 0x48, firmware y761_dream1 (S6SY761) */
+ 	touchscreen@48 {
+ 		compatible = "samsung,s6sy761";
++		/* hard press in the bottom zone = home key (sponge FORCE_KEY) */
++		samsung,force-home-key;
+ 		reg = <0x48>;
+ 
+ 		interrupt-parent = <&gpa1>;
+diff --git a/drivers/input/touchscreen/s6sy761.c b/drivers/input/touchscreen/s6sy761.c
+index 0bc015bd2..855e6b1fc 100644
+--- a/drivers/input/touchscreen/s6sy761.c
++++ b/drivers/input/touchscreen/s6sy761.c
+@@ -61,6 +61,20 @@
+ #define S6SY761_EVENT_ID_COORDINATE	0x00
+ #define S6SY761_EVENT_ID_STATUS		0x01
+ 
++/*
++ * Force key ("home" button under the display, S8): the controller firmware
++ * ("sponge" library) senses a hard press in its home key zone and sends a
++ * status event of type SPONGE_INFO, id FORCE_KEY. It has to be switched on
++ * with the sponge mode byte (Samsung sec_ts: SEC_TS_MODE_SPONGE_FORCE_KEY).
++ */
++#define S6SY761_SPONGE_WRITE_PARAM	0x91
++#define S6SY761_SPONGE_NOTIFY		0x93
++#define S6SY761_SPONGE_MODE_FORCE_KEY	0x40
++#define S6SY761_STYPE_SPONGE_INFO	0x06	/* byte 0 bits 5:2 */
++#define S6SY761_SPONGE_FORCE_KEY	0x00	/* byte 1 */
++#define S6SY761_FORCE_TOUCHED		BIT(6)	/* byte 2 */
++#define S6SY761_FORCE_RELEASED		BIT(7)
++
+ /* event register masks */
+ #define S6SY761_MASK_TOUCH_STATE	0xc0 /* byte 0 */
+ #define S6SY761_MASK_TID		0x3c
+@@ -108,6 +122,7 @@ struct s6sy761_data {
+ 
+ 	u16 devid;
+ 	u8 tx_channel;
++	bool force_key;
+ };
+ 
+ /*
+@@ -212,6 +227,15 @@ static void s6sy761_handle_events(struct s6sy761_data *sdata, u8 n_events)
+ 			break;
+ 
+ 		case S6SY761_EVENT_ID_STATUS:
++			if (sdata->force_key &&
++			    ((event[0] >> 2) & 0xf) == S6SY761_STYPE_SPONGE_INFO &&
++			    event[1] == S6SY761_SPONGE_FORCE_KEY) {
++				if (event[2] & S6SY761_FORCE_TOUCHED)
++					input_report_key(sdata->input, KEY_HOMEPAGE, 1);
++				else if (event[2] & S6SY761_FORCE_RELEASED)
++					input_report_key(sdata->input, KEY_HOMEPAGE, 0);
++				input_sync(sdata->input);
++			}
+ 			break;
+ 
+ 		default:
+@@ -255,11 +279,32 @@ static irqreturn_t s6sy761_irq_handler(int irq, void *dev)
+ 	return IRQ_HANDLED;
+ }
+ 
++static int s6sy761_force_key_on(struct s6sy761_data *sdata)
++{
++	u8 mode[3] = { 0x00, 0x00, S6SY761_SPONGE_MODE_FORCE_KEY };
++	int err;
++
++	if (!sdata->force_key)
++		return 0;
++	err = i2c_smbus_write_i2c_block_data(sdata->client,
++					     S6SY761_SPONGE_WRITE_PARAM,
++					     sizeof(mode), mode);
++	if (!err)
++		err = i2c_smbus_write_byte(sdata->client, S6SY761_SPONGE_NOTIFY);
++	if (err)
++		dev_warn(&sdata->client->dev, "force key: %d\n", err);
++	return 0;
++}
++
+ static int s6sy761_input_open(struct input_dev *dev)
+ {
+ 	struct s6sy761_data *sdata = input_get_drvdata(dev);
++	int err;
+ 
+-	return i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
++	err = i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
++	if (!err)
++		s6sy761_force_key_on(sdata);
++	return err;
+ }
+ 
+ static void s6sy761_input_close(struct input_dev *dev)
+@@ -465,6 +510,11 @@ static int s6sy761_probe(struct i2c_client *client)
+ 	input_set_abs_params(sdata->input, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
+ 	input_set_abs_params(sdata->input, ABS_MT_PRESSURE, 0, 255, 0, 0);
+ 
++	sdata->force_key = device_property_read_bool(&client->dev,
++						      "samsung,force-home-key");
++	if (sdata->force_key)
++		input_set_capability(sdata->input, EV_KEY, KEY_HOMEPAGE);
++
+ 	touchscreen_parse_properties(sdata->input, true, &sdata->prop);
+ 
+ 	if (!input_abs_get_max(sdata->input, ABS_X) ||
+@@ -542,6 +592,8 @@ static int s6sy761_resume(struct device *dev)
+ 		return 0;
+ 
+ 	err = i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
++	if (!err)
++		s6sy761_force_key_on(sdata);
+ 
+ 	return err;
+ }
+-- 
+2.39.5
+

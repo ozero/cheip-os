@@ -1,0 +1,7 @@
+# Sensors behind the SLPI; the chip sits turned half round in the display plane
+SUBSYSTEM=="misc", KERNEL=="fastrpc-sdsp*", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel ssc-light ssc-compass", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"
+# The grip sensor is the phone's proximity sensor
+SUBSYSTEM=="iio", KERNEL=="iio:device*", ATTR{name}=="sx9360", ENV{IIO_SENSOR_PROXY_TYPE}+="iio-poll-proximity", ENV{PROXIMITY_RAW_ATTR}="in_proximity1_raw", ENV{PROXIMITY_NEAR_LEVEL}="20"
+# The outer screen stays dark for now, so its touch must not reach the shell:
+# in a pocket it would press things on the main screen
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="Zinitix*", ENV{LIBINPUT_IGNORE_DEVICE}="1"

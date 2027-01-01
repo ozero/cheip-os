@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="Opens the SIM's session, which the modem leaves closed"
+
+depend() {
+	after rmtfs
+}
+
+# One job that ends by itself: in the background, so a slow card or an empty
+# tray never holds the start
+start() {
+	ebegin "Opening the SIM in the background"
+	/usr/libexec/b2q/sim </dev/null >/var/log/b2q-sim.log 2>&1 &
+	eend 0
+}

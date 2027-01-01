@@ -1,0 +1,160 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] media: venus: add MSM8974
+
+TrustZone needs a page table pool for the secure context banks before it releases the core.
+---
+diff --git a/drivers/media/platform/qcom/venus/Kconfig b/drivers/media/platform/qcom/venus/Kconfig
+index ffb731ecd..81be15b26 100644
+--- a/drivers/media/platform/qcom/venus/Kconfig
++++ b/drivers/media/platform/qcom/venus/Kconfig
+@@ -2,7 +2,7 @@ config VIDEO_QCOM_VENUS
+ 	tristate "Qualcomm Venus V4L2 encoder/decoder driver"
+ 	depends on V4L_MEM2MEM_DRIVERS
+ 	depends on VIDEO_DEV && QCOM_SMEM
+-	depends on (ARCH_QCOM && ARM64 && IOMMU_API) || COMPILE_TEST
++	depends on (ARCH_QCOM && IOMMU_API) || COMPILE_TEST
+ 	select OF_DYNAMIC if ARCH_QCOM
+ 	select QCOM_MDT_LOADER if ARCH_QCOM
+ 	select QCOM_SCM
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+index 4c049c694..f0de5c735 100644
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -675,6 +675,43 @@ static const struct venus_resources msm8916_res = {
+ 	.enc_nodename = "video-encoder",
+ };
+ 
++/* From the downstream msm8974-v2 "qcom,load-freq-tbl" and "qcom,reg-presets" */
++static const struct freq_tbl msm8974_freq_table[] = {
++	{ 979200, 465000000 },
++	{ 783360, 465000000 },
++	{ 489600, 266670000 },	/* 1920x1088 @ 60 */
++	{ 244800, 133330000 },	/* 1920x1088 @ 30 */
++};
++
++static const struct reg_val msm8974_reg_preset[] = {
++	{ 0x80004, 0x00000001 },
++	{ 0x80070, 0x00011fff },
++	{ 0x80074, 0x000000a4 },
++	{ 0x800a8, 0x00001fff },
++	{ 0x80124, 0x00000003 },
++	{ 0xe0020, 0x05555556 },
++	{ 0xe0024, 0x00000000 },
++};
++
++static const struct venus_resources msm8974_res = {
++	.freq_tbl = msm8974_freq_table,
++	.freq_tbl_size = ARRAY_SIZE(msm8974_freq_table),
++	.reg_tbl = msm8974_reg_preset,
++	.reg_tbl_size = ARRAY_SIZE(msm8974_reg_preset),
++	.clks = { "core", "iface", "bus", "mbus" },
++	.clks_num = 4,
++	.max_load = 1216800,
++	.hfi_version = HFI_VERSION_1XX,
++	.vmem_id = VIDC_RESOURCE_NONE,
++	.vmem_size = 0,
++	.vmem_addr = 0,
++	.dma_mask = 0xddc00000 - 1,
++	.sec_iommu_init = true,
++	.fwname = "qcom/msm8974/venus.mdt",
++	.dec_nodename = "video-decoder",
++	.enc_nodename = "video-encoder",
++};
++
+ static const struct freq_tbl msm8996_freq_table[] = {
+ 	{ 1944000, 520000000 },	/* 4k UHD @ 60 (decode only) */
+ 	{  972000, 520000000 },	/* 4k UHD @ 30 */
+@@ -1059,6 +1096,7 @@ static const struct venus_resources sc7280_res = {
+ 
+ static const struct of_device_id venus_dt_match[] = {
+ 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
++	{ .compatible = "qcom,msm8974-venus", .data = &msm8974_res, },
+ 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
+ 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
+ 	{ .compatible = "qcom,sdm660-venus", .data = &sdm660_res, },
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+index 5b1ba1c69..540a929f2 100644
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -91,6 +91,7 @@ struct venus_resources {
+ 	u32 cp_size;
+ 	u32 cp_nonpixel_start;
+ 	u32 cp_nonpixel_size;
++	bool sec_iommu_init;
+ 	const char *fwname;
+ 	const char *enc_nodename;
+ 	const char *dec_nodename;
+diff --git a/drivers/media/platform/qcom/venus/firmware.c b/drivers/media/platform/qcom/venus/firmware.c
+index 66a18830e..154696b83 100644
+--- a/drivers/media/platform/qcom/venus/firmware.c
++++ b/drivers/media/platform/qcom/venus/firmware.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/device.h>
++#include <linux/dma-mapping.h>
+ #include <linux/firmware.h>
+ #include <linux/kernel.h>
+ #include <linux/iommu.h>
+@@ -21,6 +22,7 @@
+ #include "firmware.h"
+ #include "hfi_venus_io.h"
+ 
++#define VENUS_IOMMU_SEC_ID		0
+ #define VENUS_PAS_ID			9
+ #define VENUS_FW_MEM_SIZE		(6 * SZ_1M)
+ #define VENUS_FW_START_ADDR		0x0
+@@ -207,6 +209,38 @@ static int venus_shutdown_no_tz(struct venus_core *core)
+ 	return 0;
+ }
+ 
++/*
++ * On MSM8974 TrustZone refuses to release the Venus CPU from reset until it
++ * owns a page table pool for the secure context banks of the Venus IOMMU and
++ * has restored their configuration. Nothing else does that here, because no
++ * driver is bound to that IOMMU.
++ */
++static int venus_sec_iommu_init(struct device *dev)
++{
++	static bool done;
++	dma_addr_t paddr;
++	size_t size = 0;
++	int ret;
++
++	if (!done) {
++		ret = qcom_scm_iommu_secure_ptbl_size(0, &size);
++		if (ret)
++			return ret;
++
++		/* owned by TrustZone from here on, so never freed */
++		if (!dma_alloc_attrs(dev, size, &paddr, GFP_KERNEL,
++				     DMA_ATTR_NO_KERNEL_MAPPING))
++			return -ENOMEM;
++
++		ret = qcom_scm_iommu_secure_ptbl_init(paddr, size, 0);
++		if (ret)
++			dev_warn(dev, "secure page table init: %d\n", ret);
++		done = true;
++	}
++
++	return qcom_scm_restore_sec_cfg(VENUS_IOMMU_SEC_ID, 0);
++}
++
+ int venus_boot(struct venus_core *core)
+ {
+ 	struct device *dev = core->dev;
+@@ -234,6 +268,14 @@ int venus_boot(struct venus_core *core)
+ 	core->fw.mem_size = mem_size;
+ 	core->fw.mem_phys = mem_phys;
+ 
++	if (core->use_tz && res->sec_iommu_init) {
++		ret = venus_sec_iommu_init(dev);
++		if (ret) {
++			dev_err(dev, "secure iommu setup failed: %d\n", ret);
++			return ret;
++		}
++	}
++
+ 	if (core->use_tz)
+ 		ret = qcom_scm_pas_auth_and_reset(VENUS_PAS_ID);
+ 	else

@@ -1,0 +1,70 @@
+From 9c2dbba98b91887cfb2b664dbb0d4d28854291fd Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 14:43:43 +0100
+Subject: [PATCH 1/2] dts: msm8974: samsung: add Galaxy Tab Pro 8.4 Wi-Fi
+ (mondrianwifi)
+
+The SM-T320 uses an APQ8074 with Samsung-encoded msm-id 0xB801FF01
+(hw revs 00/07/08/12). Without these entries in the QCDT table the
+stock bootloader finds no matching DTB and refuses to boot lk2nd.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ lk2nd/device/dts/msm8974/samsung.dts | 36 +++++++++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/lk2nd/device/dts/msm8974/samsung.dts b/lk2nd/device/dts/msm8974/samsung.dts
+index 2803418a..e16074c6 100644
+--- a/lk2nd/device/dts/msm8974/samsung.dts
++++ b/lk2nd/device/dts/msm8974/samsung.dts
+@@ -7,7 +7,11 @@
+ 	qcom,msm-id = <0x7E01FF01 7 0>,
+ 		      <0xC208FF01 1 0x10000>,
+ 		      <0xC208FF01 10 0x10000>,
+-		      <0xC208FF01 14 0x10000>;
++		      <0xC208FF01 14 0x10000>,
++		      <0xB801FF01 0 0>,
++		      <0xB801FF01 7 0>,
++		      <0xB801FF01 8 0>,
++		      <0xB801FF01 12 0>;
+ };
+ 
+ &lk2nd {
+@@ -222,4 +226,34 @@
+ 			};
+ 		};
+ 	};
++
++	/* APQ8074, rev 00/07/08/12 */
++
++	mondrianwifi {
++		model = "Samsung Galaxy Tab Pro 8.4 (Wi-Fi) (SM-T320)";
++		compatible = "samsung,mondrianwifi";
++		qcom,msm-id = <0xB801FF01 0 0>,
++			      <0xB801FF01 7 0>,
++			      <0xB801FF01 8 0>,
++			      <0xB801FF01 12 0>;
++		lk2nd,match-bootloader = "T320*";
++
++		lk2nd,dtb-files = "apq8074-samsung-mondrianwifi";
++
++		gpio-keys {
++			compatible = "gpio-keys";
++			home {
++				lk2nd,code = <KEY_HOME>;
++				gpios = <&pmic 3 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
++			};
++			down {
++				lk2nd,code = <KEY_VOLUMEDOWN>;
++				gpios = <&pmic 2 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
++			};
++			up {
++				lk2nd,code = <KEY_VOLUMEUP>;
++				gpios = <&pmic 5 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
++			};
++		};
++	};
+ };
+-- 
+2.56.1
+

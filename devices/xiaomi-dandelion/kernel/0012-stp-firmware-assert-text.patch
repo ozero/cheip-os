@@ -1,0 +1,21 @@
+Subject: [PATCH] stp: print the text of a CONSYS firmware assert
+
+The firmware names the source line it stopped at; this is how the roaming crash was found.
+
+How tested: Redmi 9A (M2006C3LG), Linux 7.4.0-rc7.
+---
+diff --git a/drivers/misc/stp/stp_btif_serdev.c b/drivers/misc/stp/stp_btif_serdev.c
+index 5ac57da1fe..f007297ae9 100644
+--- a/drivers/misc/stp/stp_btif_serdev.c
++++ b/drivers/misc/stp/stp_btif_serdev.c
+@@ -142,6 +142,10 @@ static void stp_serdev_rx_byte(struct stp_serdev *b, u8 c)
+ 			b->txack = b->rx_seq;
+ 		}
+ 		b->rx_frames++;
++		/* channel 5: the CONSYS firmware reports an assert as text */
++		if (b->rx_chan == 5)
++			dev_err(b->dev, "CONSYS firmware: %*pE\n",
++				(int)min_t(u16, b->rx_len, 256), b->rx_buf);
+ 		dev_info_ratelimited(b->dev, "STP RX chan=%u len=%u seq=%u ack=%u: %*ph\n",
+ 				     b->rx_chan, b->rx_len, b->rx_seq, b->rx_ack,
+ 				     (int)min_t(u16, b->rx_len, 32), b->rx_buf);

@@ -56,7 +56,7 @@ thread_local! {
     static RELAY_ASKED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
-fn cache() -> PathBuf {
+pub(crate) fn cache() -> PathBuf {
     let d = crate::media::cache_dir().with_file_name("audio");
     let _ = std::fs::create_dir_all(&d);
     d
@@ -66,7 +66,7 @@ fn letter(s: &str) -> slint::SharedString {
     s.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "♪".into()).into()
 }
 
-fn mmss(s: u64) -> String {
+pub(crate) fn mmss(s: u64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
@@ -141,6 +141,7 @@ fn play_uri(ui: &AppWindow, what: Now, uri: &str, local: Option<&Path>) {
         return;
     }
     NOW.with(|n| *n.borrow_mut() = Some(what));
+    crate::ctl_mpris::own_started();
     let a = ui.global::<Audio>();
     a.set_active(true);
     a.set_playing(true);
@@ -170,8 +171,35 @@ pub fn play_file(ui: &AppWindow, path: &Path) {
     play_uri(ui, Now::Track(i), "", Some(path));
 }
 
+/// Whether this player plays; None with nothing in it
+pub(crate) fn playing() -> Option<bool> {
+    NOW.with(|n| n.borrow().is_some()).then(|| PLAYER.with(|p| p.borrow().as_ref().is_some_and(|p| p.is_playing())))
+}
+
+/// An app plays now (ctl_mpris): this player waits
+pub(crate) fn pause(ui: &AppWindow) {
+    if playing() == Some(true) {
+        PLAYER.with(|p| {
+            if let Some(p) = p.borrow_mut().as_mut() {
+                p.set_playing(false);
+            }
+        });
+        ui.global::<Audio>().set_playing(false);
+    }
+}
+
+/// The card back from an app: what this player has, or nothing
+pub(crate) fn show(ui: &AppWindow) {
+    let on = playing();
+    let a = ui.global::<Audio>();
+    a.set_active(on.is_some());
+    a.set_playing(on == Some(true));
+    push_now(ui);
+}
+
 fn push_now(ui: &AppWindow) {
     let a = ui.global::<Audio>();
+    a.set_own(true);
     let Some(now) = NOW.with(|n| n.borrow().clone()) else {
         a.set_active(false);
         return;
@@ -202,10 +230,15 @@ fn push_now(ui: &AppWindow) {
     a.set_art(im);
     a.set_has_art(has);
     a.set_live(live);
+    a.set_can_seek(!live);
+    a.set_app(if source == "Music" { "music" } else { "radio" }.into());
     a.set_source(source.into());
 }
 
 fn tick(ui: &AppWindow) {
+    if crate::ctl_mpris::tick(ui) {
+        return;
+    }
     // a new sound output (Bluetooth headphones on or off): the song goes on
     // there from the same place
     let route = crate::system::audio_route_gen();
@@ -257,6 +290,7 @@ fn tick(ui: &AppWindow) {
     a.set_progress(if dur > 0 { pos as f32 / dur as f32 } else { 0.0 });
     a.set_pos(mmss(pos).into());
     a.set_dur(if dur > 0 { mmss(dur).into() } else { "".into() });
+    a.set_secs(dur as i32);
     match ev {
         Event::Eos => next(ui, 1),
         Event::Error(e) => {
@@ -564,10 +598,16 @@ fn open_pod(i: usize) {
     });
 }
 
-pub fn wire(ui: &AppWindow, _st: &Shared) {
+pub fn wire(ui: &AppWindow, st: &Shared) {
+    if st.borrow().live {
+        crate::ctl_mpris::start();
+    }
     let a = ui.global::<Audio>();
     a.on_toggle(|| {
         let Some(ui) = controller::ui_handle() else { return };
+        if crate::ctl_mpris::toggle(&ui) {
+            return;
+        }
         let on = PLAYER.with(|p| {
             let mut p = p.borrow_mut();
             let Some(p) = p.as_mut() else { return false };
@@ -575,15 +615,18 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             p.set_playing(on);
             on
         });
+        if on {
+            crate::ctl_mpris::own_started();
+        }
         ui.global::<Audio>().set_playing(on);
     });
     a.on_next(|| {
-        if let Some(ui) = controller::ui_handle() {
+        if let Some(ui) = controller::ui_handle().filter(|ui| !crate::ctl_mpris::next(ui, 1)) {
             next(&ui, 1);
         }
     });
     a.on_prev(|| {
-        if let Some(ui) = controller::ui_handle() {
+        if let Some(ui) = controller::ui_handle().filter(|ui| !crate::ctl_mpris::next(ui, -1)) {
             // more than 4 s in: back to the start of the same one
             let pos = PLAYER.with(|p| p.borrow().as_ref().map(|p| p.position()).unwrap_or(0));
             if pos > 4 {
@@ -598,11 +641,18 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
         }
     });
     a.on_seek(|f| {
+        if controller::ui_handle().is_some_and(|ui| crate::ctl_mpris::seek(&ui, f)) {
+            return;
+        }
         PLAYER.with(|p| {
             if let Some(p) = p.borrow().as_ref() {
                 p.seek_fraction(f);
             }
         });
+        // the line stays where the finger left it, not back until the next tick
+        if let Some(ui) = controller::ui_handle() {
+            ui.global::<Audio>().set_progress(f);
+        }
     });
     a.on_stop(|| {
         let Some(ui) = controller::ui_handle() else { return };
@@ -617,6 +667,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
         a.set_playing(false);
         a.set_full(false);
         push_lists(&ui);
+        crate::ctl_mpris::refresh(&ui);
     });
     let m = ui.global::<Music>();
     m.on_play(|i| {
@@ -695,6 +746,7 @@ pub fn preview(ui: &AppWindow) {
     let s = |n: &str, d: &str| Station { name: n.into(), sub: d.into(), url: String::new(), icon: String::new() };
     STATIONS.with(|x| *x.borrow_mut() = vec![s("BBC World Service", "news, talk"), s("Radio Paradise", "eclectic, rock"), s("FIP", "jazz, groove"), s("KEXP", "indie, alternative"), s("SomaFM Groove Salad", "ambient, chill")]);
     NOW.with(|n| *n.borrow_mut() = Some(Now::Track(2)));
+    crate::ctl_mpris::own_started();
     let a = ui.global::<Audio>();
     a.set_active(true);
     a.set_playing(true);

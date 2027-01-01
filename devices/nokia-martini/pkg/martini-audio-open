@@ -1,0 +1,102 @@
+#!/usr/bin/python3
+"""Create the ALSA softvol "Master" control on the Lumia 930 sound card.
+
+The default playback PCM in 50-martini.conf goes through an ALSA softvol
+plugin whose control is a user-space control created when a PCM using it is
+opened.  The control stays on the card for the rest of the boot, so this
+one-shot helper runs from martini-adsp before cheip-shell: the shell's
+volume reads/writes find "Master" from the start, and every player shares
+it.  Opening and closing the PCM produces no sound.
+
+At boot the ASoC card refuses to open MultiMedia1 until a playback route is
+enabled ("no backend DAIs enabled for MultiMedia1 Playback"), so if no backend
+is routed yet the helper enables SEC_MI2S_RX Audio Mixer MultiMedia1 just for
+the open and restores it afterwards; 20-martini-audio.start configures the
+real speaker/headphone routing a few seconds later.
+"""
+import ctypes
+import os
+import shutil
+import subprocess
+import sys
+
+ROUTE = "SEC_MI2S_RX Audio Mixer MultiMedia1"
+
+
+def find_amixer():
+    for path in ("/usr/sbin/amixer", "/usr/bin/amixer", shutil.which("amixer")):
+        if path and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def amixer(exe, *args):
+    try:
+        return subprocess.run(
+            [exe, "-c", "0", *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+
+
+def get_switch(exe, name):
+    out = amixer(exe, "cget", "name=" + name)
+    if out is None or out.returncode != 0:
+        return None
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if line.startswith(": values="):
+            value = line[len(": values="):].split()[0]
+            if value in ("on", "1"):
+                return True
+            if value in ("off", "0"):
+                return False
+    return None
+
+
+def set_switch(exe, name, value):
+    out = amixer(exe, "-q", "cset", "name=" + name, value)
+    return out is not None and out.returncode == 0
+
+
+def open_default():
+    lib = ctypes.CDLL("libasound.so.2")
+    pcm = ctypes.c_void_p()
+    lib.snd_pcm_open.argtypes = [
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
+    lib.snd_pcm_open.restype = ctypes.c_int
+    lib.snd_pcm_close.argtypes = [ctypes.c_void_p]
+    lib.snd_pcm_close.restype = ctypes.c_int
+    rc = lib.snd_pcm_open(ctypes.byref(pcm), b"default", 0, 0)
+    if pcm.value:
+        lib.snd_pcm_close(pcm)
+    return rc == 0
+
+
+def main():
+    exe = find_amixer()
+    routed_here = False
+    if exe:
+        route = get_switch(exe, ROUTE)
+        if route is False:
+            if set_switch(exe, ROUTE, "1"):
+                routed_here = True
+        elif route is None:
+            # No readable route; try opening anyway
+            pass
+    ok = open_default()
+    if routed_here:
+        set_switch(exe, ROUTE, "0")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

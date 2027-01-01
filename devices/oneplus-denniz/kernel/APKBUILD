@@ -1,0 +1,115 @@
+# Cheip OS kernel for the OnePlus Nord 2 5G (oneplus-denniz).
+# Base: tupo-not/linux branch 7.3.3-mt6893-infinix-x6710 (Infinix X6710 MT6893
+# port), Linux 7.3.3, plus the numbered denniz patches in this folder.
+# Built with GCC (no clang in makedepends: pmbootstrap installs gcc-aarch64).
+maintainer="dehnda <dehnda@users.noreply.github.com>"
+pkgname=linux-postmarketos-mediatek-mt6893
+pkgver=7.3.3
+pkgrel=6
+pkgdesc="Mainline Linux 7.3.3 for MT6893 (OnePlus Nord 2 5G)"
+arch="aarch64"
+_carch="arm64"
+_flavor="postmarketos-mediatek-mt6893"
+url="https://github.com/tupo-not/linux"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps pmb:cross-native"
+makedepends="
+	bc
+	bison
+	elfutils-dev
+	flex
+	linux-headers
+	openssl-dev
+	pahole
+	perl
+	postmarketos-installkernel
+	python3
+	zstd
+"
+
+_commit="20cad468a6a9e4d326a896fcfe524b30a451bb47"
+_config="config-$_flavor.$arch"
+source="
+	linux-$_commit.tar.gz::https://github.com/tupo-not/linux/archive/$_commit.tar.gz
+	$_config
+	0001-arm64-dts-mediatek-add-OnePlus-Nord-2-5G-denniz.patch
+	0002-arm64-configs-add-denniz-defconfig.patch
+	0003-drm-panel-add-Samsung-AMS643YE05-AMOLED-panel.patch
+	0004-regulator-add-FAN53870-LDO-regulator-driver.patch
+	0005-input-edt-ft5x06-add-vcc-supply-fallback.patch
+	0006-i2c-mt65xx-support-ch_offset_default.patch
+	0007-drm-mediatek-v2-handle-panel-probe-after-drm-init.patch
+	0008-power-supply-mt6360-enable-charger-at-probe.patch
+	0009-arm64-dts-mediatek-denniz-add-bq28z610-battery-gauge.patch
+	0010-ASoC-add-TFA9874-speaker-amps-and-mt6893-denniz-card.patch
+	0011-Input-add-AW8697-LRA-haptics-on-denniz.patch
+	0012-arm64-configs-denniz-enable-USB-NCM-and-FunctionFS.patch
+	0013-i2c-mt65xx-program-control-register-on-every-transfer.patch
+	0014-arm64-dts-mediatek-denniz-fix-i2c0-clock-div.patch
+	0015-Input-edt-ft5x06-use-FT3518-vendor-report-protocol.patch
+	0016-drm-panfrost-expose-MT6893-G77-as-G57-product-id.patch
+	0017-mediatek-connsys-extend-NVRAM-staging-retry-window.patch
+	0018-mediatek-wlan-restore-TX-rings-after-deep-sleep.patch
+	0019-Input-edt-ft5x06-guard-optional-regulators-in-suspend.patch
+	0020-mediatek-wlan-do-not-arm-WiFi-IRQ-as-wakeup-source.patch
+	0021-Input-add-OnePlus-MXM1120-Hall-alert-slider-driver.patch
+	0022-mediatek-mt6893-add-denniz-modem-voice-and-mic.patch
+"
+builddir="$srcdir/linux-$_commit"
+
+prepare() {
+	default_prepare
+	cp "$srcdir/$_config" .config
+}
+
+build() {
+	unset LDFLAGS
+	make ARCH="$_carch" \
+		KBUILD_BUILD_VERSION="$((pkgrel + 1))-$_flavor" \
+		KBUILD_BUILD_USER="cheip" KBUILD_BUILD_HOST="cheip-os"
+}
+
+package() {
+	mkdir -p "$pkgdir"/boot
+
+	install -Dm644 "$builddir/arch/$_carch/boot/Image.gz" \
+		"$pkgdir"/boot/vmlinuz
+
+	make modules_install dtbs_install \
+		ARCH="$_carch" \
+		INSTALL_MOD_PATH="$pkgdir"/usr \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
+
+	rm -f "$pkgdir"/usr/lib/modules/*/build "$pkgdir"/usr/lib/modules/*/source
+
+	install -Dm644 "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/"$_flavor"/kernel.release
+}
+
+sha512sums="
+9ac8bb05246701840b7d2f5d89c05fa5473c30b466bc3c091e0b415d03b52d97a585c0119a043240fb2b38d5a6478a3dc78513a8864addaea400bfa87e25eb44  linux-20cad468a6a9e4d326a896fcfe524b30a451bb47.tar.gz
+c5aac7cc3383543ef1abd9815d63f548a38f9ec129cb076d7045ea15635c4aa4120a24ec4fd115e0421e0729b560c1a7cd5c31a2158b19ae91dc24dc2528e619  config-postmarketos-mediatek-mt6893.aarch64
+a4d25508c930cb54e34fcb94e2e800d0a7cf409275b847f58dc084ff3189de744883cf1f9f49c3eeff3561144cf100dacc6ab913c372c05531d4442ccc00b920  0001-arm64-dts-mediatek-add-OnePlus-Nord-2-5G-denniz.patch
+7aa25c6d69ec7dd6f5b553b6dd423cd938883c2b055e07e84d9b6275fb27eb5c63bb962a82fa173297a809af8bb2be44080dfab3e3d78914a5482b909afb4c85  0002-arm64-configs-add-denniz-defconfig.patch
+063e41b62a4c8bba06d876d0b66a6162176f91f5b6b89d4fee1f59e967a9235bbf4d7b4b3911efc609cd50b8913a1e0c2dcd84dfcc08b2de6248b3c24182e6b0  0003-drm-panel-add-Samsung-AMS643YE05-AMOLED-panel.patch
+cef493176f87c5de0bbfd580c38a383633bbe040eb2f53b1d51e806534a8ad65bf61dca4395705827abd739cd063be38971dcae681ae5a4d2cde81349a1f1a02  0004-regulator-add-FAN53870-LDO-regulator-driver.patch
+bc18427d2e06b0411bc6a3a6abd6a9648abbe485dffc7509926a858b67633166cdbf39c7ee059f95a724b32b4747a1822ac2a2f58c4a28157c18a82f277a3977  0005-input-edt-ft5x06-add-vcc-supply-fallback.patch
+056e2c1df01366cd45c17e4558df617176bcbdad014a1dd8253442a5c863b0590c83a8da27deb09607f8e8572f93ac7f43b364bb566442d43426f25d5369cab2  0006-i2c-mt65xx-support-ch_offset_default.patch
+e3403e502a1c98010271e9c748c14ff5054e2e0eecf688de1055dcba1ff1f65f12ae2d90bfd403d5d20bbdd090b96f349dd2ddf732dae4102fdfef56542d44da  0007-drm-mediatek-v2-handle-panel-probe-after-drm-init.patch
+66b4b65cbfbc1f66b427df9a1c0c5f8a1694a440ecb8592d93cd2f34522da1d078e2973cfd808c6ebb2686946354167867438fccb6334ba07e6bab97e2ea4e69  0008-power-supply-mt6360-enable-charger-at-probe.patch
+ffb2b6a5b03591fd44dcbd3b9660b54f08e3a7c2a763a1b66bf2f6b890e196e4c9b498b59cde37bf808c5560e66cf8d51117c9aa616aa722b910862613035577  0009-arm64-dts-mediatek-denniz-add-bq28z610-battery-gauge.patch
+80327f0e80b7e504f224f1ba43a2f14071b69ea178ef620a36d5b2c5dae04cd0e0049bbc9e9aa12f5d9a5f1f208d7509454d66b38edb9991114200f774167214  0010-ASoC-add-TFA9874-speaker-amps-and-mt6893-denniz-card.patch
+e317b990a163db238b5282193b02ba598e2df884cdf924f68aa2f3853b669339b636e9ac533c0cbb70f02f722f91eb8e718970fc81501f0f49db607c399303a8  0011-Input-add-AW8697-LRA-haptics-on-denniz.patch
+8163b0bed011ffa4991ff68a4e199ee9c8a11c36dd50b2e73974860f9533918ef24ca0dbe4960bfa01358ea28c76242dda783206b7447fd7887a3c769fac807b  0012-arm64-configs-denniz-enable-USB-NCM-and-FunctionFS.patch
+9c0bae6420137853b8c01a7c1de54bd9d4925f4aceb21dc7d11dfe77ff5cdc74f85584848e135938892a6445c8056896992fff25d0f334d6bc63f57d55753c31  0013-i2c-mt65xx-program-control-register-on-every-transfer.patch
+e2f13fe976abe2860b580c2c140dd3868ebba5005c59070c6c190ef21337b19e4c93046fd6357d6799bac70dbf007eec3e3beada47ad414941f6b50dff02a792  0014-arm64-dts-mediatek-denniz-fix-i2c0-clock-div.patch
+2380963b350719dfbc3b83e9258c45e7d2b6128fcb7303fa4fa4ff78151ab6791ab23fa4e5320f1d3ea87124c059ce97a2d607ebaab119b1bf2ab8ad911b79fb  0015-Input-edt-ft5x06-use-FT3518-vendor-report-protocol.patch
+30774ed798e0bab85b728691a630db2dae5b57a49b2f48166aad76dd6e59ff7180093abee1d7c11867c6376ff43ce370635bb55d24e0038842af2fdde61d1fd2  0016-drm-panfrost-expose-MT6893-G77-as-G57-product-id.patch
+f66d30c72ce1b6360d079f4c836810f71d04b934d3d0ae5a233f6d00a73c7ddaca8182065c01cb38550f2be20607088353a35d0fe4c6a030857f0fd495f2f3cc  0017-mediatek-connsys-extend-NVRAM-staging-retry-window.patch
+d8f1affe10777bb81257e41dea99903d802cb2042525739df8effaa07dad2aa8fcae6ae4e35a3a45839c8886ff1fef12c1bcb0390166545c0ad2f2f9ebc1e1df  0018-mediatek-wlan-restore-TX-rings-after-deep-sleep.patch
+2b6c8d6d872b88031fa8ad86429b75620a0519c1ab01fb720f08624704ee891da8c1f164ae767e2a77b42ee9b3a73354647a12e9de08077f254b0ceff7cdc7a7  0019-Input-edt-ft5x06-guard-optional-regulators-in-suspend.patch
+ee8e2c2a1323a9fedbabb1ddc0a19598256cf8b06c4738c75dd3b042ada4d541acf5a2722c044e90038e9c99830c69f225a700d88bb761443f4230042dffa53f  0020-mediatek-wlan-do-not-arm-WiFi-IRQ-as-wakeup-source.patch
+76e80125252d217cbda6eaeb0b32a911f09b710556e5ea5db3da0fb4f755d23de742ade7f264e0fab81f13531ca7d22a728d0e2eee8ac18302d100e92bf3c36b  0021-Input-add-OnePlus-MXM1120-Hall-alert-slider-driver.patch
+f7fabc613861cc823d27ca1913aa35fe35ebb8602f7c1f111f5f88b23c1acea40b918538935ae2f2df93608bbe0681f6b76f6cd329c0288aab6f782aa1c12474  0022-mediatek-mt6893-add-denniz-modem-voice-and-mic.patch
+"

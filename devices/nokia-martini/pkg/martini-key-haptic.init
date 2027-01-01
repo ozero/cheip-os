@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+# Lumia 930 (nokia-martini): short vibration tick on the capacitive
+# navigation keys (Synaptics F1A input device).
+
+name="Lumia 930 key haptic"
+description="Pulse the vibrator on Lumia 930 capacitive navigation key presses"
+
+supervisor=supervise-daemon
+command="/usr/bin/martini-key-haptic"
+output_log="/var/log/martini-key-haptic.log"
+error_log="/var/log/martini-key-haptic.log"
+respawn_delay=5
+respawn_max=0
+
+depend() {
+	need localmount
+	after cheip-shell
+}
+
+start_pre() {
+	touch /var/log/martini-key-haptic.log
+	chmod 644 /var/log/martini-key-haptic.log
+}

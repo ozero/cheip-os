@@ -1,0 +1,138 @@
+From 8464b3659df9bd2a9c6f4a12c1942c2dce843769 Mon Sep 17 00:00:00 2001
+From: proshiv85-byte <proshiv85@gmail.com>
+Date: Sat, 24 Oct 2026 08:35:08 +0300
+Subject: [PATCH 25/81] WIP: ASoC: samsung: add the Galaxy S8+ (dream2lte)
+ sound card
+
+One playback link, ABOX UAIF0 (clock master) to CS47L93 AIF1,
+headphones on HPOUT2. The codec runs SYSCLK at 98.304 MHz from FLL1,
+locked to MCLK1 (26 MHz from the SoC's XCLKOUT) as the vendor kernel
+does; MCLK2 is a 32 kHz input.
+
+Assisted-by: Claude Opus 5.5 (Anthropic)
+---
+ sound/soc/samsung/dream2lte.c | 112 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 112 insertions(+)
+ create mode 100644 sound/soc/samsung/dream2lte.c
+
+diff --git a/sound/soc/samsung/dream2lte.c b/sound/soc/samsung/dream2lte.c
+new file mode 100644
+index 000000000..3c590c01f
+--- /dev/null
++++ b/sound/soc/samsung/dream2lte.c
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Galaxy S8+ (dream2lte) sound card: ABOX UAIF0 -> CS47L93 AIF1
++ *
++ * ABOX is the I2S clock master. The codec runs SYSCLK at 98.304 MHz from
++ * FLL1, locked to MCLK1 (26 MHz from the SoC's XCLKOUT), as the vendor
++ * kernel does.
++ */
++
++#include <linux/mfd/madera/core.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <sound/soc.h>
++
++#include "../codecs/madera.h"
++
++#define SYSCLK_RATE	98304000
++#define MCLK1_RATE	26000000
++
++static int dream2lte_init(struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_component *codec = snd_soc_rtd_to_codec(rtd, 0)->component;
++	int ret;
++
++	ret = snd_soc_component_set_pll(codec, MADERA_FLL1_REFCLK,
++					MADERA_FLL_SRC_MCLK1, MCLK1_RATE,
++					SYSCLK_RATE);
++	if (ret)
++		return ret;
++
++	ret = snd_soc_component_set_sysclk(codec, MADERA_CLK_SYSCLK_1,
++					   MADERA_CLK_SRC_FLL1, SYSCLK_RATE,
++					   SND_SOC_CLOCK_IN);
++	if (ret)
++		return ret;
++
++	return snd_soc_dai_set_sysclk(snd_soc_rtd_to_codec(rtd, 0),
++				      MADERA_CLK_SYSCLK_1, 0, 0);
++}
++
++SND_SOC_DAILINK_DEFS(uaif0,
++	DAILINK_COMP_ARRAY(COMP_EMPTY()),
++	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "cs47l92-aif1")),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++static struct snd_soc_dai_link dream2lte_dai[] = {
++	{
++		.name		= "Playback",
++		.stream_name	= "Playback",
++		.dai_fmt	= SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
++				  SND_SOC_DAIFMT_CBC_CFC,
++		.init		= dream2lte_init,
++		.playback_only	= 1,
++		SND_SOC_DAILINK_REG(uaif0),
++	},
++};
++
++static const struct snd_soc_dapm_widget dream2lte_widgets[] = {
++	SND_SOC_DAPM_HP("Headphone", NULL),
++};
++
++static const struct snd_soc_dapm_route dream2lte_routes[] = {
++	{ "Headphone", NULL, "HPOUT2L" },
++	{ "Headphone", NULL, "HPOUT2R" },
++};
++
++static struct snd_soc_card dream2lte_card = {
++	.name			= "dream2lte",
++	.owner			= THIS_MODULE,
++	.dai_link		= dream2lte_dai,
++	.num_links		= ARRAY_SIZE(dream2lte_dai),
++	.dapm_widgets		= dream2lte_widgets,
++	.num_dapm_widgets	= ARRAY_SIZE(dream2lte_widgets),
++	.dapm_routes		= dream2lte_routes,
++	.num_dapm_routes	= ARRAY_SIZE(dream2lte_routes),
++	.fully_routed		= true,
++};
++
++static int dream2lte_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct snd_soc_dai_link *link = &dream2lte_dai[0];
++	struct snd_soc_card *card = &dream2lte_card;
++
++	link->cpus->of_node = of_parse_phandle(dev->of_node, "samsung,cpu", 0);
++	link->codecs->of_node = of_parse_phandle(dev->of_node, "samsung,codec", 0);
++	if (!link->cpus->of_node || !link->codecs->of_node)
++		return dev_err_probe(dev, -EINVAL, "missing cpu or codec\n");
++	link->platforms->of_node = link->cpus->of_node;
++
++	card->dev = dev;
++	return devm_snd_soc_register_card(dev, card);
++}
++
++static const struct of_device_id dream2lte_of_match[] = {
++	{ .compatible = "samsung,dream2lte-audio" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, dream2lte_of_match);
++
++static struct platform_driver dream2lte_driver = {
++	.driver = {
++		.name = "dream2lte-audio",
++		.of_match_table = dream2lte_of_match,
++	},
++	.probe = dream2lte_probe,
++};
++module_platform_driver(dream2lte_driver);
++
++MODULE_DESCRIPTION("Galaxy S8+ sound card");
++MODULE_LICENSE("GPL");
+-- 
+2.39.5
+

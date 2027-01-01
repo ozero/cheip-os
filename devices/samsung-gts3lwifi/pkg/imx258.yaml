@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: CC0-1.0
+# imx258 (rear camera) on Samsung Galaxy Tab S3, libcamera 0.8+
+# Minimal tuning: enables AGC, AWB and black-level correction so the
+# softisp produces a usable image. Focus (AF) is not handled by softisp;
+# the VCM stays at its default (infinity) position.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Agc:

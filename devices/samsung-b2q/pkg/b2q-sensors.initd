@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="Files the sensor DSP asks for: settings, calibration, platform"
+
+depend() {
+	need localmount
+	after udev-settle
+	before hexagonrpcd-sdsp iio-sensor-proxy
+}
+
+start() {
+	ebegin "Preparing the sensor DSP's files"
+	/usr/libexec/b2q/sensors
+	eend $?
+}

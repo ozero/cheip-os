@@ -1,0 +1,54 @@
+From 0b174a5e3d4aeec6b8f6612681cebb7aa69b7235 Mon Sep 17 00:00:00 2001
+From: maskelog <blitzmaske@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:45 +0100
+Subject: [PATCH 45/46] 
+ slimbus-qcom-ngd-free-the-message-queue-buffers-in-exit_dma
+
+Taken from maskelog/postmarketos-samsung-kltekor msm8974-iommu-aport/0036-slimbus-qcom-ngd-free-the-message-queue-buffers-in-exit_dma.patch.
+---
+ drivers/slimbus/qcom-ngd-ctrl.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
+index 6ca48be54..2019b29d9 100644
+--- a/drivers/slimbus/qcom-ngd-ctrl.c
++++ b/drivers/slimbus/qcom-ngd-ctrl.c
+@@ -702,6 +702,7 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
+ 
+ rx_post_err:
+ 	dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
++	ctrl->rx_base = NULL;
+ rel_rx:
+ 	dma_release_channel(ctrl->dma_rx_channel);
+ 	return ret;
+@@ -1131,6 +1132,8 @@ static int qcom_slim_ngd_get_laddr(struct slim_controller *ctrl,
+ 
+ static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl)
+ {
++	struct device *dev = ctrl->dev;
++
+ 	if (ctrl->dma_rx_channel) {
+ 		dmaengine_terminate_sync(ctrl->dma_rx_channel);
+ 		dma_release_channel(ctrl->dma_rx_channel);
+@@ -1143,6 +1146,18 @@ static int qcom_slim_ngd_exit_dma(struct qcom_slim_ngd_ctrl *ctrl)
+ 
+ 	ctrl->dma_tx_channel = ctrl->dma_rx_channel = NULL;
+ 
++	if (ctrl->rx_base) {
++		dma_free_coherent(dev, QCOM_SLIM_NGD_DESC_NUM * SLIM_MSGQ_BUF_LEN,
++				  ctrl->rx_base, ctrl->rx_phys_base);
++		ctrl->rx_base = NULL;
++	}
++
++	if (ctrl->tx_base) {
++		dma_free_coherent(dev, (QCOM_SLIM_NGD_DESC_NUM + 1) * SLIM_MSGQ_BUF_LEN,
++				  ctrl->tx_base, ctrl->tx_phys_base);
++		ctrl->tx_base = NULL;
++	}
++
+ 	return 0;
+ }
+ 
+-- 
+2.56.1
+

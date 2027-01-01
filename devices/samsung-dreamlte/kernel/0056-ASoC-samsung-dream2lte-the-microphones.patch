@@ -1,0 +1,71 @@
+From 82fd9f0265831b95156cf0ea61928dae03a3183c Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 08:48:32 +0000
+Subject: [PATCH 56/81] ASoC: samsung: dream2lte: the microphones
+
+Let the UAIF0 link capture and route the microphones as the vendor card
+does (samsung,routing): DMIC1 on IN3L (its data on the IN1AR pins) from
+MICBIAS1A, DMIC2 on IN2AL from MICBIAS1B. Userspace picks the AIF1TX
+sources, e.g. AIF1TX1/2 Input 1 = IN3L.
+---
+ sound/soc/samsung/dream2lte.c | 21 +++++++++++++++++----
+ 1 file changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/samsung/dream2lte.c b/sound/soc/samsung/dream2lte.c
+index 41322f633..84062b18c 100644
+--- a/sound/soc/samsung/dream2lte.c
++++ b/sound/soc/samsung/dream2lte.c
+@@ -1,7 +1,13 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+  * Galaxy S8+ (dream2lte) sound card: ABOX UAIF0 -> CS47L93 AIF1 for the
+- * headphones, UAIF4 -> MAX98506 for the loudspeaker
++ * headphones, UAIF4 -> MAX98506 for the loudspeaker; CS47L93 AIF1 -> ABOX
++ * UAIF0 for the microphones
++ *
++ * Microphones, as routed by the vendor card (samsung,routing): the main
++ * digital mic DMIC1 on IN3L (its data comes in on the IN1AR pins) powered
++ * from MICBIAS1A, the second one DMIC2 on IN2AL from MICBIAS1B. Userspace
++ * picks the AIF1TX sources (e.g. "AIF1TX1 Input 1" = IN3L).
+  *
+  * ABOX is the I2S clock master of both. The codec runs SYSCLK at
+  * 98.304 MHz from FLL1, locked to MCLK1 (26 MHz from the SoC's XCLKOUT), as
+@@ -51,12 +57,11 @@ SND_SOC_DAILINK_DEFS(uaif,
+ 
+ static struct snd_soc_dai_link dream2lte_dai[] = {
+ 	{
+-		.name		= "Playback",
+-		.stream_name	= "Playback",
++		.name		= "UAIF0",
++		.stream_name	= "UAIF0",
+ 		.dai_fmt	= SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
+ 				  SND_SOC_DAIFMT_CBC_CFC,
+ 		.init		= dream2lte_init,
+-		.playback_only	= 1,
+ 		SND_SOC_DAILINK_REG(uaif),
+ 	},
+ };
+@@ -64,12 +69,20 @@ static struct snd_soc_dai_link dream2lte_dai[] = {
+ static const struct snd_soc_dapm_widget dream2lte_widgets[] = {
+ 	SND_SOC_DAPM_HP("Headphone", NULL),
+ 	SND_SOC_DAPM_SPK("Speaker", NULL),
++	SND_SOC_DAPM_MIC("Main Mic", NULL),
++	SND_SOC_DAPM_MIC("Sub Mic", NULL),
+ };
+ 
+ static const struct snd_soc_dapm_route dream2lte_routes[] = {
+ 	{ "Headphone", NULL, "HPOUT2L" },
+ 	{ "Headphone", NULL, "HPOUT2R" },
+ 	{ "Speaker", NULL, "SPK" },
++	{ "Main Mic", NULL, "MICBIAS1A" },
++	{ "IN1ARN", NULL, "Main Mic" },
++	{ "IN1ARP", NULL, "Main Mic" },
++	{ "Sub Mic", NULL, "MICBIAS1B" },
++	{ "IN2ALN", NULL, "Sub Mic" },
++	{ "IN2ALP", NULL, "Sub Mic" },
+ };
+ 
+ static const char * const dream2lte_outputs[] = { "Headphones", "Speaker" };
+-- 
+2.39.5
+

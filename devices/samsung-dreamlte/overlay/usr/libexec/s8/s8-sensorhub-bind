@@ -1,0 +1,15 @@
+#!/bin/sh
+# Bind spidev to the sensor hub's SPI device only, found by its modalias:
+# SPI bus numbers move when other controllers are enabled (the camera
+# companion took spi0 in build #30 and the audio codec moved to spi1).
+modprobe spidev
+for d in /sys/bus/spi/devices/*; do
+	[ "$(cat "$d/modalias")" = "spi:bcm4774-sensorhub" ] || continue
+	n=${d##*/}
+	[ -e "/dev/spidev${n#spi}" ] && exit 0
+	echo spidev > "$d/driver_override"
+	echo "$n" > /sys/bus/spi/drivers/spidev/bind
+	exit 0
+done
+echo "no spi:bcm4774-sensorhub device (kernel without patch 0013?)" >&2
+exit 1

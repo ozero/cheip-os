@@ -1,0 +1,61 @@
+From b80941a4732eca6f3b1e7876b14bb8b33542e673 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:36:00 +0100
+Subject: [PATCH] ARM: dts: qcom: mondrianwifi: add the AK09911 compass
+
+The AK09911 sits on the auxiliary bus of the MPU-6515 (bypass mode,
+address 0x0c). Its reset line is TLMM gpio80; without driving it the
+chip stays in reset and does not answer. Verified live: WIA1 0x48,
+WIA2 0x05, ak8975 driver binds and reports a stable field.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../qcom-apq8074-samsung-mondrianwifi.dts     | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 7ba93d204..e618df8c2 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -782,6 +782,24 @@ imu@68 {
+ 
+ 		pinctrl-0 = <&imu_int_pin>;
+ 		pinctrl-names = "default";
++
++		/* Auxiliary bus in bypass mode, AK09911 compass behind it. */
++		i2c-gate {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			magnetometer@c {
++				compatible = "asahi-kasei,ak09911";
++				reg = <0x0c>;
++
++				vdd-supply = <&pm8941_l18>;
++				vid-supply = <&pm8941_lvs1>;
++				reset-gpios = <&tlmm 80 GPIO_ACTIVE_LOW>;
++
++				pinctrl-0 = <&mag_reset_pin>;
++				pinctrl-names = "default";
++			};
++		};
+ 	};
+ };
+ 
+@@ -1269,6 +1287,13 @@ lp8556_i2c_pins: lp8556-i2c-state {
+ 		bias-disable;
+ 	};
+ 
++	mag_reset_pin: mag-reset-state {
++		pins = "gpio80";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
+ 	imu_int_pin: imu-int-state {
+ 		pins = "gpio86";
+ 		function = "gpio";
+-- 
+2.56.1
+

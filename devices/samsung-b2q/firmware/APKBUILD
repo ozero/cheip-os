@@ -1,0 +1,19 @@
+# Samsung's files are not redistributable: extract.sh makes the tarball
+# from the owner's own stock firmware. Never commit it.
+maintainer="zortald <10535561+zortald@users.noreply.github.com>"
+pkgname=firmware-samsung-b2q
+pkgver=2026.08
+pkgrel=0
+pkgdesc="Samsung Galaxy Z Flip3 firmware (from the stock F711B build)"
+url="https://github.com/noas-slopware/linux-zflip3"
+arch="aarch64"
+license="proprietary"
+source="firmware-samsung-b2q-$pkgver.tar.gz"
+builddir="$srcdir"
+options="!check !archcheck !strip !tracedeps textrels"
+
+package() {
+	mkdir -p "$pkgdir"
+	cp -r "$srcdir"/usr "$pkgdir"/
+}
+sha512sums=""

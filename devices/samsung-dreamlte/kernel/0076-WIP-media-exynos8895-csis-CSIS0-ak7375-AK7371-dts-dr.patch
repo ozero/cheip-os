@@ -1,0 +1,429 @@
+From d519d9dafb7e936122bb453a7a33a26ae6ec8adf Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 17:41:20 +0000
+Subject: [PATCH 76/81] WIP: media: exynos8895-csis: CSIS0; ak7375: AK7371;
+ dts: dreamlte: rear camera
+
+CSIS0 takes its PHY tuning (CSI_ID_A), deskew setup, VC+DT interleave and
+channel map from the DT; CSIS0 and CSIS1 share the DMA block, mapped
+without claiming it, one of them streams at a time. The CAM bus runs at
+533 MHz (the rear camera needs it). AK7371: the AK7372 layout, default
+position 156 (infinity from the module calibration). DT: S2MPB02 rails of
+the rear module, MCLK0/2, S5K2L2 + 73C3 + OIS, AK7371, CSIS0.
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   | 148 +++++++++++++++++-
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi    |  31 +++-
+ drivers/media/i2c/ak7375.c                    |  19 +++
+ .../samsung/exynos8895-csis/exynos8895-csis.c |  69 ++++++--
+ 4 files changed, 250 insertions(+), 17 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 572e0a4d9..5206df7dd 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -919,6 +919,68 @@ buck1 {
+ 				regulator-always-on;
+ 				regulator-boot-on;
+ 			};
++			/* rear camera: S5K2L2 sensor, 73C3 companion, AF, OIS */
++			comp_noret: ldo1 {
++				regulator-name = "VDDD_NORET_0.9V_COMP";
++				regulator-min-microvolt = <900000>;
++				regulator-max-microvolt = <900000>;
++			};
++			comp_core: ldo2 {
++				regulator-name = "VDDD_CORE_1.0V_COMP";
++				regulator-min-microvolt = <1000000>;
++				regulator-max-microvolt = <1000000>;
++			};
++			cam_dvdd: ldo3 {
++				regulator-name = "VDDD_1.2V_CAM";
++				regulator-min-microvolt = <1050000>;
++				regulator-max-microvolt = <1050000>;
++			};
++			comp_ret: ldo4 {
++				regulator-name = "VDDD_RET_1.0V_COMP";
++				regulator-min-microvolt = <1050000>;
++				regulator-max-microvolt = <1050000>;
++			};
++			comp_vddio: ldo8 {
++				regulator-name = "VDDIO_1.8V_COMP";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++			comp_vdda: ldo9 {
++				regulator-name = "VDDA_1.8V_COMP";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++			cam_avdd: ldo11 {
++				regulator-name = "VDDA_2.9V_CAM";
++				regulator-min-microvolt = <2950000>;
++				regulator-max-microvolt = <2950000>;
++			};
++			cam_afvdd: ldo12 {
++				regulator-name = "VDDAF_2.8V_CAM";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++			ois_vm: ldo14 {
++				regulator-name = "OIS_VM_2.8V";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++			ois_vdd: ldo15 {
++				regulator-name = "OIS_VDD_2.8V";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++			/* also the pull-ups of hsi2c_2 (AF, OIS) */
++			ois_vddio: ldo17 {
++				regulator-name = "OIS_VDD_1.8V";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++			comp_core_buck: buck2 {
++				regulator-name = "VDDD_CORE_0.8V_COMP";
++				regulator-min-microvolt = <800000>;
++				regulator-max-microvolt = <800000>;
++			};
+ 			vt_dvdd: ldo5 {
+ 				regulator-name = "VDDD_1.2V_VT";
+ 				regulator-min-microvolt = <1050000>;
+@@ -949,6 +1011,20 @@ vt_afvdd: ldo16 {
+ };
+ 
+ &pinctrl_peric1 {
++	cam_mclk0: cam-mclk0-pins {
++		samsung,pins = "gpk0-0";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV2>;
++	};
++
++	cam_mclk2: cam-mclk2-pins {
++		samsung,pins = "gpk0-2";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV2>;
++	};
++
+ 	cam_mclk1: cam-mclk1-pins {
+ 		samsung,pins = "gpk0-1";
+ 		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+@@ -1018,9 +1094,79 @@ &spi_1 {
+ 	assigned-clock-rates = <50000000>;
+ 	status = "okay";
+ 
+-	companion@0 {
++	rear_companion: companion@0 {
+ 		compatible = "samsung,s5c73c3";
+ 		reg = <0>;
+ 		spi-max-frequency = <12500000>;
+ 	};
+ };
++
++/* rear camera module: focus motor (OIS MCU @0x24 is driven by the sensor driver) */
++&hsi2c_2 {
++	rear_lens: lens@c {
++		compatible = "asahi-kasei,ak7371";
++		reg = <0x0c>;
++		vdd-supply = <&cam_afvdd>;
++		vio-supply = <&ois_vddio>;
++	};
++};
++
++&csis0 {
++	samsung,hs-settle = <11>;
++	/* 2145 Mbps class in Samsung: deskew setup for > 2 Gbps */
++	samsung,phy-sctrl0 = <0x9e002e01>;
++	samsung,interleave-vc-dt;
++	/* CH0 VC0 RAW10 image, CH1 VC1 RAW10 (PDAF), CH2 VC0 0x30 (73C3 stats), CH3 unused */
++	samsung,isp-config = <0x10ac 0x10ad 0x10c0 0x1003>;
++	status = "okay";
++};
++
++/*
++ * rear camera: S5K2L2 (0x2d) behind the 73C3 companion (0x3d, firmware over
++ * spi_1), 4 lanes x 1092 Mbps into CSIS0; OIS MCU 0x24 on hsi2c_2
++ */
++&hsi2c_1 {
++	rear_camera: camera@2d {
++		compatible = "samsung,s5k2l2";
++		reg = <0x2d>;
++		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK0>, <&cmu_top CLK_DOUT_CMU_CIS_CLK2>;
++		clock-names = "mclk", "companion-mclk";
++		assigned-clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK0>, <&cmu_top CLK_DOUT_CMU_CIS_CLK2>;
++		assigned-clock-rates = <26000000>, <26000000>;
++		pinctrl-0 = <&cam_mclk0 &cam_mclk2>;
++		pinctrl-names = "default";
++		reset-gpios = <&gpc0 4 GPIO_ACTIVE_LOW>;
++		companion-reset-gpios = <&gpc1 1 GPIO_ACTIVE_LOW>;
++		samsung,companion-spi = <&rear_companion>;
++		samsung,ois-i2c-bus = <&hsi2c_2>;
++		comp-vdda-supply = <&comp_vdda>;
++		comp-vddio-supply = <&comp_vddio>;
++		comp-vddd-supply = <&comp_core>;
++		comp-vddcore-supply = <&comp_core_buck>;
++		comp-vddret-supply = <&comp_ret>;
++		vdda-supply = <&cam_avdd>;
++		afvdd-supply = <&cam_afvdd>;
++		ois-vddio-supply = <&ois_vddio>;
++		ois-vm-supply = <&ois_vm>;
++		ois-vdd-supply = <&ois_vdd>;
++		vddio-supply = <&cam_vddio>;
++		vddd-supply = <&cam_dvdd>;
++		comp-vddnoret-supply = <&comp_noret>;
++		lens-focus = <&rear_lens>;
++		orientation = <1>;	/* back */
++		rotation = <90>;
++
++		port {
++			rear_camera_out: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <546000000>;
++				remote-endpoint = <&csis0_in>;
++			};
++		};
++	};
++};
++
++&csis0_in {
++	data-lanes = <1 2 3 4>;
++	remote-endpoint = <&rear_camera_out>;
++};
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index b6a83f428..fc4867263 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -1980,7 +1980,28 @@ pinctrl_busc: pinctrl@15a30000 {
+ 			interrupts = <GIC_SPI 103 IRQ_TYPE_LEVEL_HIGH>;
+ 		};
+ 
+-		/* MIPI CSI-2 receiver CSIS1 + the common CSISx4 DMA block */
++		/* MIPI CSI-2 receiver CSIS0 (rear camera) + the shared CSISx4 DMA block */
++		csis0: csis@12ca0000 {
++			compatible = "samsung,exynos8895-csis";
++			reg = <0x12ca0000 0x2000>, <0x12ce0000 0x100>;
++			reg-names = "csis", "dma";
++			interrupts = <GIC_SPI 264 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&cmu_top CLK_GOUT_CMU_CAM_BUS>;
++			clock-names = "bus";
++			assigned-clocks = <&cmu_top CLK_DOUT_CMU_CAM_BUS>;
++			assigned-clock-rates = <533000000>;
++			samsung,pmu-syscon = <&pmu_system_controller 0x70c>;
++			samsung,phy-reset = <&sysreg_cam_phy_rst 0>;
++			samsung,phy-csi-a;
++			status = "disabled";
++
++			port {
++				csis0_in: endpoint {
++				};
++			};
++		};
++
++		/* MIPI CSI-2 receiver CSIS1 + the shared CSISx4 DMA block */
+ 		csis1: csis@12cb0000 {
+ 			compatible = "samsung,exynos8895-csis";
+ 			reg = <0x12cb0000 0x2000>, <0x12ce0000 0x100>;
+@@ -1988,9 +2009,13 @@ csis1: csis@12cb0000 {
+ 			interrupts = <GIC_SPI 266 IRQ_TYPE_LEVEL_HIGH>;
+ 			clocks = <&cmu_top CLK_GOUT_CMU_CAM_BUS>;
+ 			clock-names = "bus";
+-			/* the bootloader leaves the CAM bus at 533/16 MHz: too slow */
++			/*
++			 * the bootloader leaves the CAM bus at 533/16 MHz: too slow;
++			 * the rear camera (CSIS0, 4 x 1092 Mbps) needs the full 533 MHz
++			 * and the bus is shared
++			 */
+ 			assigned-clocks = <&cmu_top CLK_DOUT_CMU_CAM_BUS>;
+-			assigned-clock-rates = <266500000>;
++			assigned-clock-rates = <533000000>;
+ 			samsung,pmu-syscon = <&pmu_system_controller 0x730>;
+ 			samsung,phy-reset = <&sysreg_cam_phy_rst 2>;
+ 			status = "disabled";
+diff --git a/drivers/media/i2c/ak7375.c b/drivers/media/i2c/ak7375.c
+index 5145893ab..db37b0603 100644
+--- a/drivers/media/i2c/ak7375.c
++++ b/drivers/media/i2c/ak7375.c
+@@ -72,6 +72,24 @@ static const struct ak73xx_chipdef ak7372_cdef = {
+ 	.focus_default	= 228,
+ };
+ 
++/*
++ * AK7371: register layout of the AK7372. Galaxy S8 rear camera: the module
++ * calibration (FROM 0x3C24) puts infinity at 156, 10 cm at 369.
++ */
++static const struct ak73xx_chipdef ak7371_cdef = {
++	.reg_position	= 0x0,
++	.reg_cont	= 0x2,
++	.shift_pos	= 7,
++	.mode_active	= 0x0,
++	.has_standby	= false,
++	.focus_pos_max	= 511,
++	.focus_steps	= 1,
++	.ctrl_steps	= 16,
++	.ctrl_delay_us	= 1000,
++	.power_delay_us	= 20000,
++	.focus_default	= 156,
++};
++
+ static const struct ak73xx_chipdef ak7375_cdef = {
+ 	.reg_position	= 0x0,
+ 	.reg_cont	= 0x2,
+@@ -350,6 +368,7 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
+ 
+ static const struct of_device_id ak7375_of_table[] = {
+ 	{ .compatible = "asahi-kasei,ak7345", .data = &ak7345_cdef, },
++	{ .compatible = "asahi-kasei,ak7371", .data = &ak7371_cdef, },
+ 	{ .compatible = "asahi-kasei,ak7372", .data = &ak7372_cdef, },
+ 	{ .compatible = "asahi-kasei,ak7375", .data = &ak7375_cdef, },
+ 	{ /* sentinel */ }
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+index 46933fafb..ca6ea5310 100644
+--- a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
++++ b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+@@ -46,6 +46,7 @@
+ #define  CMN_SW_RESET		BIT(1)
+ #define  CMN_LANE_NUMBER(n)	(((n) - 1) << 8)
+ #define  CMN_INTERLEAVE_DT	(1 << 10)
++#define  CMN_INTERLEAVE_VC_DT	(3 << 10)
+ #define  CMN_DESKEW_ENABLE	BIT(12)
+ #define  CMN_UPDATE_SHADOW	(0xf << 16)
+ #define CSIS_INT_MSK0		0x010
+@@ -120,6 +121,10 @@ struct csis {
+ 	struct media_pad *sensor_pad;
+ 	unsigned int lanes;
+ 	u32 hs_settle;
++	u32 phy_sctrl0;		/* 0x718: deskew setup, differs above 2 Gbps */
++	bool phy_a;		/* CSIS0 ("CSI_ID_A") has other PHY tuning regs */
++	bool interleave_vc_dt;
++	u32 isp_config[4];
+ 
+ 	struct video_device vdev;
+ 	struct media_pipeline pipe;
+@@ -232,26 +237,32 @@ static void csis_hw_start(struct csis *c)
+ 	for (i = 0; i < 4; i++)
+ 		csis_rmw(c, CSIS_DMA_CTRL(i), DMA_UPDT_PTR_EN, DMA_DISABLE);
+ 
+-	/* D-PHY defaults for this receiver (Samsung, CSI_ID_B) */
++	/* D-PHY defaults (Samsung fimc-is-hw-csi-v5_0.c, CSI_ID_A / CSI_ID_B) */
+ 	csis_write(c, 0x708, 0x000001f4);
+ 	csis_write(c, 0x70c, 0x00000800);
+ 	csis_write(c, 0x710, 0x10001249);
+ 	csis_write(c, 0x714, 0x00500002);
+-	csis_write(c, 0x718, 0x9e003e00);
++	csis_write(c, 0x718, c->phy_sctrl0);
+ 	csis_write(c, 0x71c, 0x00000046);
+ 	csis_write(c, 0x720, 0xc000002c);
+-	csis_write(c, 0x724, 0x0000c000);
++	if (c->phy_a) {
++		csis_write(c, 0x748, 0x00003fea);
++		csis_write(c, 0x74c, 0x000c0000);
++		csis_write(c, 0x750, 0x00000140);
++	} else {
++		csis_write(c, 0x724, 0x0000c000);
++	}
+ 	csis_write(c, CSIS_PHY_CMN_CTRL, PHY_HSSETTLE(c->hs_settle) |
+ 		   PHY_CLKSETTLE(1) | PHY_ENABLE_DAT(c->lanes));
+ 
+ 	csis_rmw(c, CSIS_CMN_CTRL, (3 << 8) | (3 << 10) | CMN_DESKEW_ENABLE,
+-		 CMN_LANE_NUMBER(c->lanes) | CMN_INTERLEAVE_DT | CMN_DESKEW_ENABLE);
++		 CMN_LANE_NUMBER(c->lanes) |
++		 (c->interleave_vc_dt ? CMN_INTERLEAVE_VC_DT : CMN_INTERLEAVE_DT) |
++		 CMN_DESKEW_ENABLE);
+ 
+-	/* VC0 = RAW10 image, VC1..3 unused; embedded data on CH2 as Samsung */
+-	csis_write(c, CSIS_ISP_CONFIG(0), CSIS_PIXEL_MODE_DUAL | (CSI2_DT_RAW10 << 2));
+-	csis_write(c, CSIS_ISP_CONFIG(1), CSIS_PIXEL_MODE_DUAL | 1);
+-	csis_write(c, CSIS_ISP_CONFIG(2), CSIS_PIXEL_MODE_DUAL | (0x12 << 2));
+-	csis_write(c, CSIS_ISP_CONFIG(3), CSIS_PIXEL_MODE_DUAL | 3);
++	/* channel n: VC (bits 1:0) and DT (bits 7:2); the DMA takes CH0 = image */
++	for (i = 0; i < 4; i++)
++		csis_write(c, CSIS_ISP_CONFIG(i), c->isp_config[i]);
+ 	for (i = 0; i < 4; i++)
+ 		csis_write(c, CSIS_ISP_RESOL(i), (h << 16) | w);
+ 	csis_rmw(c, CSIS_OTF_FORMAT, 3, 0);
+@@ -409,15 +420,24 @@ static void csis_return_all(struct csis *c, enum vb2_buffer_state state)
+ 	spin_unlock_irqrestore(&c->slock, flags);
+ }
+ 
++/* the DMA block and its SRAM are shared by CSIS0 and CSIS1 */
++static atomic_t csis_dma_owner = ATOMIC_INIT(0);
++
+ static int csis_start_streaming(struct vb2_queue *q, unsigned int count)
+ {
+ 	struct csis *c = vb2_get_drv_priv(q);
+ 	unsigned long flags;
+ 	int ret;
+ 
++	if (atomic_cmpxchg(&csis_dma_owner, 0, 1)) {
++		dev_warn(c->dev, "the other camera is streaming (shared DMA)\n");
++		ret = -EBUSY;
++		goto err_return;
++	}
++
+ 	ret = video_device_pipeline_start(&c->vdev, &c->pipe);
+ 	if (ret)
+-		goto err_return;
++		goto err_owner;
+ 
+ 	ret = pm_runtime_resume_and_get(c->dev);
+ 	if (ret)
+@@ -447,6 +467,8 @@ static int csis_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	pm_runtime_put(c->dev);
+ err_pipeline:
+ 	video_device_pipeline_stop(&c->vdev);
++err_owner:
++	atomic_set(&csis_dma_owner, 0);
+ err_return:
+ 	csis_return_all(c, VB2_BUF_STATE_QUEUED);
+ 	return ret;
+@@ -465,6 +487,7 @@ static void csis_stop_streaming(struct vb2_queue *q)
+ 	csis_phy_on(c, false);
+ 	pm_runtime_put(c->dev);
+ 	video_device_pipeline_stop(&c->vdev);
++	atomic_set(&csis_dma_owner, 0);
+ 	csis_return_all(c, VB2_BUF_STATE_ERROR);
+ }
+ 
+@@ -773,13 +796,33 @@ static int csis_probe(struct platform_device *pdev)
+ 	INIT_LIST_HEAD(&c->pending);
+ 	c->hs_settle = 7;
+ 	of_property_read_u32(dev->of_node, "samsung,hs-settle", &c->hs_settle);
++	c->phy_sctrl0 = 0x9e003e00;
++	of_property_read_u32(dev->of_node, "samsung,phy-sctrl0", &c->phy_sctrl0);
++	c->phy_a = of_property_read_bool(dev->of_node, "samsung,phy-csi-a");
++	c->interleave_vc_dt = of_property_read_bool(dev->of_node, "samsung,interleave-vc-dt");
++	/* default: VC0 RAW10 image, VC1/VC3 unused, embedded data (0x12) on CH2 */
++	c->isp_config[0] = CSIS_PIXEL_MODE_DUAL | (CSI2_DT_RAW10 << 2);
++	c->isp_config[1] = CSIS_PIXEL_MODE_DUAL | 1;
++	c->isp_config[2] = CSIS_PIXEL_MODE_DUAL | (0x12 << 2);
++	c->isp_config[3] = CSIS_PIXEL_MODE_DUAL | 3;
++	of_property_read_u32_array(dev->of_node, "samsung,isp-config", c->isp_config, 4);
+ 
+ 	c->regs = devm_platform_ioremap_resource_byname(pdev, "csis");
+ 	if (IS_ERR(c->regs))
+ 		return PTR_ERR(c->regs);
+-	c->dma_regs = devm_platform_ioremap_resource_byname(pdev, "dma");
+-	if (IS_ERR(c->dma_regs))
+-		return PTR_ERR(c->dma_regs);
++	/*
++	 * CSIS0 and CSIS1 share one DMA block (and its SRAM): map it without
++	 * claiming the region. Only one of them may stream at a time.
++	 */
++	{
++		struct resource *res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dma");
++
++		if (!res)
++			return dev_err_probe(dev, -EINVAL, "no dma region\n");
++		c->dma_regs = devm_ioremap(dev, res->start, resource_size(res));
++		if (!c->dma_regs)
++			return -ENOMEM;
++	}
+ 
+ 	c->pmu = syscon_regmap_lookup_by_phandle_args(dev->of_node, "samsung,pmu-syscon",
+ 						      1, args);
+-- 
+2.39.5
+

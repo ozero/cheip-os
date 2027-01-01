@@ -1,0 +1,296 @@
+From 46aacf4b609d4b48c21b258a9acafc44221e6c63 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:09:21 +0000
+Subject: [PATCH 87/88] WIP: power: supply: max77865: the wireless input
+
+WCIN counts as power, with the vendor's limits for a 5 V Qi pad: 900 mA
+in, reached in steps from 500 mA, 1.2 A into the battery; 600 mA in with the
+battery at 38 C or more.
+---
+ drivers/power/supply/max77865_charger.c | 128 ++++++++++++++++++++++--
+ 1 file changed, 119 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/power/supply/max77865_charger.c b/drivers/power/supply/max77865_charger.c
+index 0893fccd0..aeec140e2 100644
+--- a/drivers/power/supply/max77865_charger.c
++++ b/drivers/power/supply/max77865_charger.c
+@@ -22,6 +22,11 @@
+  * The VBUS ADC of the MUIC shows whether the charger followed. The way back
+  * is a QC 5 V request, then the lines are released. The fast_charge module
+  * parameter turns this off. Samsung's own AFC (a serial protocol on D-) is not done.
++ *
++ * The charger has a second input for the wireless power receiver. The USB port
++ * comes first; on a pad alone the input current goes up in steps, because a
++ * sudden load makes the receiver lose the pad, and it is reduced
++ * when the battery, which the coil lies on, gets warm.
+  */
+ 
+ #include <linux/bitfield.h>
+@@ -31,6 +36,7 @@
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
+ #include <linux/mutex.h>
++#include <linux/notifier.h>
+ #include <linux/of.h>
+ #include <linux/power_supply.h>
+ #include <linux/regmap.h>
+@@ -41,6 +47,8 @@
+ #define MAX77865_CHG_REG_DETAILS_00	0xb3
+ #define MAX77865_CHGIN_DTLS		GENMASK(6, 5)
+ #define MAX77865_CHGIN_VALID		0x3
++#define MAX77865_WCIN_DTLS		GENMASK(4, 3)
++#define MAX77865_WCIN_VALID		0x3
+ #define MAX77865_CHG_REG_DETAILS_01	0xb4
+ #define MAX77865_CHG_DTLS		GENMASK(3, 0)
+ #define MAX77865_CHG_REG_CNFG_00	0xb7
+@@ -73,6 +81,11 @@
+ #define MAX77865_CHG_CHGIN_ILIM_STEP_UA	25000
+ #define MAX77865_CHG_CHGIN_ILIM_MIN_UA	100000
+ #define MAX77865_CHG_CHGIN_ILIM_MAX_UA	3175000
++#define MAX77865_CHG_REG_CNFG_10	0xc1
++#define MAX77865_CHG_WCIN_ILIM		GENMASK(5, 0)
++#define MAX77865_CHG_WCIN_ILIM_STEP_UA	25000
++#define MAX77865_CHG_WCIN_ILIM_MIN_UA	100000
++#define MAX77865_CHG_WCIN_ILIM_MAX_UA	1575000
+ #define MAX77865_CHG_REG_CNFG_11	0xc2
+ /* boost output voltage: 3.485 V + 25 mV/step, 0x16 = 5.02 V */
+ #define MAX77865_CHG_VBYPSET_OTG	0x16
+@@ -129,6 +142,15 @@
+ #define MAX77865_WARM_CV_UV		4150000
+ /* without a battery temperature, charge as from a computer port */
+ #define MAX77865_NO_TEMP_CC_UA		500000
++/* Qi pad at 5 V, values of the vendor kernel; one step up per poll */
++#define MAX77865_WCIN_START_UA		500000
++#define MAX77865_WCIN_STEP_UA		100000
++#define MAX77865_WCIN_INPUT_UA		900000
++#define MAX77865_WCIN_CC_UA		1200000
++/* on a pad with a warm battery, in milli-Celsius */
++#define MAX77865_PAD_WARM		38000
++#define MAX77865_PAD_WARM_RECOVER	36000
++#define MAX77865_PAD_WARM_INPUT_UA	600000
+ /* Type-C current advertisements of the source (5 V) */
+ #define MAX77865_TYPEC_1500MA		1500000
+ #define MAX77865_TYPEC_3000MA		3000000
+@@ -149,6 +171,7 @@ struct max77865_charger {
+ 	struct regmap *muic;
+ 	struct power_supply *psy;
+ 	struct thermal_zone_device *battery_tz;
++	struct notifier_block nb;
+ 	struct delayed_work poll;
+ 	/* protects everything below */
+ 	struct mutex lock;
+@@ -158,7 +181,12 @@ struct max77865_charger {
+ 	int src_uv;
+ 	int src_ua;
+ 	int health;
++	/* power on any input; on the USB port; on a pad and not on USB */
+ 	bool online;
++	bool usb_online;
++	bool wireless;
++	bool pad_warm;
++	int wcin_ua;
+ 	int status;
+ 	bool inhibit;
+ 	int user_input_limit;
+@@ -240,16 +268,18 @@ static int max77865_charger_charge_type(struct max77865_charger *chg,
+ }
+ 
+ static enum power_supply_usb_type max77865_charger_detect(struct max77865_charger *chg,
+-							  bool *online)
++							  bool *online, bool *wcin)
+ {
+ 	unsigned int dtls, bc;
+ 
+ 	if (regmap_read(chg->regmap, MAX77865_CHG_REG_DETAILS_00, &dtls) ||
+ 	    regmap_read(chg->muic, MAX77865_MUIC_REG_STATUS1_BC, &bc)) {
+ 		*online = false;
++		*wcin = false;
+ 		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
+ 	}
+ 
++	*wcin = FIELD_GET(MAX77865_WCIN_DTLS, dtls) == MAX77865_WCIN_VALID;
+ 	*online = FIELD_GET(MAX77865_CHGIN_DTLS, dtls) == MAX77865_CHGIN_VALID;
+ 	if (!*online || !(bc & MAX77865_MUIC_VBVOLT) ||
+ 	    (bc & MAX77865_MUIC_CHGDETRUN))
+@@ -298,6 +328,12 @@ static void max77865_charger_type_limits(enum power_supply_usb_type type,
+ static enum power_supply_usb_type
+ max77865_charger_limits(struct max77865_charger *chg, int *input_limit, int *cc)
+ {
++	if (chg->wireless) {
++		*input_limit = chg->wcin_ua;
++		*cc = MAX77865_WCIN_CC_UA;
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	}
++
+ 	max77865_charger_type_limits(chg->usb_type, input_limit, cc);
+ 
+ 	if (chg->qc == MAX77865_QC_9V) {
+@@ -435,10 +471,29 @@ static void max77865_charger_update_health(struct max77865_charger *chg)
+ 	chg->health = health;
+ }
+ 
++/*
++ * The vendor kernel limits the input current on a pad by the battery's thermistor
++ * (its "wpc" channel is the same one). Without it, charge as when warm.
++ */
++static void max77865_charger_update_pad_warm(struct max77865_charger *chg)
++{
++	bool warm = true;
++	int temp = 0;
++
++	if (chg->battery_tz && !thermal_zone_get_temp(chg->battery_tz, &temp))
++		warm = temp >= (chg->pad_warm ? MAX77865_PAD_WARM_RECOVER :
++						MAX77865_PAD_WARM);
++
++	if (warm != chg->pad_warm)
++		dev_info(chg->dev, "on a pad, battery at %d C: input current %s\n",
++			 temp / 1000, warm ? "reduced" : "normal");
++	chg->pad_warm = warm;
++}
++
+ /* program the limits for the current charger type, health and user caps */
+ static int max77865_charger_apply(struct max77865_charger *chg)
+ {
+-	int input_limit, cc, cv = chg->cv_max;
++	int input_limit, usb_limit, wcin_limit, cc, cv = chg->cv_max;
+ 	bool enable = !chg->inhibit;
+ 	unsigned int val;
+ 	int ret;
+@@ -466,8 +521,21 @@ static int max77865_charger_apply(struct max77865_charger *chg)
+ 		break;
+ 	}
+ 
++	/* the input not in use gets what is safe for a start on it */
++	usb_limit = chg->wireless ? min(500000, chg->user_input_limit) : input_limit;
++	wcin_limit = chg->wireless ? input_limit :
++				     min(MAX77865_WCIN_START_UA, chg->user_input_limit);
++
+ 	/* registers are only written when they differ */
+-	val = clamp(input_limit, MAX77865_CHG_CHGIN_ILIM_MIN_UA,
++	val = clamp(wcin_limit, MAX77865_CHG_WCIN_ILIM_MIN_UA,
++		    MAX77865_CHG_WCIN_ILIM_MAX_UA) /
++	      MAX77865_CHG_WCIN_ILIM_STEP_UA;
++	ret = regmap_update_bits(chg->regmap, MAX77865_CHG_REG_CNFG_10,
++				 MAX77865_CHG_WCIN_ILIM, val);
++	if (ret)
++		return ret;
++
++	val = clamp(usb_limit, MAX77865_CHG_CHGIN_ILIM_MIN_UA,
+ 		    MAX77865_CHG_CHGIN_ILIM_MAX_UA) /
+ 	      MAX77865_CHG_CHGIN_ILIM_STEP_UA;
+ 	ret = regmap_update_bits(chg->regmap, MAX77865_CHG_REG_CNFG_09,
+@@ -577,7 +645,7 @@ static void max77865_charger_poll(struct work_struct *work)
+ 	struct max77865_charger *chg = container_of(work, struct max77865_charger,
+ 						    poll.work);
+ 	enum power_supply_usb_type usb_type, src_type, eff_type;
+-	bool online, changed, try_qc = false;
++	bool online, usb_online, wcin, wireless, changed, try_qc = false;
+ 	int health, status, src_uv, src_ua;
+ 
+ 	/* clear the charger watchdog */
+@@ -587,10 +655,14 @@ static void max77865_charger_poll(struct work_struct *work)
+ 	max77865_charger_get_source(chg, &src_type, &src_uv, &src_ua);
+ 
+ 	mutex_lock(&chg->lock);
+-	usb_type = max77865_charger_detect(chg, &online);
++	usb_type = max77865_charger_detect(chg, &usb_online, &wcin);
++	online = usb_online || wcin;
++	wireless = wcin && !usb_online;
+ 	health = chg->health;
+ 	eff_type = chg->eff_type;
+ 	max77865_charger_update_health(chg);
++	if (wireless)
++		max77865_charger_update_pad_warm(chg);
+ 
+ 	if (src_type != chg->src_type || src_uv != chg->src_uv ||
+ 	    src_ua != chg->src_ua)
+@@ -599,11 +671,23 @@ static void max77865_charger_poll(struct work_struct *work)
+ 			 src_type == POWER_SUPPLY_USB_TYPE_C ? "Type-C" : "none",
+ 			 src_uv / 1000, src_ua / 1000);
+ 
++	if (wireless != chg->wireless)
++		dev_info(chg->dev, "wireless charging: %s\n", wireless ? "on" : "off");
++
++	if (wireless && chg->wireless)
++		chg->wcin_ua = min(chg->wcin_ua + MAX77865_WCIN_STEP_UA,
++				   chg->pad_warm ? MAX77865_PAD_WARM_INPUT_UA :
++						   MAX77865_WCIN_INPUT_UA);
++	else
++		chg->wcin_ua = MAX77865_WCIN_START_UA;
+ 	changed = usb_type != chg->usb_type || online != chg->online ||
++		  wireless != chg->wireless ||
+ 		  health != chg->health || src_type != chg->src_type ||
+ 		  src_uv != chg->src_uv || src_ua != chg->src_ua;
+ 	chg->usb_type = usb_type;
+ 	chg->online = online;
++	chg->usb_online = usb_online;
++	chg->wireless = wireless;
+ 	chg->src_type = src_type;
+ 	chg->src_uv = src_uv;
+ 	chg->src_ua = src_ua;
+@@ -613,10 +697,10 @@ static void max77865_charger_poll(struct work_struct *work)
+ 	 * at a normal battery temperature. Drop back to 5 V if VBUS leaves
+ 	 * 9 V, the battery gets too warm or cold, or it is turned off.
+ 	 */
+-	if (!online || usb_type != POWER_SUPPLY_USB_TYPE_DCP) {
++	if (!usb_online || usb_type != POWER_SUPPLY_USB_TYPE_DCP) {
+ 		if (chg->qc == MAX77865_QC_9V)
+-			max77865_qc_release(chg, online);
+-		if (!online)
++			max77865_qc_release(chg, usb_online);
++		if (!usb_online)
+ 			chg->qc = MAX77865_QC_IDLE;
+ 		else if (chg->qc == MAX77865_QC_9V)
+ 			chg->qc = MAX77865_QC_FAILED;
+@@ -810,6 +894,25 @@ static void max77865_charger_external_power_changed(struct power_supply *psy)
+ 	mod_delayed_work(system_percpu_wq, &chg->poll, 0);
+ }
+ 
++/* the same for the wireless receiver, which is not our supplier: it is an input */
++static int max77865_charger_notify(struct notifier_block *nb,
++				   unsigned long event, void *data)
++{
++	struct max77865_charger *chg = container_of(nb, struct max77865_charger, nb);
++	struct power_supply *psy = data;
++
++	if (event == PSY_EVENT_PROP_CHANGED &&
++	    psy->desc->type == POWER_SUPPLY_TYPE_WIRELESS)
++		mod_delayed_work(system_percpu_wq, &chg->poll, 0);
++
++	return NOTIFY_OK;
++}
++
++static void max77865_charger_unreg_notifier(void *data)
++{
++	power_supply_unreg_notifier(data);
++}
++
+ static const enum power_supply_property max77865_charger_props[] = {
+ 	POWER_SUPPLY_PROP_ONLINE,
+ 	POWER_SUPPLY_PROP_STATUS,
+@@ -1018,6 +1121,7 @@ static int max77865_charger_probe(struct i2c_client *client)
+ 	chg->health = POWER_SUPPLY_HEALTH_UNKNOWN;
+ 	chg->status = POWER_SUPPLY_STATUS_UNKNOWN;
+ 	chg->online = true;
++	chg->wcin_ua = MAX77865_WCIN_START_UA;
+ 	chg->user_input_limit = INT_MAX;
+ 	chg->user_cc = INT_MAX;
+ 	chg->src_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+@@ -1054,7 +1158,13 @@ static int max77865_charger_probe(struct i2c_client *client)
+ 	enable_delayed_work(&chg->poll);
+ 	schedule_delayed_work(&chg->poll, 0);
+ 
+-	return 0;
++	chg->nb.notifier_call = max77865_charger_notify;
++	ret = power_supply_reg_notifier(&chg->nb);
++	if (ret)
++		return ret;
++
++	return devm_add_action_or_reset(dev, max77865_charger_unreg_notifier,
++					&chg->nb);
+ }
+ 
+ /* leave the charger at 5 V for the bootloader and the next kernel */
+-- 
+2.39.5
+

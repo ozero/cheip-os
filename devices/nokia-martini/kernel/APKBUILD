@@ -1,0 +1,175 @@
+# Mainline kernel for the Nokia Lumia 930 (nokia-martini, MSM8974) on Cheip OS
+maintainer="Cheip OS Lumia 930 port"
+_flavor="postmarketos-qcom-msm8974"
+pkgname=linux-$_flavor
+pkgver=6.16.12
+pkgrel=28
+pkgdesc="Mainline Kernel fork for MSM8974 devices (Lumia 930 / martini)"
+arch="armv7"
+_carch="arm"
+url="https://github.com/msm8974-mainline/linux"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps
+	pmb:cross-native
+	"
+makedepends="
+	bison
+	ccache
+	clang
+	findutils
+	flex
+	lld
+	llvm
+	openssl-dev
+	perl
+	postmarketos-installkernel
+	python3
+	xz
+	zstd
+"
+
+_config="config-$_flavor.$arch"
+_tag="v${pkgver/_/-}-msm8974"
+
+# Source
+source="
+	https://github.com/msm8974-mainline/linux/archive/$_tag/linux-$_tag.tar.gz
+	$_config
+	qcom-msm8974-nokia-martini.dts
+	0001-ARM-qcom-boot-secondary-CPUs-through-the-parking-protocol.patch
+	0002-crypto-arm-kcfi-type-ids-for-indirectly-called-neon-asm.patch
+	0003-drm-msm-keep-the-shrinker-away-from-VRAM-carveout-buffers.patch
+	0004-drm-panel-add-nokia-lumia-930-aurora-panel.patch
+	0005-power-supply-qcom_smbb-pet-the-charger-watchdog.patch
+	0006-power-supply-add-a-fuel-gauge-for-the-qualcomm-pm8941-bms.patch
+	0007-drm-panel-nokia-martini-debounce-brightness-updates.patch
+	0008-regmap-slimbus-pass-slim_device-as-bus-context.patch
+	0009-slimbus-ngd-late-registration-recovery.patch
+	0010-slimbus-wcd9320-codec-core.patch
+	0011-asoc-qcom-lumia1520-q6-sndcard.patch
+	0012-iio-qcom-smgr-keep-a-working-default-sample-rate.patch
+	0013-leds-add-Nokia-Lumia-930-1520-rear-flash-torch-driver.patch
+	0014-firmware-qcom-scm-SSD-decrypt-calls-and-probe.patch
+	0015-remoteproc-qcom-q6v5-mss-decrypt-an-ssd-mba.patch
+	0016-remoteproc-qcom-q6v5-mss-decrypt-ssd-modem-segments.patch
+	0017-net-wwan-qcom-bam-dmux-reset-channels-on-modem-shutdown.patch
+	0018-drm-msm-dsi-do-not-reprogram-link-clocks-for-every-command.patch
+	0019-drm-msm-vram-overflow-to-cma.patch
+	0020-clk-qcom-msm8974-hfpll-krait-cpufreq.patch
+	0021-input-rmi4-add-F1A.patch
+	0022-leds-qcom-lpg-pm8941-kpdbl.patch
+	0023-cpufreq-msm8974-phase2-l2-saw-gang-rail-dvfs.patch
+	0024-asoc-qcom-lumia1520-q6-tas2552-mute-and-gain.patch
+	0025-drm-panel-nokia-martini-move-panel-off-to-disable.patch
+	0026-asoc-qcom-lumia1520-q6-tas2552-full-gain.patch
+	0027-asoc-qcom-qdsp6-add-q6voice-for-nokia-martini.patch
+	0028-media-camss-add-msm8974-support.patch
+	0029-arm-dts-msm8974-add-the-camss-node.patch
+	0030-arm-dts-msm8974-power-cci-from-camss-vfe-gdsc.patch
+	0031-clk-qcom-mmcc-msm8974-list-only-mclk-rates-without-mn.patch
+	0032-media-camss-let-the-board-set-the-csiphy-hs-settle-time.patch
+	0033-media-camss-size-the-msm8974-csid-and-vfe-clocks-for-16-bit-paths.patch
+	0034-media-camss-capture-into-contiguous-buffers-without-an-iommu.patch
+	0035-media-camss-vfe-4-1-stop-rdi-writes-at-the-end-of-the-buffer.patch
+	0036-dma-direct-let-arm-allocate-buffers-without-a-kernel-mapping.patch
+	0037-media-ccs-ignore-ccs-only-limits-on-smia-sensors.patch
+	0038-media-ccs-initialise-the-binner-and-pixel-array-state.patch
+	0039-media-ccs-keep-the-pixel-array-and-sink-formats-in-the-state.patch
+	0040-media-ccs-start-the-sensor-only-from-the-source-subdev.patch
+	0041-media-ccs-give-quirk-register-tables-their-width.patch
+	0042-leds-lumia-flash-share-the-camera-platform-enable.patch
+	0043-media-i2c-add-nokia-karma-sensor-driver.patch
+	0044-clk-qcom-mmcc-msm8974-add-266mhz-csi-clock.patch
+	0045-arm-dts-msm8974-add-cpu-thermal-cooling-maps.patch
+	0046-media-i2c-karma-add-focus-and-digital-gain.patch
+"
+builddir="$srcdir/linux-${_tag#v}"
+
+prepare() {
+	default_prepare
+
+	# Lumia 930 (martini) device tree
+	cp "$srcdir/qcom-msm8974-nokia-martini.dts" \
+		"$builddir/arch/arm/boot/dts/qcom/"
+	if ! grep -q 'qcom-msm8974-nokia-martini.dtb' \
+			"$builddir/arch/arm/boot/dts/qcom/Makefile"; then
+		echo 'dtb-$(CONFIG_ARCH_QCOM) += qcom-msm8974-nokia-martini.dtb' \
+			>> "$builddir/arch/arm/boot/dts/qcom/Makefile"
+	fi
+
+	cp "$srcdir/config-$_flavor.$arch" .config
+	make ARCH="$_carch" LLVM=1 olddefconfig
+}
+
+build() {
+	unset LDFLAGS
+	export CCACHE_MAXSIZE=2G
+	make ARCH="$_carch" LLVM=1 CC="ccache clang" HOSTCC="ccache clang" \
+		KBUILD_BUILD_VERSION="$((pkgrel + 1 ))-$_flavor"
+}
+
+package() {
+	mkdir -p "$pkgdir"/boot
+	make zinstall modules_install dtbs_install \
+		ARCH="$_carch" \
+		LLVM=1 \
+		INSTALL_PATH="$pkgdir"/boot/ \
+		INSTALL_MOD_PATH="$pkgdir"/usr \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
+	rm -f "$pkgdir"/usr/lib/modules/*/build "$pkgdir"/usr/lib/modules/*/source
+
+	install -D "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+}
+
+sha512sums="
+f945302d49c1bd1401e3f4c206e8ae2d5631428a055aa0b4d0385bfe65b0d28805ab31442226bdc3402b0add25dbcef5de059e4ae25c32af7dcb6b640b8c4217  config-postmarketos-qcom-msm8974.armv7
+33ce8b5db8783807b87086b9b905b435770e28ff6d5fb5e17d42c48295e9cef632e4ca7d55601975aeaf25e586f1f256b25110af555c4f93b7beab40737178c6  qcom-msm8974-nokia-martini.dts
+0596cfdbd5918584c9488565dfe4fd893fe28846f9b647296825bb6927c968de88aef5a4f7ae6fd07e6acd8cc803be6399d304533c0aa410e294652984817182  0001-ARM-qcom-boot-secondary-CPUs-through-the-parking-protocol.patch
+7431f71a15a994b0084b9df94014c11021fd7d94685797041826e8c865e9be3c0c9730cb993c914d85de41c595a429613301db4ef3055d143abe10f028960c3e  0002-crypto-arm-kcfi-type-ids-for-indirectly-called-neon-asm.patch
+8ee27c734006497081001786703e05292cc473b50588d4b19eb8cdc2004ab9e037f7c0470b732b77332dc7e8e9c5182c8effcf9b7fb577c27f7b0691c289af16  0003-drm-msm-keep-the-shrinker-away-from-VRAM-carveout-buffers.patch
+9d378a8084b334b6c5be0f932064e691c8734449c019ff8fb6118dddf6891326c9874f16f5e6e1904573a1687b60671c8fb3362a2a849d6b393b6d19b4e8cbd6  0004-drm-panel-add-nokia-lumia-930-aurora-panel.patch
+a1b440cc779a6f123923b876c983cea6b9314c1838deef503c2428e354981656c58576428d361400727aea23be1489b845fb7effc7d281a1bce8aa020dba2f3f  0005-power-supply-qcom_smbb-pet-the-charger-watchdog.patch
+c54047ed54c25e7a8841784f93854824ed943978956d305472c172b96fdf86924e50cb621f42953a24f459b11f91e52457f26d71de2f56a994292096d9723de8  0006-power-supply-add-a-fuel-gauge-for-the-qualcomm-pm8941-bms.patch
+0c42a23cb6a1ceb4e34e1a449caed35b87a98eec47dab12efdf9b3c79236538dd60d434b3570e2aa3f8ec16dad4a985d91e83681149150d796dcffaa2ae305e1  0007-drm-panel-nokia-martini-debounce-brightness-updates.patch
+ad96107feffcbe19fdcc5223f15dca7410daef7ac630a63837cfdcf5564a45f56e80b09b72a6e6abfe5f4026e2513f16c5d3d83d73c8b05f5016efb00a1101bb  0008-regmap-slimbus-pass-slim_device-as-bus-context.patch
+1030ce3675c354389c3dba784bd2051e2671f99d98bc385056e8aac22d9de68e950c225a033e83683a7a614db42dc432e3ed42e4ce69dc194900e977ff34227b  0009-slimbus-ngd-late-registration-recovery.patch
+755536913ebfc033437d657d81795dc40028fc588993ff9d0a04429a889c395b4aa57c6102110a1e2053d277a1ca738558ae6c132c4bbeae1bec648e613c7942  0010-slimbus-wcd9320-codec-core.patch
+8b119d4e2d91820bae619d2e45b94379e3dd167195d48069cc54ecaa271363e2636702cc92b6c9c0cde1c8516dc9d7749287c30dc72d24b9488819c350578924  0011-asoc-qcom-lumia1520-q6-sndcard.patch
+0d649e56cc9c9e752a6d5509459398743f77fae303fb5bc342c3d989e99ae3aeec2cfd1aa5c29e5d9e1acb911251134009395337b08033562a5db629cab69eb0  0012-iio-qcom-smgr-keep-a-working-default-sample-rate.patch
+7611d9f58e09775e5ad633565f68b98b122d4359498c199d8d5f4e63e1264e594a13a2eb20445e47b191f43a54db211b35ace6bf7ba6e6cd1835c83ff98f666e  0013-leds-add-Nokia-Lumia-930-1520-rear-flash-torch-driver.patch
+83d66a0d7ae91968d8f57f96b42443ca35c0ed2ecbfde912e6522824963b530e8b653ef54c3aafe8fc0cb0c5714378b3f26419b006951331dc299d12846b4d69  0014-firmware-qcom-scm-SSD-decrypt-calls-and-probe.patch
+4840c0ad9adbdc5bcb2334b09b0619d7f38c2083c56f2df7a4f60a4cd5d161e86bba0fcbc983a1451bc118a8ec1426000fe03db53f08e1638dc43a2ad30f670e  0015-remoteproc-qcom-q6v5-mss-decrypt-an-ssd-mba.patch
+54f3360b9e8c8b0bfb1803bbab7e2854eb266f4e40ead7b0b1913c159076ab413826e44837cb514bd5ba0feb0d29de51cc3b04d15c0e123e64566fd89979f82a  0016-remoteproc-qcom-q6v5-mss-decrypt-ssd-modem-segments.patch
+f5bcd0328906230fc6af72ce2b1e6f713ff978bbc2146871b3cfb2f0ed63f9ca74e889899039e7d6a6cb33011a5c4007acd09d179135f7488a60482bd5e3d5f7  0017-net-wwan-qcom-bam-dmux-reset-channels-on-modem-shutdown.patch
+0547fa94e3d6e8fe879d6ee46961c0701985727734e4f34dbb732095fa0f7a0b2da3d0053c39101d0a62d096f78c0a552aa32e70d72469d5012f0e94067cd0f9  0018-drm-msm-dsi-do-not-reprogram-link-clocks-for-every-command.patch
+b7787deb23a7ba5c10ed3d50ca94efe2cbfd4ba8cb23322cc6cf469973459701a7bcfd155d7dfb92932f23bcb73f417ce0114b241d53ebf87371a8dcb3191a37  0019-drm-msm-vram-overflow-to-cma.patch
+8441b8cf8f466bc10f3f932def6ec2fd3b91e36a537ea0483c3bd50ee61060094838e5a5487c6262202f00795870dc1da2a3ac7e20a6eac495f8288010072b63  0020-clk-qcom-msm8974-hfpll-krait-cpufreq.patch
+b9d6b85bff90561a1d0eee68f286fbb160f1b91dd061339c6124919d9bddf831c049ba270c8a91831f90b9cb2ed3f93c52032b2b1edec4ca676376112eaa911d  0021-input-rmi4-add-F1A.patch
+4604ea583275b48dee5ce9fc052c637006b79546a6d205da335d2409b6894d2320e343e9b506b0c283b38ab0ea6d0a47e5c508b315bdda91c1820b13786a9c48  0022-leds-qcom-lpg-pm8941-kpdbl.patch
+3a0d5df577f6c43bb516620db2e1af6a8da4325e400e7f2ce5d3ba585e9eea6902316d6cb3e21e60849b8f70a2b526f5ae994c2a424262b8b58449005764e024  0023-cpufreq-msm8974-phase2-l2-saw-gang-rail-dvfs.patch
+6d0a0fddd215b91063129fc120f5f07db905c5b4beb2b78c1df047a0b606bd03d388f0a073a3917ad2829435c707be7f5f8dedf042872eb535e7deb18767e30d  0024-asoc-qcom-lumia1520-q6-tas2552-mute-and-gain.patch
+9794e7736bca003065672746e8f3764edd7ceed274149e52e07c494162449b0437177e093c32679f346f8c68b64c1000551bdeaffee843b639cb286e193b8692  0025-drm-panel-nokia-martini-move-panel-off-to-disable.patch
+c1060ac7f299dbcfcb270966bd90c4942963603f087e1d1a4306152e684c523be5dbd79748a67580b9e8bb66f37709a7e4c7ad45f36922ab240a5b35d34cdd93  0026-asoc-qcom-lumia1520-q6-tas2552-full-gain.patch
+723e2ac1fd1def2f71d98f3d8eb877bcac767bdb4659865cb5277c8517650f18a59457ef5fee5150acc84ebe624343219f7cddf86163c74233a58c6f9daf3c45  0027-asoc-qcom-qdsp6-add-q6voice-for-nokia-martini.patch
+e80b56e3403220953b4607c702d0b64affbae64795f2aada4322bed5bc878c5c639ca089e18e18a6b25c377ce524ff95c9f50f5c57642485754ab6b3e75d90af  0028-media-camss-add-msm8974-support.patch
+32af613dc47b6a3777f32906412c7c70c5c52edfccda49ba53fbb902f63463e2b276596776767d5b6afa2b52faee80745f81ddd9984541658c88540d9ea042cf  0029-arm-dts-msm8974-add-the-camss-node.patch
+2071e1350ac3b7d3fcf767ed0a8e1438e663c70375f16c2f5f48c5fbd1af3921d5c34ad70754f5e386d8915d63f58ab862fd0334d00c6b30706f6875f7d4cf2a  0030-arm-dts-msm8974-power-cci-from-camss-vfe-gdsc.patch
+5796eea285c9c26948e1c672d5b52f1e29e381750b0da8161998661fa59c58f4ce2104020341e67839cac7046a95e226afb40266273b0c3c9e4b8f0214c7f773  0031-clk-qcom-mmcc-msm8974-list-only-mclk-rates-without-mn.patch
+3272f4e2450a1cda02ed465a351388e850be0493abcc092e9630a139d40e240272eac0df5e3eeb0b5eda27f8cbc6acdd06d96ff95fffdcdaf8729297048bb30b  0032-media-camss-let-the-board-set-the-csiphy-hs-settle-time.patch
+cfc3e9f7ad56d3af5f44b778f968f7df1361d7e7a0fa84555f712d716773a00ed084c952ebc60e53c114d53a3e93834fbdc9860d9804182aa1c3f68b500a3da4  0033-media-camss-size-the-msm8974-csid-and-vfe-clocks-for-16-bit-paths.patch
+227af76b10e1f991afd5be665d98255763c3c8a94f2c175aa2ce49f3ce715133028b004efa6bd0ed95de0a4dc70f4482deff9fa8399b2f73d9114d22cf5f319f  0034-media-camss-capture-into-contiguous-buffers-without-an-iommu.patch
+b99e6389e15f203813403bfa484f42d6b9f9c7815dfc52a23a104f344eb7c94f82140da984e385d5af88018d3803a34f017a763f14f28b10cfd7b76475fae932  0035-media-camss-vfe-4-1-stop-rdi-writes-at-the-end-of-the-buffer.patch
+8e9acef876cb2d2042ae9b9ed06479ded41216eeb4afa0183b495591f1fa5053dfb8cb0cfe3b29beda785ee4d131b81b323cab4ce30c4a7dc09e5a245822648f  0036-dma-direct-let-arm-allocate-buffers-without-a-kernel-mapping.patch
+1e3748a0dd8638b0702787dbd16d2981170b78cea6dc302d7ab847e8fc1fa1cbeb6e2c7ea50fe02dd6e6048f35d55c057ae963edb7bdc51755b71ce6afebe06d  0037-media-ccs-ignore-ccs-only-limits-on-smia-sensors.patch
+57ddec076e4d3df8f3a92be725db9b7353344d25c06e72fd51eb2a4bf1887cfe278f478292876803f3db88e1cc67ca1571e1379acab48198ee40eee4a5ba7fdd  0038-media-ccs-initialise-the-binner-and-pixel-array-state.patch
+9fc5d4bf0833a2eff4a689fabe0e9428c1643cde4bffb1c3b6c7a4086b4b81f0b95e61dd03051c0c54b67cb9b115c35e85ea8fd3baf7a4fd1fbf33d92f8b5fc9  0039-media-ccs-keep-the-pixel-array-and-sink-formats-in-the-state.patch
+17b35a2bcfa007503cb0f3fe846362f0b82464264dacc4b4660b9825731eea67ae4f843ee53def662e693a544ea1e90107c0578061003259c75716274dd0da71  0040-media-ccs-start-the-sensor-only-from-the-source-subdev.patch
+62bb2837c84ab1b04075f4a47ce4d7b735c4185b8207719e92442b43e7c308e622e40750b3d17d05845320f9b0e15058d41cf2aeea4362efd05c4976775f8979  0041-media-ccs-give-quirk-register-tables-their-width.patch
+088d34a39ac25eb269d7ce29bd87d0db69cd23317fb3fe974c585b2ac29aa01b385a83cd2f05290a523fb41663662eb0576935897215e1596847dd7886b8c96c  0042-leds-lumia-flash-share-the-camera-platform-enable.patch
+2a19ad81ddbaa28d75867d8b51d6420614bc4b695326f9b2ce2c18ed367bef10fc79b3c49568c84558b44e446e5df248cda9ffec3fcd52343a26fa7ea0cc15c1  0043-media-i2c-add-nokia-karma-sensor-driver.patch
+6d39cc88eb5f9e5da7f4575751d2a106e7135121662786564d3ab3e799d5132e4f7a8802c0fa959c7058cef7e4cc334b5d2ee882e237bf3efbf26079224416ff  0044-clk-qcom-mmcc-msm8974-add-266mhz-csi-clock.patch
+34d141ca3b5c7f7e6e7dfe77eb3eed0c92d7848dc8384be6d2d54e8ff212fea16c335fe1a459f26377c3fe54a3409e31fb19b80fce78a61497df188e096d11f6  0045-arm-dts-msm8974-add-cpu-thermal-cooling-maps.patch
+b754b1191a152078aaebb79312a8924bb3f731a1f43b9488742571402a1eae64283fae151c0b84901a795f3bdb292aa68e4177283743957289379f51786ac039  0046-media-i2c-karma-add-focus-and-digital-gain.patch
+"

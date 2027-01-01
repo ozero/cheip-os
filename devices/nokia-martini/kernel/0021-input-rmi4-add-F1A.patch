@@ -1,0 +1,299 @@
+From: André Apitzsch <git@apitzsch.eu>
+Subject: [PATCH] Input: synaptics-rmi4 - add support for F1A
+
+RMI4 Function 1A implements capacitive keys. Add support for the touch
+keys found in some Synaptics touch controller configurations.
+
+Backport of the Linux 6.17 driver (upstream commit 4619b6b97553
+"Input: synaptics-rmi4 - add support for F1A", final v6.17 rmi_f1a.c)
+and DT binding (upstream commit 0da895952607 "dt-bindings: input:
+syna,rmi4: Document F1A function") to Linux 6.16.12.
+
+Changes for Cheip OS / Lumia 930 (Synaptics PLG0169):
+- Create a dedicated input device ("Synaptics PLG0169 keys") instead of
+  reusing drv_data->input (the touchscreen). This keeps the touchscreen
+  free of EV_KEY/KEY_BACK/KEY_HOME, so userspace does not classify it as
+  a keypad and touch activity tracking plus the three-finger screenshot
+  gesture keep working.
+- Call input_sync() after reporting the key bitmap.
+- Do not depend on drv_data->input or on linux,keycodes being present.
+- Include the upstream DT binding for rmi4-f1a@1a and linux,keycodes.
+
+Enable with CONFIG_RMI4_F1A=y.
+---
+diff --git a/Documentation/devicetree/bindings/input/syna,rmi4.yaml b/Documentation/devicetree/bindings/input/syna,rmi4.yaml
+index b522c8d3ce0db719ff379f2fefbdca79e73d027c..f369385ffaf0227412b908242de84cd7dbeb08f7 100644
+--- a/Documentation/devicetree/bindings/input/syna,rmi4.yaml
++++ b/Documentation/devicetree/bindings/input/syna,rmi4.yaml
+@@ -89,6 +89,24 @@ properties:
+     required:
+       - reg
+ 
++  rmi4-f1a@1a:
++    type: object
++    additionalProperties: false
++    $ref: input.yaml#
++    description:
++      RMI4 Function 1A is for capacitive keys.
++
++    properties:
++      reg:
++        maxItems: 1
++
++      linux,keycodes:
++        minItems: 1
++        maxItems: 4
++
++    required:
++      - reg
++
+ patternProperties:
+   "^rmi4-f1[12]@1[12]$":
+     type: object
+@@ -201,6 +219,7 @@ allOf:
+ 
+ examples:
+   - |
++    #include <dt-bindings/input/linux-event-codes.h>
+     #include <dt-bindings/interrupt-controller/irq.h>
+ 
+     i2c {
+@@ -234,6 +253,7 @@ examples:
+ 
+             rmi4-f1a@1a {
+                 reg = <0x1a>;
++                linux,keycodes = <KEY_BACK KEY_HOME KEY_MENU>;
+             };
+         };
+     };
+diff --git a/drivers/input/rmi4/Kconfig b/drivers/input/rmi4/Kconfig
+index c0163b983ce698ff241eeb6303d0e29989e0fcb8..c5d18abd28c7c26a9491656608d65fae50e818a8 100644
+--- a/drivers/input/rmi4/Kconfig
++++ b/drivers/input/rmi4/Kconfig
+@@ -82,6 +82,13 @@ config RMI4_F12
+ 	  touchpads. For sensors that support relative pointing, F12 also
+ 	  provides mouse input.
+ 
++config RMI4_F1A
++	bool "RMI4 Function 1A (0D pointing)"
++	help
++	  Say Y here if you want to add support for RMI4 function 1A.
++
++	  Function 1A provides capacitive keys support for RMI4 devices.
++
+ config RMI4_F30
+ 	bool "RMI4 Function 30 (GPIO LED)"
+ 	help
+diff --git a/drivers/input/rmi4/Makefile b/drivers/input/rmi4/Makefile
+index 02f14c84686189b45d6adbbc06e266f64efaa036..70f942196aa2efeeaa7bfd292bcc1b8445761011 100644
+--- a/drivers/input/rmi4/Makefile
++++ b/drivers/input/rmi4/Makefile
+@@ -8,6 +8,7 @@ rmi_core-$(CONFIG_RMI4_2D_SENSOR) += rmi_2d_sensor.o
+ rmi_core-$(CONFIG_RMI4_F03) += rmi_f03.o
+ rmi_core-$(CONFIG_RMI4_F11) += rmi_f11.o
+ rmi_core-$(CONFIG_RMI4_F12) += rmi_f12.o
++rmi_core-$(CONFIG_RMI4_F1A) += rmi_f1a.o
+ rmi_core-$(CONFIG_RMI4_F30) += rmi_f30.o
+ rmi_core-$(CONFIG_RMI4_F34) += rmi_f34.o rmi_f34v7.o
+ rmi_core-$(CONFIG_RMI4_F3A) += rmi_f3a.o
+diff --git a/drivers/input/rmi4/rmi_bus.c b/drivers/input/rmi4/rmi_bus.c
+index 3aee0483720533050c60014d843418740cf04a2d..e04fd6e525dcf474d948380d493249251f83a864 100644
+--- a/drivers/input/rmi4/rmi_bus.c
++++ b/drivers/input/rmi4/rmi_bus.c
+@@ -360,6 +360,9 @@ static struct rmi_function_handler *fn_handlers[] = {
+ #ifdef CONFIG_RMI4_F12
+ 	&rmi_f12_handler,
+ #endif
++#ifdef CONFIG_RMI4_F1A
++	&rmi_f1a_handler,
++#endif
+ #ifdef CONFIG_RMI4_F30
+ 	&rmi_f30_handler,
+ #endif
+diff --git a/drivers/input/rmi4/rmi_driver.h b/drivers/input/rmi4/rmi_driver.h
+index 3bfe9013043ef3dff46249095a5b3116c8f7d9a6..aefe04008509b4363aa1aaf59d9119d95383e942 100644
+--- a/drivers/input/rmi4/rmi_driver.h
++++ b/drivers/input/rmi4/rmi_driver.h
+@@ -133,6 +133,7 @@ extern struct rmi_function_handler rmi_f01_handler;
+ extern struct rmi_function_handler rmi_f03_handler;
+ extern struct rmi_function_handler rmi_f11_handler;
+ extern struct rmi_function_handler rmi_f12_handler;
++extern struct rmi_function_handler rmi_f1a_handler;
+ extern struct rmi_function_handler rmi_f30_handler;
+ extern struct rmi_function_handler rmi_f34_handler;
+ extern struct rmi_function_handler rmi_f3a_handler;
+diff --git a/drivers/input/rmi4/rmi_f1a.c b/drivers/input/rmi4/rmi_f1a.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..722a1a9e8a11ca4103427cea36256e2c9cb4a0dc
+--- /dev/null
++++ b/drivers/input/rmi4/rmi_f1a.c
+@@ -0,0 +1,169 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright (c) 2025 André Apitzsch <git@apitzsch.eu>
++ */
++
++#include <linux/input.h>
++#include <linux/property.h>
++#include "rmi_driver.h"
++
++struct f1a_data {
++	struct input_dev *input;
++
++	u32 *keymap;
++	unsigned int num_keys;
++};
++
++static int rmi_f1a_parse_device_properties(struct rmi_function *fn, struct f1a_data *f1a)
++{
++	static const char buttons_property[] = "linux,keycodes";
++	struct device *dev = &fn->dev;
++	u32 *buttonmap;
++	int n_keys;
++	int error;
++
++	if (!device_property_present(dev, buttons_property))
++		return 0;
++
++	n_keys = device_property_count_u32(dev, buttons_property);
++	if (n_keys <= 0) {
++		error = n_keys < 0 ? n_keys : -EINVAL;
++		dev_err(dev, "Invalid/malformed '%s' property: %d\n",
++			buttons_property, error);
++		return error;
++	}
++
++	buttonmap = devm_kmalloc_array(dev, n_keys, sizeof(*buttonmap),
++				       GFP_KERNEL);
++	if (!buttonmap)
++		return -ENOMEM;
++
++	error = device_property_read_u32_array(dev, buttons_property,
++					       buttonmap, n_keys);
++	if (error) {
++		dev_err(dev, "Failed to parse '%s' property: %d\n",
++			buttons_property, error);
++		return error;
++	}
++
++	f1a->keymap = buttonmap;
++	f1a->num_keys = n_keys;
++
++	return 0;
++}
++
++static irqreturn_t rmi_f1a_attention(int irq, void *ctx)
++{
++	struct rmi_function *fn = ctx;
++	struct f1a_data *f1a = dev_get_drvdata(&fn->dev);
++	u8 button_bitmask;
++	unsigned int key;
++	int error;
++
++	if (!f1a->input)
++		return IRQ_HANDLED;
++
++	error = rmi_read_block(fn->rmi_dev, fn->fd.data_base_addr,
++			       &button_bitmask, sizeof(button_bitmask));
++	if (error) {
++		dev_err(&fn->dev, "Failed to read object data. Code: %d.\n",
++			error);
++		return IRQ_RETVAL(error);
++	}
++
++	for (key = 0; key < f1a->num_keys; key++)
++		input_report_key(f1a->input, f1a->keymap[key],
++				 button_bitmask & BIT(key));
++
++	input_sync(f1a->input);
++
++	return IRQ_HANDLED;
++}
++
++static int rmi_f1a_config(struct rmi_function *fn)
++{
++	struct f1a_data *f1a = dev_get_drvdata(&fn->dev);
++	struct rmi_driver *drv = fn->rmi_dev->driver;
++
++	if (f1a->num_keys)
++		drv->set_irq_bits(fn->rmi_dev, fn->irq_mask);
++
++	return 0;
++}
++
++static int rmi_f1a_initialize(struct rmi_function *fn, struct f1a_data *f1a)
++{
++	int error;
++	unsigned int i;
++
++	error = rmi_f1a_parse_device_properties(fn, f1a);
++	if (error)
++		return error;
++
++	if (!f1a->num_keys)
++		return 0;
++
++	/*
++	 * Use a dedicated input device for the capacitive keys instead of
++	 * drv_data->input (the touchscreen). Otherwise the touchscreen would
++	 * also advertise EV_KEY/KEY_BACK/KEY_HOME and userspace (Cheip OS
++	 * shell) would classify it as a keypad, losing touch activity and
++	 * the three-finger screenshot gesture.
++	 */
++	f1a->input = devm_input_allocate_device(&fn->dev);
++	if (!f1a->input)
++		return -ENOMEM;
++
++	f1a->input->name = "Synaptics PLG0169 keys";
++	f1a->input->phys = devm_kasprintf(&fn->dev, GFP_KERNEL, "%s/input0",
++					  dev_name(&fn->dev));
++	if (!f1a->input->phys)
++		return -ENOMEM;
++
++	f1a->input->id.vendor = SYNAPTICS_VENDOR_ID;
++	f1a->input->id.bustype = BUS_RMI;
++
++	for (i = 0; i < f1a->num_keys; i++)
++		input_set_capability(f1a->input, EV_KEY, f1a->keymap[i]);
++
++	f1a->input->keycode = f1a->keymap;
++	f1a->input->keycodemax = f1a->num_keys;
++	f1a->input->keycodesize = sizeof(f1a->keymap[0]);
++
++	error = input_register_device(f1a->input);
++	if (error) {
++		dev_err(&fn->dev, "Failed to register input device: %d\n",
++			error);
++		return error;
++	}
++
++	return 0;
++}
++
++static int rmi_f1a_probe(struct rmi_function *fn)
++{
++	struct f1a_data *f1a;
++	int error;
++
++	f1a = devm_kzalloc(&fn->dev, sizeof(*f1a), GFP_KERNEL);
++	if (!f1a)
++		return -ENOMEM;
++
++	error = rmi_f1a_initialize(fn, f1a);
++	if (error)
++		return error;
++
++	dev_set_drvdata(&fn->dev, f1a);
++
++	return 0;
++}
++
++struct rmi_function_handler rmi_f1a_handler = {
++	.driver = {
++		.name = "rmi4_f1a",
++	},
++	.func = 0x1a,
++	.probe = rmi_f1a_probe,
++	.config = rmi_f1a_config,
++	.attention = rmi_f1a_attention,
++};

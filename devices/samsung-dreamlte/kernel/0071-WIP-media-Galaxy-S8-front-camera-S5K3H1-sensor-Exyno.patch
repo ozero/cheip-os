@@ -1,0 +1,2265 @@
+From a2e87eacd391d5427fa294465df81a85df420225 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 11:06:29 +0000
+Subject: [PATCH 71/81] WIP: media: Galaxy S8 front camera: S5K3H1 sensor,
+ Exynos8895 CSIS capture, S2MPB02 regulators
+
+- regulator: s2mpb02: camera PMIC regulators (BUCK1 feeds the sensor cores
+  and is left off by the bootloader)
+- media: i2c: s5k3h1: sensor driver (v4l2-cci, 1632x1224@30, 2 lanes),
+  based on s5k3m5, tables from Samsung fimc-is
+- media: exynos8895-csis: CSIS v5.0 MIPI receiver with its own DMA as a
+  V4L2 capture device (no FIMC-IS firmware)
+- arm64: dts: exynos8895: CSIS1 node; dreamlte: S2MPB02, front camera
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   |  91 ++
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi    |  27 +
+ drivers/media/i2c/Kconfig                     |   6 +
+ drivers/media/i2c/Makefile                    |   1 +
+ drivers/media/i2c/s5k3h1.c                    | 876 ++++++++++++++++
+ drivers/media/platform/samsung/Kconfig        |   1 +
+ drivers/media/platform/samsung/Makefile       |   1 +
+ .../platform/samsung/exynos8895-csis/Kconfig  |  13 +
+ .../platform/samsung/exynos8895-csis/Makefile |   1 +
+ .../samsung/exynos8895-csis/exynos8895-csis.c | 955 ++++++++++++++++++
+ drivers/regulator/Kconfig                     |   7 +
+ drivers/regulator/Makefile                    |   1 +
+ drivers/regulator/s2mpb02-regulator.c         | 133 +++
+ 13 files changed, 2113 insertions(+)
+ create mode 100644 drivers/media/i2c/s5k3h1.c
+ create mode 100644 drivers/media/platform/samsung/exynos8895-csis/Kconfig
+ create mode 100644 drivers/media/platform/samsung/exynos8895-csis/Makefile
+ create mode 100644 drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+ create mode 100644 drivers/regulator/s2mpb02-regulator.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 30ec7419c..b54561e38 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -903,3 +903,94 @@ &hsi2c_1 {
+ &hsi2c_2 {
+ 	status = "okay";
+ };
++
++/* camera PMIC */
++&hsi2c_25 {
++	pmic@59 {
++		compatible = "samsung,s2mpb02";
++		reg = <0x59>;
++
++		regulators {
++			/* feeds LDO1-5 (sensor and 73C3 cores); always on at Samsung */
++			buck1 {
++				regulator-name = "S2MPB02_BUCK1";
++				regulator-min-microvolt = <1300000>;
++				regulator-max-microvolt = <1300000>;
++				regulator-always-on;
++				regulator-boot-on;
++			};
++			vt_dvdd: ldo5 {
++				regulator-name = "VDDD_1.2V_VT";
++				regulator-min-microvolt = <1050000>;
++				regulator-max-microvolt = <1050000>;
++			};
++			vt_vddio: ldo6 {
++				regulator-name = "VDDIO_1.8V_VT";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++			cam_vddio: ldo7 {
++				regulator-name = "VDDIO_1.8V_CAM";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++			vt_avdd: ldo13 {
++				regulator-name = "VDDA_2.9V_VT";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++			vt_afvdd: ldo16 {
++				regulator-name = "VDD_VTCAM_AF_2.8V";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++		};
++	};
++};
++
++&pinctrl_peric1 {
++	cam_mclk1: cam-mclk1-pins {
++		samsung,pins = "gpk0-1";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV2>;
++	};
++};
++
++/* front camera: S5K3H1 straight into CSIS1 (2 lanes, 719.3 Mbps each) */
++&hsi2c_27 {
++	front_camera: camera@35 {
++		compatible = "samsung,s5k3h1";
++		reg = <0x35>;
++		clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK1>;
++		assigned-clocks = <&cmu_top CLK_DOUT_CMU_CIS_CLK1>;
++		assigned-clock-rates = <26000000>;
++		pinctrl-0 = <&cam_mclk1>;
++		pinctrl-names = "default";
++		reset-gpios = <&gpc0 3 GPIO_ACTIVE_LOW>;
++		afvdd-supply = <&vt_afvdd>;
++		vdda-supply = <&vt_avdd>;
++		vddd-supply = <&vt_dvdd>;
++		vddio-supply = <&vt_vddio>;
++		vif-supply = <&cam_vddio>;
++		orientation = <0>;	/* front */
++		rotation = <270>;
++
++		port {
++			front_camera_out: endpoint {
++				data-lanes = <1 2>;
++				link-frequencies = /bits/ 64 <359650000>;
++				remote-endpoint = <&csis1_in>;
++			};
++		};
++	};
++};
++
++&csis1 {
++	status = "okay";
++};
++
++&csis1_in {
++	data-lanes = <1 2>;
++	remote-endpoint = <&front_camera_out>;
++};
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index e269fbece..b6a83f428 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -1980,6 +1980,33 @@ pinctrl_busc: pinctrl@15a30000 {
+ 			interrupts = <GIC_SPI 103 IRQ_TYPE_LEVEL_HIGH>;
+ 		};
+ 
++		/* MIPI CSI-2 receiver CSIS1 + the common CSISx4 DMA block */
++		csis1: csis@12cb0000 {
++			compatible = "samsung,exynos8895-csis";
++			reg = <0x12cb0000 0x2000>, <0x12ce0000 0x100>;
++			reg-names = "csis", "dma";
++			interrupts = <GIC_SPI 266 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&cmu_top CLK_GOUT_CMU_CAM_BUS>;
++			clock-names = "bus";
++			/* the bootloader leaves the CAM bus at 533/16 MHz: too slow */
++			assigned-clocks = <&cmu_top CLK_DOUT_CMU_CAM_BUS>;
++			assigned-clock-rates = <266500000>;
++			samsung,pmu-syscon = <&pmu_system_controller 0x730>;
++			samsung,phy-reset = <&sysreg_cam_phy_rst 2>;
++			status = "disabled";
++
++			port {
++				csis1_in: endpoint {
++				};
++			};
++		};
++
++		/* SYSREG_CAM MIPI PHY reset bits (CSIS0..3 = bits 0, 2, 1, 3) */
++		sysreg_cam_phy_rst: syscon@12c21050 {
++			compatible = "syscon";
++			reg = <0x12c21050 0x4>;
++		};
++
+ 		cmu_top: clock-controller@15a80000 {
+ 			compatible = "samsung,exynos8895-cmu-top";
+ 			reg = <0x15a80000 0x8000>;
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 11c302525..4e02259d7 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -836,6 +836,12 @@ config VIDEO_S5C73M3
+ 	  This is a V4L2 sensor driver for Samsung S5C73M3
+ 	  8 Mpixel camera.
+ 
++config VIDEO_S5K3H1
++	tristate "Samsung S5K3H1 sensor support"
++	select V4L2_CCI_I2C
++	help
++	  Samsung S5K3H1 8 Mpix camera sensor (Galaxy S8 front camera).
++
+ config VIDEO_S5K3M5
+ 	tristate "Samsung S5K3M5 sensor support"
+ 	select V4L2_CCI_I2C
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index 59e31af45..fc4d24b3c 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -133,6 +133,7 @@ obj-$(CONFIG_VIDEO_RDACM20) += rdacm20.o
+ obj-$(CONFIG_VIDEO_RDACM21) += rdacm21.o
+ obj-$(CONFIG_VIDEO_RJ54N1) += rj54n1cb0c.o
+ obj-$(CONFIG_VIDEO_S5C73M3) += s5c73m3/
++obj-$(CONFIG_VIDEO_S5K3H1) += s5k3h1.o
+ obj-$(CONFIG_VIDEO_S5K3M5) += s5k3m5.o
+ obj-$(CONFIG_VIDEO_S5K5BAF) += s5k5baf.o
+ obj-$(CONFIG_VIDEO_S5K6A3) += s5k6a3.o
+diff --git a/drivers/media/i2c/s5k3h1.c b/drivers/media/i2c/s5k3h1.c
+new file mode 100644
+index 000000000..87a4af9e8
+--- /dev/null
++++ b/drivers/media/i2c/s5k3h1.c
+@@ -0,0 +1,876 @@
++// SPDX-License-Identifier: GPL-2.0
++// Copyright (c) 2025 Linaro Ltd
++//
++// Samsung S5K3H1 (Galaxy S8 front camera): based on the s5k3m5 driver; mode
++// table, page/selector registers and timings from Samsung's GPL fimc-is
++// driver (fimc-is-cis-3h1.c, fimc-is-cis-3h1-setA.h).
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++#include <linux/units.h>
++#include <media/v4l2-cci.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++
++#define S5K3H1_LINK_FREQ_359P65MHZ	(359650ULL * HZ_PER_KHZ)
++#define S5K3H1_MCLK_FREQ_26MHZ		(26 * HZ_PER_MHZ)
++#define S5K3H1_DATA_LANES		2
++
++/* Register map is similar to MIPI CCS compliant camera sensors */
++#define S5K3H1_REG_CHIP_ID		CCI_REG16(0x0000)
++#define S5K3H1_CHIP_ID			0x3081
++
++/* Both streaming and flipping settings are controlled at the same time */
++#define S5K3H1_REG_CTRL_MODE		CCI_REG16(0x0100)
++#define S5K3H1_MODE_STREAMING		BIT(8)
++#define S5K3H1_VFLIP			BIT(1)
++#define S5K3H1_HFLIP			BIT(0)
++
++#define S5K3H1_REG_EXPOSURE		CCI_REG16(0x0202)
++#define S5K3H1_EXPOSURE_MIN		8
++#define S5K3H1_EXPOSURE_STEP		1
++#define S5K3H1_EXPOSURE_MARGIN		4
++
++#define S5K3H1_REG_AGAIN		CCI_REG16(0x0204)
++#define S5K3H1_AGAIN_MIN		1
++#define S5K3H1_AGAIN_MAX		16
++#define S5K3H1_AGAIN_STEP		1
++#define S5K3H1_AGAIN_DEFAULT		1
++#define S5K3H1_AGAIN_SHIFT		5
++
++#define S5K3H1_REG_VTS			CCI_REG16(0x0340)
++#define S5K3H1_VTS_MAX			0xffff
++
++#define S5K3H1_REG_HTS			CCI_REG16(0x0342)
++#define S5K3H1_REG_X_ADDR_START		CCI_REG16(0x0344)
++#define S5K3H1_REG_Y_ADDR_START		CCI_REG16(0x0346)
++#define S5K3H1_REG_X_ADDR_END		CCI_REG16(0x0348)
++#define S5K3H1_REG_Y_ADDR_END		CCI_REG16(0x034a)
++#define S5K3H1_REG_X_OUTPUT_SIZE	CCI_REG16(0x034c)
++#define S5K3H1_REG_Y_OUTPUT_SIZE	CCI_REG16(0x034e)
++
++#define S5K3H1_REG_TEST_PATTERN		CCI_REG16(0x0600)
++
++#define to_s5k3h1(_sd)			container_of(_sd, struct s5k3h1, sd)
++
++static const s64 s5k3h1_link_freq_menu[] = {
++	S5K3H1_LINK_FREQ_359P65MHZ,
++};
++
++/* List of supported formats to cover horizontal and vertical flip controls */
++static const u32 s5k3h1_mbus_formats[] = {
++	MEDIA_BUS_FMT_SGRBG10_1X10,	MEDIA_BUS_FMT_SRGGB10_1X10,
++	MEDIA_BUS_FMT_SBGGR10_1X10,	MEDIA_BUS_FMT_SGBRG10_1X10,
++};
++
++struct s5k3h1_reg_list {
++	const struct cci_reg_sequence *regs;
++	unsigned int num_regs;
++};
++
++struct s5k3h1_mode {
++	u32 width;			/* Frame width in pixels */
++	u32 height;			/* Frame height in pixels */
++	u32 hts;			/* Horizontal timing size */
++	u32 vts;			/* Default vertical timing size */
++	u32 exposure;			/* Default exposure value */
++
++	const struct s5k3h1_reg_list reg_list;	/* Sensor register setting */
++};
++
++static const char * const s5k3h1_test_pattern_menu[] = {
++	"Disabled",
++	"Solid colour",
++	"Colour bars",
++	"Fade to grey colour bars",
++	"PN9",
++};
++
++static const char * const s5k3h1_supply_names[] = {
++	"afvdd",	/* Autofocus power */
++	"vdda",		/* Analog power */
++	"vddd",		/* Digital core power */
++	"vddio",	/* Digital I/O power */
++	"vif",		/* I2C / interface I/O power (S8: VDDIO_1.8V_CAM) */
++};
++
++#define S5K3H1_NUM_SUPPLIES	ARRAY_SIZE(s5k3h1_supply_names)
++
++struct s5k3h1 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct clk *mclk;
++	struct gpio_desc *reset_gpio;
++	struct regulator_bulk_data supplies[S5K3H1_NUM_SUPPLIES];
++
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *pixel_rate;
++	struct v4l2_ctrl *hblank;
++	struct v4l2_ctrl *vblank;
++	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *vflip;
++	struct v4l2_ctrl *hflip;
++
++	const struct s5k3h1_mode *mode;
++};
++
++static const struct cci_reg_sequence s5k3h1_1632x1224_30fps_mode[] = {
++	{ CCI_REG16(0xfcfc), 0x4000 },
++	{ CCI_REG16(0x6028), 0x2000 },
++	{ CCI_REG16(0x6214), 0x7971 },
++	{ CCI_REG16(0x6218), 0x7150 },
++	{ CCI_REG16(0x0344), 0x0010 },
++	{ CCI_REG16(0x0348), 0x0ccf },
++	{ CCI_REG16(0x0346), 0x0010 },
++	{ CCI_REG16(0x034a), 0x099f },
++	{ CCI_REG16(0x034c), 0x0660 },
++	{ CCI_REG16(0x034e), 0x04c8 },
++	{ CCI_REG16(0x0342), 0x2970 },
++	{ CCI_REG16(0x0340), 0x04f2 },
++	{ CCI_REG16(0x0900), 0x0112 },
++	{ CCI_REG16(0x0386), 0x0003 },
++	{ CCI_REG16(0x0400), 0x0001 },
++	{ CCI_REG16(0x0404), 0x0020 },
++	{ CCI_REG16(0x379e), 0x0104 },
++	{ CCI_REG16(0x31b8), 0x0020 },
++	{ CCI_REG16(0x37fa), 0x0032 },
++	{ CCI_REG16(0xf46c), 0x0010 },
++	{ CCI_REG16(0xf414), 0x64c6 },
++	{ CCI_REG16(0xf416), 0x002f },
++	{ CCI_REG16(0xf462), 0x0000 },
++	{ CCI_REG16(0xf464), 0x0000 },
++	{ CCI_REG16(0xf476), 0x0082 },
++	{ CCI_REG16(0x37c2), 0x0804 },
++	{ CCI_REG16(0x37c6), 0x0403 },
++	{ CCI_REG16(0x37be), 0x0909 },
++	{ CCI_REG16(0x37ba), 0x130d },
++	{ CCI_REG16(0xf44c), 0x0014 },
++	{ CCI_REG16(0xf452), 0x000b },
++	{ CCI_REG16(0xf44e), 0x0012 },
++	{ CCI_REG16(0x37de), 0x0000 },
++	{ CCI_REG16(0x37e0), 0x7fe7 },
++	{ CCI_REG16(0x37e2), 0x03ff },
++	{ CCI_REG16(0x37f0), 0x007f },
++	{ CCI_REG16(0x0200), 0x13b8 },
++	{ CCI_REG16(0x021c), 0x13b8 },
++	{ CCI_REG16(0x3158), 0x0060 },
++	{ CCI_REG16(0x3254), 0x0001 },
++	{ CCI_REG16(0x3258), 0x0001 },
++	{ CCI_REG16(0x325c), 0x0003 },
++	{ CCI_REG16(0x3260), 0x0002 },
++	{ CCI_REG16(0x3298), 0x000a },
++	{ CCI_REG16(0x32b8), 0x0002 },
++	{ CCI_REG16(0x32bc), 0x0000 },
++	{ CCI_REG16(0x31b2), 0x0200 },
++	{ CCI_REG16(0x3ace), 0xfecd },
++	{ CCI_REG16(0x3b00), 0xfef6 },
++	{ CCI_REG16(0x3b32), 0xfef6 },
++	{ CCI_REG16(0x3e0c), 0x0ff7 },
++	{ CCI_REG16(0x3df8), 0x1008 },
++	{ CCI_REG16(0x3e02), 0x1008 },
++	{ CCI_REG16(0x3ac4), 0xff29 },
++	{ CCI_REG16(0x3af6), 0xff3e },
++	{ CCI_REG16(0x3b28), 0xff3e },
++	{ CCI_REG16(0x3e0a), 0x0ff7 },
++	{ CCI_REG16(0x3df6), 0x1000 },
++	{ CCI_REG16(0x3e00), 0x1000 },
++	{ CCI_REG16(0x3aba), 0xff43 },
++	{ CCI_REG16(0x3aec), 0xff7b },
++	{ CCI_REG16(0x3b1e), 0xff7b },
++	{ CCI_REG16(0x3e08), 0x1000 },
++	{ CCI_REG16(0x3df4), 0x0ff7 },
++	{ CCI_REG16(0x3dfe), 0x0ff7 },
++	{ CCI_REG16(0x3de4), 0x0001 },
++	{ CCI_REG16(0x3aa4), 0x0100 },
++	{ CCI_REG16(0xf4a2), 0x000c },
++	{ CCI_REG16(0x0136), 0x1a00 },
++	{ CCI_REG16(0x1130), 0x43ca },
++	{ CCI_REG16(0x1132), 0x0000 },
++	{ CCI_REG16(0x0304), 0x0007 },
++	{ CCI_REG16(0x0306), 0x00a3 },
++	{ CCI_REG16(0x030c), 0x0003 },
++	{ CCI_REG16(0x030e), 0x0053 },
++	{ CCI_REG16(0x300a), 0x0001 },
++	{ CCI_REG16(0x3092), 0x0000 },
++	{ CCI_REG16(0x31aa), 0x0001 },
++	{ CCI_REG16(0xb134), 0x0000 },
++	{ CCI_REG16(0x307c), 0x0340 },
++	{ CCI_REG16(0x3052), 0x0104 },
++	{ CCI_REG16(0x6214), 0x7970 },
++	{ CCI_REG16(0x0216), 0x0000 },
++};
++
++static const struct s5k3h1_mode s5k3h1_supported_modes[] = {
++	{
++		/*
++		 * 2x2 binned, 30 fps. hts is the value that gives 30 fps at the
++		 * MIPI pixel rate (the sensor's own line length register 0x0342
++		 * counts a different clock).
++		 */
++		.width = 1632,
++		.height = 1224,
++		.hts = 3788,
++		.vts = 1266,
++		.exposure = 1024,
++		.reg_list = {
++			.regs = s5k3h1_1632x1224_30fps_mode,
++			.num_regs = ARRAY_SIZE(s5k3h1_1632x1224_30fps_mode),
++		},
++	},
++};
++
++static int s5k3h1_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct s5k3h1 *s5k3h1 = container_of(ctrl->handler, struct s5k3h1,
++					     ctrl_handler);
++	const struct s5k3h1_mode *mode = s5k3h1->mode;
++	s64 exposure_max;
++	int ret;
++
++	/* Propagate change of current control to all related controls */
++	switch (ctrl->id) {
++	case V4L2_CID_HFLIP:
++	case V4L2_CID_VFLIP:
++		/* The orientation settings are applied along with streaming */
++		return 0;
++	case V4L2_CID_VBLANK:
++		/* Update max exposure while meeting expected vblanking */
++		exposure_max = mode->height + ctrl->val - S5K3H1_EXPOSURE_MARGIN;
++		__v4l2_ctrl_modify_range(s5k3h1->exposure,
++					 s5k3h1->exposure->minimum,
++					 exposure_max,
++					 s5k3h1->exposure->step,
++					 s5k3h1->exposure->default_value);
++		break;
++	}
++
++	/* V4L2 controls are applied, when sensor is powered up for streaming */
++	if (!pm_runtime_get_if_active(s5k3h1->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_ANALOGUE_GAIN:
++		ret = cci_write(s5k3h1->regmap, S5K3H1_REG_AGAIN,
++				ctrl->val << S5K3H1_AGAIN_SHIFT, NULL);
++		break;
++	case V4L2_CID_EXPOSURE:
++		ret = cci_write(s5k3h1->regmap, S5K3H1_REG_EXPOSURE,
++				ctrl->val, NULL);
++		break;
++	case V4L2_CID_VBLANK:
++		ret = cci_write(s5k3h1->regmap, S5K3H1_REG_VTS,
++				ctrl->val + mode->height, NULL);
++		break;
++	case V4L2_CID_TEST_PATTERN:
++		ret = cci_write(s5k3h1->regmap, S5K3H1_REG_TEST_PATTERN,
++				ctrl->val, NULL);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	pm_runtime_put(s5k3h1->dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops s5k3h1_ctrl_ops = {
++	.s_ctrl = s5k3h1_set_ctrl,
++};
++
++static inline u64 s5k3h1_freq_to_pixel_rate(const u64 freq)
++{
++	return div_u64(freq * 2 * S5K3H1_DATA_LANES, 10);
++}
++
++static int s5k3h1_init_controls(struct s5k3h1 *s5k3h1)
++{
++	struct v4l2_ctrl_handler *ctrl_hdlr = &s5k3h1->ctrl_handler;
++	const struct s5k3h1_mode *mode = s5k3h1->mode;
++	s64 pixel_rate, hblank, vblank, exposure_max;
++	struct v4l2_fwnode_device_properties props;
++	int ret;
++
++	v4l2_ctrl_handler_init(ctrl_hdlr, 9);
++
++	s5k3h1->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, &s5k3h1_ctrl_ops,
++					V4L2_CID_LINK_FREQ,
++					ARRAY_SIZE(s5k3h1_link_freq_menu) - 1,
++					0, s5k3h1_link_freq_menu);
++	if (s5k3h1->link_freq)
++		s5k3h1->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	pixel_rate = s5k3h1_freq_to_pixel_rate(s5k3h1_link_freq_menu[0]);
++	s5k3h1->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3h1_ctrl_ops,
++					       V4L2_CID_PIXEL_RATE,
++					       0, pixel_rate, 1, pixel_rate);
++
++	hblank = mode->hts - mode->width;
++	s5k3h1->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3h1_ctrl_ops,
++					   V4L2_CID_HBLANK, hblank,
++					   hblank, 1, hblank);
++	if (s5k3h1->hblank)
++		s5k3h1->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	vblank = mode->vts - mode->height;
++	s5k3h1->vblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3h1_ctrl_ops,
++					   V4L2_CID_VBLANK, vblank,
++					   S5K3H1_VTS_MAX - mode->height, 1,
++					   vblank);
++
++	v4l2_ctrl_new_std(ctrl_hdlr, &s5k3h1_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  S5K3H1_AGAIN_MIN, S5K3H1_AGAIN_MAX,
++			  S5K3H1_AGAIN_STEP, S5K3H1_AGAIN_DEFAULT);
++
++	exposure_max = mode->vts - S5K3H1_EXPOSURE_MARGIN;
++	s5k3h1->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3h1_ctrl_ops,
++					     V4L2_CID_EXPOSURE,
++					     S5K3H1_EXPOSURE_MIN,
++					     exposure_max,
++					     S5K3H1_EXPOSURE_STEP,
++					     mode->exposure);
++
++	v4l2_ctrl_new_std_menu_items(ctrl_hdlr, &s5k3h1_ctrl_ops,
++				     V4L2_CID_TEST_PATTERN,
++				     ARRAY_SIZE(s5k3h1_test_pattern_menu) - 1,
++				     0, 0, s5k3h1_test_pattern_menu);
++
++	s5k3h1->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3h1_ctrl_ops,
++					  V4L2_CID_HFLIP, 0, 1, 1, 0);
++	if (s5k3h1->hflip)
++		s5k3h1->hflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	s5k3h1->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3h1_ctrl_ops,
++					  V4L2_CID_VFLIP, 0, 1, 1, 0);
++	if (s5k3h1->vflip)
++		s5k3h1->vflip->flags |= V4L2_CTRL_FLAG_MODIFY_LAYOUT;
++
++	ret = v4l2_fwnode_device_parse(s5k3h1->dev, &props);
++	if (ret)
++		goto error_free_hdlr;
++
++	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &s5k3h1_ctrl_ops,
++					      &props);
++	if (ret)
++		goto error_free_hdlr;
++
++	s5k3h1->sd.ctrl_handler = ctrl_hdlr;
++
++	return 0;
++
++error_free_hdlr:
++	v4l2_ctrl_handler_free(ctrl_hdlr);
++
++	return ret;
++}
++
++static int s5k3h1_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++	const struct s5k3h1_reg_list *reg_list = &s5k3h1->mode->reg_list;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(s5k3h1->dev);
++	if (ret)
++		return ret;
++
++	usleep_range(3 * USEC_PER_MSEC, 4 * USEC_PER_MSEC);
++
++	/* Samsung's mode table (fimc-is-cis-3h1-setA.h), it sets its own pages */
++	cci_multi_reg_write(s5k3h1->regmap, reg_list->regs,
++			    reg_list->num_regs, &ret);
++	/* MIPI output to the AP, not to the 73C3 companion */
++	cci_write(s5k3h1->regmap, CCI_REG16(0x3092), 0x0000, &ret);
++	cci_write(s5k3h1->regmap, CCI_REG16(0xfcfc), 0x4000, &ret);
++	cci_write(s5k3h1->regmap, CCI_REG16(0x6028), 0x4000, &ret);
++	if (ret)
++		goto error;
++
++	ret = __v4l2_ctrl_handler_setup(s5k3h1->sd.ctrl_handler);
++
++	cci_write(s5k3h1->regmap, S5K3H1_REG_CTRL_MODE,
++		  S5K3H1_MODE_STREAMING |
++		  (s5k3h1->vflip->val ? S5K3H1_VFLIP : 0) |
++		  (s5k3h1->hflip->val ? S5K3H1_HFLIP : 0), &ret);
++	if (ret)
++		goto error;
++
++	return 0;
++
++error:
++	dev_err(s5k3h1->dev, "failed to start streaming: %d\n", ret);
++	pm_runtime_put_autosuspend(s5k3h1->dev);
++
++	return ret;
++}
++
++static int s5k3h1_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++	int ret;
++
++	ret = cci_write(s5k3h1->regmap, S5K3H1_REG_CTRL_MODE, 0, NULL);
++	if (ret)
++		dev_err(s5k3h1->dev, "failed to stop streaming: %d\n", ret);
++
++	pm_runtime_put_autosuspend(s5k3h1->dev);
++
++	return ret;
++}
++
++static u32 s5k3h1_get_format_code(struct s5k3h1 *s5k3h1)
++{
++	unsigned int i;
++
++	i = (s5k3h1->vflip->val ? 2 : 0) | (s5k3h1->hflip->val ? 1 : 0);
++
++	return s5k3h1_mbus_formats[i];
++}
++
++static void s5k3h1_update_pad_format(struct s5k3h1 *s5k3h1,
++				     const struct s5k3h1_mode *mode,
++				     struct v4l2_mbus_framefmt *fmt)
++{
++	fmt->code = s5k3h1_get_format_code(s5k3h1);
++	fmt->width = mode->width;
++	fmt->height = mode->height;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_SRGB;
++	fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
++}
++
++static int s5k3h1_set_pad_format(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_format *fmt)
++{
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++	s64 hblank, vblank, exposure_max;
++	const struct s5k3h1_mode *mode;
++
++	mode = v4l2_find_nearest_size(s5k3h1_supported_modes,
++				      ARRAY_SIZE(s5k3h1_supported_modes),
++				      width, height,
++				      fmt->format.width, fmt->format.height);
++
++	s5k3h1_update_pad_format(s5k3h1, mode, &fmt->format);
++
++	/* Format code could be updated with respect to flip controls */
++	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || s5k3h1->mode == mode)
++		goto set_format;
++
++	/* Update limits and set FPS and exposure to default values */
++	hblank = mode->hts - mode->width;
++	__v4l2_ctrl_modify_range(s5k3h1->hblank, hblank, hblank, 1, hblank);
++
++	vblank = mode->vts - mode->height;
++	__v4l2_ctrl_modify_range(s5k3h1->vblank, vblank,
++				 S5K3H1_VTS_MAX - mode->height, 1, vblank);
++	__v4l2_ctrl_s_ctrl(s5k3h1->vblank, vblank);
++
++	exposure_max = mode->vts - S5K3H1_EXPOSURE_MARGIN;
++	__v4l2_ctrl_modify_range(s5k3h1->exposure, S5K3H1_EXPOSURE_MIN,
++				 exposure_max, S5K3H1_EXPOSURE_STEP,
++				 mode->exposure);
++	__v4l2_ctrl_s_ctrl(s5k3h1->exposure, mode->exposure);
++
++	if (s5k3h1->sd.ctrl_handler->error)
++		return s5k3h1->sd.ctrl_handler->error;
++
++	s5k3h1->mode = mode;
++
++set_format:
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++
++	return 0;
++}
++
++static int s5k3h1_enum_mbus_code(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *sd_state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++
++	/* Media bus code index is constant, but code formats are not */
++	if (code->index > 0)
++		return -EINVAL;
++
++	code->code = s5k3h1_get_format_code(s5k3h1);
++
++	return 0;
++}
++
++static int s5k3h1_enum_frame_size(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *sd_state,
++				  struct v4l2_subdev_frame_size_enum *fse)
++{
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++
++	if (fse->index >= ARRAY_SIZE(s5k3h1_supported_modes))
++		return -EINVAL;
++
++	if (fse->code != s5k3h1_get_format_code(s5k3h1))
++		return -EINVAL;
++
++	fse->min_width = s5k3h1_supported_modes[fse->index].width;
++	fse->max_width = fse->min_width;
++	fse->min_height = s5k3h1_supported_modes[fse->index].height;
++	fse->max_height = fse->min_height;
++
++	return 0;
++}
++
++static int s5k3h1_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *sd_state,
++				struct v4l2_subdev_selection *sel)
++{
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++
++	if (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE)
++		return -EINVAL;
++
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = s5k3h1->mode->width;
++		sel->r.height = s5k3h1->mode->width;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int s5k3h1_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.pad = 0,
++		.format = {
++			/* Media bus code depends on current flip controls */
++			.width = s5k3h1->mode->width,
++			.height = s5k3h1->mode->height,
++		},
++	};
++
++	s5k3h1_set_pad_format(sd, state, &fmt);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops s5k3h1_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops s5k3h1_pad_ops = {
++	.set_fmt = s5k3h1_set_pad_format,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.get_selection = s5k3h1_get_selection,
++	.enum_mbus_code = s5k3h1_enum_mbus_code,
++	.enum_frame_size = s5k3h1_enum_frame_size,
++	.enable_streams = s5k3h1_enable_streams,
++	.disable_streams = s5k3h1_disable_streams,
++};
++
++static const struct v4l2_subdev_ops s5k3h1_subdev_ops = {
++	.video = &s5k3h1_video_ops,
++	.pad = &s5k3h1_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops s5k3h1_internal_ops = {
++	.init_state = s5k3h1_init_state,
++};
++
++static const struct media_entity_operations s5k3h1_subdev_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++static int s5k3h1_identify_sensor(struct s5k3h1 *s5k3h1)
++{
++	u64 val;
++	int ret;
++
++	ret = cci_read(s5k3h1->regmap, S5K3H1_REG_CHIP_ID, &val, NULL);
++	if (ret) {
++		dev_err(s5k3h1->dev, "failed to read chip id: %d\n", ret);
++		return ret;
++	}
++
++	if (val != S5K3H1_CHIP_ID) {
++		dev_err(s5k3h1->dev, "chip id mismatch: %x!=%llx\n",
++			S5K3H1_CHIP_ID, val);
++		return -ENODEV;
++	}
++
++	return 0;
++}
++
++static int s5k3h1_check_hwcfg(struct s5k3h1 *s5k3h1)
++{
++	struct fwnode_handle *fwnode = dev_fwnode(s5k3h1->dev), *ep;
++	struct v4l2_fwnode_endpoint bus_cfg = {
++		.bus = {
++			.mipi_csi2 = {
++				.num_data_lanes = S5K3H1_DATA_LANES,
++			},
++		},
++		.bus_type = V4L2_MBUS_CSI2_DPHY,
++	};
++	unsigned long freq_bitmap;
++	int ret;
++
++	if (!fwnode)
++		return -ENODEV;
++
++	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
++	if (!ep)
++		return -EINVAL;
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
++	fwnode_handle_put(ep);
++	if (ret)
++		return ret;
++
++	if (bus_cfg.bus.mipi_csi2.num_data_lanes != S5K3H1_DATA_LANES) {
++		dev_err(s5k3h1->dev, "Invalid number of data lanes: %u\n",
++			bus_cfg.bus.mipi_csi2.num_data_lanes);
++		ret = -EINVAL;
++		goto endpoint_free;
++	}
++
++	ret = v4l2_link_freq_to_bitmap(s5k3h1->dev, bus_cfg.link_frequencies,
++				       bus_cfg.nr_of_link_frequencies,
++				       s5k3h1_link_freq_menu,
++				       ARRAY_SIZE(s5k3h1_link_freq_menu),
++				       &freq_bitmap);
++
++endpoint_free:
++	v4l2_fwnode_endpoint_free(&bus_cfg);
++
++	return ret;
++}
++
++static int s5k3h1_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++	int ret;
++
++	ret = regulator_bulk_enable(S5K3H1_NUM_SUPPLIES, s5k3h1->supplies);
++	if (ret)
++		return ret;
++
++	ret = clk_prepare_enable(s5k3h1->mclk);
++	if (ret)
++		goto disable_regulators;
++
++	gpiod_set_value_cansleep(s5k3h1->reset_gpio, 0);
++	usleep_range(10 * USEC_PER_MSEC, 15 * USEC_PER_MSEC);
++
++	return 0;
++
++disable_regulators:
++	regulator_bulk_disable(S5K3H1_NUM_SUPPLIES, s5k3h1->supplies);
++
++	return ret;
++}
++
++static int s5k3h1_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++
++	gpiod_set_value_cansleep(s5k3h1->reset_gpio, 1);
++
++	clk_disable_unprepare(s5k3h1->mclk);
++
++	regulator_bulk_disable(S5K3H1_NUM_SUPPLIES, s5k3h1->supplies);
++
++	return 0;
++}
++
++static int s5k3h1_probe(struct i2c_client *client)
++{
++	struct s5k3h1 *s5k3h1;
++	unsigned long freq;
++	unsigned int i;
++	int ret;
++
++	s5k3h1 = devm_kzalloc(&client->dev, sizeof(*s5k3h1), GFP_KERNEL);
++	if (!s5k3h1)
++		return -ENOMEM;
++
++	s5k3h1->dev = &client->dev;
++	v4l2_i2c_subdev_init(&s5k3h1->sd, client, &s5k3h1_subdev_ops);
++
++	s5k3h1->regmap = devm_cci_regmap_init_i2c(client, 16);
++	if (IS_ERR(s5k3h1->regmap))
++		return dev_err_probe(s5k3h1->dev, PTR_ERR(s5k3h1->regmap),
++				     "failed to init CCI\n");
++
++	s5k3h1->mclk = devm_v4l2_sensor_clk_get(s5k3h1->dev, NULL);
++	if (IS_ERR(s5k3h1->mclk))
++		return dev_err_probe(s5k3h1->dev, PTR_ERR(s5k3h1->mclk),
++				     "failed to get MCLK clock\n");
++
++	freq = clk_get_rate(s5k3h1->mclk);
++	if (freq != S5K3H1_MCLK_FREQ_26MHZ)
++		return dev_err_probe(s5k3h1->dev, -EINVAL,
++				     "MCLK clock frequency %lu is not supported\n",
++				     freq);
++
++	ret = s5k3h1_check_hwcfg(s5k3h1);
++	if (ret)
++		return dev_err_probe(s5k3h1->dev, ret,
++				     "failed to check HW configuration\n");
++
++	s5k3h1->reset_gpio = devm_gpiod_get_optional(s5k3h1->dev, "reset",
++						     GPIOD_OUT_HIGH);
++	if (IS_ERR(s5k3h1->reset_gpio))
++		return dev_err_probe(s5k3h1->dev, PTR_ERR(s5k3h1->reset_gpio),
++				     "cannot get reset GPIO\n");
++
++	for (i = 0; i < S5K3H1_NUM_SUPPLIES; i++)
++		s5k3h1->supplies[i].supply = s5k3h1_supply_names[i];
++
++	ret = devm_regulator_bulk_get(s5k3h1->dev, S5K3H1_NUM_SUPPLIES,
++				      s5k3h1->supplies);
++	if (ret)
++		return dev_err_probe(s5k3h1->dev, ret,
++				     "failed to get supply regulators\n");
++
++	/* The sensor must be powered on to read the CHIP_ID register */
++	ret = s5k3h1_power_on(s5k3h1->dev);
++	if (ret)
++		return ret;
++
++	ret = s5k3h1_identify_sensor(s5k3h1);
++	if (ret) {
++		dev_err_probe(s5k3h1->dev, ret, "failed to find sensor\n");
++		goto power_off;
++	}
++
++	s5k3h1->mode = &s5k3h1_supported_modes[0];
++	ret = s5k3h1_init_controls(s5k3h1);
++	if (ret) {
++		dev_err_probe(s5k3h1->dev, ret, "failed to init controls\n");
++		goto power_off;
++	}
++
++	s5k3h1->sd.state_lock = s5k3h1->ctrl_handler.lock;
++	s5k3h1->sd.internal_ops = &s5k3h1_internal_ops;
++	s5k3h1->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	s5k3h1->sd.entity.ops = &s5k3h1_subdev_entity_ops;
++	s5k3h1->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	s5k3h1->pad.flags = MEDIA_PAD_FL_SOURCE;
++
++	ret = media_entity_pads_init(&s5k3h1->sd.entity, 1, &s5k3h1->pad);
++	if (ret) {
++		dev_err_probe(s5k3h1->dev, ret,
++			      "failed to init media entity pads\n");
++		goto v4l2_ctrl_handler_free;
++	}
++
++	ret = v4l2_subdev_init_finalize(&s5k3h1->sd);
++	if (ret < 0) {
++		dev_err_probe(s5k3h1->dev, ret,
++			      "failed to init media entity pads\n");
++		goto media_entity_cleanup;
++	}
++
++	pm_runtime_set_active(s5k3h1->dev);
++	pm_runtime_enable(s5k3h1->dev);
++
++	ret = v4l2_async_register_subdev_sensor(&s5k3h1->sd);
++	if (ret < 0) {
++		dev_err_probe(s5k3h1->dev, ret,
++			      "failed to register V4L2 subdev\n");
++		goto subdev_cleanup;
++	}
++
++	pm_runtime_set_autosuspend_delay(s5k3h1->dev, 1000);
++	pm_runtime_use_autosuspend(s5k3h1->dev);
++	pm_runtime_idle(s5k3h1->dev);
++
++	return 0;
++
++subdev_cleanup:
++	v4l2_subdev_cleanup(&s5k3h1->sd);
++	pm_runtime_disable(s5k3h1->dev);
++	pm_runtime_set_suspended(s5k3h1->dev);
++
++media_entity_cleanup:
++	media_entity_cleanup(&s5k3h1->sd.entity);
++
++v4l2_ctrl_handler_free:
++	v4l2_ctrl_handler_free(s5k3h1->sd.ctrl_handler);
++
++power_off:
++	s5k3h1_power_off(s5k3h1->dev);
++
++	return ret;
++}
++
++static void s5k3h1_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct s5k3h1 *s5k3h1 = to_s5k3h1(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(sd->ctrl_handler);
++	pm_runtime_disable(s5k3h1->dev);
++
++	if (!pm_runtime_status_suspended(s5k3h1->dev)) {
++		s5k3h1_power_off(s5k3h1->dev);
++		pm_runtime_set_suspended(s5k3h1->dev);
++	}
++}
++
++static const struct dev_pm_ops s5k3h1_pm_ops = {
++	SET_RUNTIME_PM_OPS(s5k3h1_power_off, s5k3h1_power_on, NULL)
++};
++
++static const struct of_device_id s5k3h1_of_match[] = {
++	{ .compatible = "samsung,s5k3h1" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, s5k3h1_of_match);
++
++static struct i2c_driver s5k3h1_i2c_driver = {
++	.driver = {
++		.name = "s5k3h1",
++		.pm = &s5k3h1_pm_ops,
++		.of_match_table = s5k3h1_of_match,
++	},
++	.probe = s5k3h1_probe,
++	.remove = s5k3h1_remove,
++};
++
++module_i2c_driver(s5k3h1_i2c_driver);
++
++MODULE_AUTHOR("Vladimir Zapolskiy <vladimir.zapolskiy@linaro.org>");
++MODULE_DESCRIPTION("Samsung S5K3H1 image sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/samsung/Kconfig b/drivers/media/platform/samsung/Kconfig
+index 0e34c5fc1..b10ffaf7f 100644
+--- a/drivers/media/platform/samsung/Kconfig
++++ b/drivers/media/platform/samsung/Kconfig
+@@ -4,6 +4,7 @@ comment "Samsung media platform drivers"
+ 
+ source "drivers/media/platform/samsung/exynos-gsc/Kconfig"
+ source "drivers/media/platform/samsung/exynos4-is/Kconfig"
++source "drivers/media/platform/samsung/exynos8895-csis/Kconfig"
+ source "drivers/media/platform/samsung/s3c-camif/Kconfig"
+ source "drivers/media/platform/samsung/s5p-g2d/Kconfig"
+ source "drivers/media/platform/samsung/s5p-jpeg/Kconfig"
+diff --git a/drivers/media/platform/samsung/Makefile b/drivers/media/platform/samsung/Makefile
+index 21fea3330..3297f6d68 100644
+--- a/drivers/media/platform/samsung/Makefile
++++ b/drivers/media/platform/samsung/Makefile
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-y += exynos-gsc/
+ obj-y += exynos4-is/
++obj-y += exynos8895-csis/
+ obj-y += s3c-camif/
+ obj-y += s5p-g2d/
+ obj-y += s5p-jpeg/
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/Kconfig b/drivers/media/platform/samsung/exynos8895-csis/Kconfig
+new file mode 100644
+index 000000000..07e0f57d1
+--- /dev/null
++++ b/drivers/media/platform/samsung/exynos8895-csis/Kconfig
+@@ -0,0 +1,13 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config VIDEO_EXYNOS8895_CSIS
++	tristate "Exynos8895 MIPI CSIS v5.0 capture"
++	depends on V4L_PLATFORM_DRIVERS && VIDEO_DEV && OF
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	select VIDEOBUF2_DMA_CONTIG
++	select MFD_SYSCON
++	help
++	  MIPI CSI-2 receiver of the Exynos8895 with its own DMA, writing raw
++	  Bayer frames to memory without the FIMC-IS firmware (Galaxy S8).
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/Makefile b/drivers/media/platform/samsung/exynos8895-csis/Makefile
+new file mode 100644
+index 000000000..c1f2457b3
+--- /dev/null
++++ b/drivers/media/platform/samsung/exynos8895-csis/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_VIDEO_EXYNOS8895_CSIS) += exynos8895-csis.o
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+new file mode 100644
+index 000000000..46933fafb
+--- /dev/null
++++ b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+@@ -0,0 +1,955 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Exynos8895 MIPI CSI-2 receiver (CSIS v5.0) with its own DMA, as a V4L2
++ * capture device (Galaxy S8 cameras, without the FIMC-IS firmware).
++ *
++ * Media graph: sensor -> csis (subdev, 2 pads) -> video node. One raw Bayer
++ * stream (virtual channel 0) is written to memory by the CSIS DMA, 16 bits
++ * per pixel (10 significant bits, little endian).
++ *
++ * Register programming as in Samsung's GPL fimc-is driver
++ * (fimc-is-hw-csi-v5_0.c, fimc-is-device-csi.c) and checked on the hardware
++ * (camera/CAPTURE.md, camera/NOTES.md in the S8 port):
++ *  - the D-PHY needs its PMU isolation removed and a reset pulse in SYSREG_CAM;
++ *  - the CAM bus from CMU_TOP must be faster than the bootloader's /16
++ *    (ERR_OVER otherwise): done with assigned-clock-rates in the DT;
++ *  - a DMA left mid-frame never starts again: abort it before streaming;
++ *  - the CAM SysMMU is left disabled (bypass): DMA addresses are physical,
++ *    32 bits.
++ */
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <media/media-device.h>
++#include <media/v4l2-async.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-event.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-ioctl.h>
++#include <media/v4l2-mc.h>
++#include <media/v4l2-subdev.h>
++#include <media/videobuf2-dma-contig.h>
++
++#define DRV_NAME		"exynos8895-csis"
++
++/* CSIS v5.0 */
++#define CSIS_CMN_CTRL		0x004
++#define  CMN_CSI_EN		BIT(0)
++#define  CMN_SW_RESET		BIT(1)
++#define  CMN_LANE_NUMBER(n)	(((n) - 1) << 8)
++#define  CMN_INTERLEAVE_DT	(1 << 10)
++#define  CMN_DESKEW_ENABLE	BIT(12)
++#define  CMN_UPDATE_SHADOW	(0xf << 16)
++#define CSIS_INT_MSK0		0x010
++#define CSIS_INT_SRC0		0x014
++#define  INT_FRAMESTART_CH0	BIT(24)
++#define  INT_FRAMEEND_CH0	BIT(20)
++#define  INT_ERR_MASK		0x000fffff
++#define CSIS_ISP_CONFIG(n)	(0x040 + 0x10 * (n))
++#define CSIS_ISP_RESOL(n)	(0x044 + 0x10 * (n))
++#define CSIS_FRM_CNT(n)		(0x100 + 4 * (n))
++#define CSIS_PHY_STATUS		0x700
++#define CSIS_PHY_CMN_CTRL	0x704
++#define  PHY_ENABLE_CLK		BIT(0)
++#define  PHY_ENABLE_DAT(n)	(((1 << (n)) - 1) << 1)
++#define  PHY_CLKSETTLE(v)	((v) << 16)
++#define  PHY_HSSETTLE(v)	((v) << 24)
++#define CSIS_DMA_CTRL(n)	(0x1000 + 0x100 * (n))
++#define  DMA_DISABLE		BIT(0)
++#define  DMA_UPDT_PTR_EN	BIT(1)
++#define CSIS_DMA_FMT(n)		(0x1004 + 0x100 * (n))
++#define CSIS_DMA_ADDR(n, k)	(0x1010 + 0x100 * (n) + 4 * (k))
++#define CSIS_DMA_RESOL(n)	(0x1040 + 0x100 * (n))
++#define CSIS_DMA_DATA_CTRL	0x1400
++#define CSIS_DMA_INT_MASK	0x1404
++#define CSIS_DMA_INT_SRC	0x1408
++#define  DMA_INT_FRM_START0	BIT(4)
++#define  DMA_INT_FRM_END0	BIT(8)
++#define  DMA_INT_ERROR		BIT(12)
++#define  DMA_INT_ABORT_DONE	BIT(16)
++#define  DMA_INT_OVERLAP0	BIT(20)
++#define CSIS_DMA_CMN_CTRL	0x1414
++#define CSIS_DMA_ERR_CODE	0x1418
++#define CSIS_OTF_FORMAT		0x141c
++
++/* common "CSISx4" DMA block */
++#define CDMA_ARB_PRI		0x00
++#define CDMA_CTRL		0x08
++#define  CDMA_SW_RESET		BIT(0)
++#define  CDMA_IP_PROCESSING	BIT(1)
++#define CDMA_SRAM_SPLIT		0x0c
++#define CDMA_MATRIX		0x10
++
++#define CSI2_DT_RAW10		0x2b
++#define CSIS_PIXEL_MODE_DUAL	(1 << 12)
++
++enum { CSIS_PAD_SINK, CSIS_PAD_SOURCE, CSIS_PADS };
++
++struct csis_buffer {
++	struct vb2_v4l2_buffer vb;
++	struct list_head list;
++	dma_addr_t addr;
++};
++
++struct csis {
++	struct device *dev;
++	void __iomem *regs;
++	void __iomem *dma_regs;
++	struct regmap *pmu;
++	struct regmap *sysreg;
++	u32 pmu_iso_reg;
++	u32 phy_reset_bit;
++	struct clk_bulk_data *clks;
++	int num_clks;
++	int irq;
++
++	struct media_device mdev;
++	struct v4l2_device v4l2_dev;
++	struct v4l2_async_notifier notifier;
++	struct v4l2_subdev sd;
++	struct media_pad pads[CSIS_PADS];
++	struct v4l2_subdev *sensor;
++	struct media_pad *sensor_pad;
++	unsigned int lanes;
++	u32 hs_settle;
++
++	struct video_device vdev;
++	struct media_pipeline pipe;
++	struct media_pad vpad;
++	struct vb2_queue queue;
++	struct mutex lock;		/* video node */
++	spinlock_t slock;		/* buffers */
++	struct list_head pending;
++	struct csis_buffer *active;	/* being written by the DMA */
++	struct csis_buffer *next;	/* address already in the DMA */
++	struct v4l2_pix_format pix;
++	u32 mbus_code;
++	unsigned int sequence;
++	bool streaming;
++};
++
++struct csis_fmt {
++	u32 mbus;
++	u32 fourcc;
++};
++
++/* 16 bits per pixel in memory (DMA_FMT 0); the sensor's flips change the order */
++static const struct csis_fmt csis_formats[] = {
++	{ MEDIA_BUS_FMT_SGRBG10_1X10, V4L2_PIX_FMT_SGRBG10 },
++	{ MEDIA_BUS_FMT_SRGGB10_1X10, V4L2_PIX_FMT_SRGGB10 },
++	{ MEDIA_BUS_FMT_SBGGR10_1X10, V4L2_PIX_FMT_SBGGR10 },
++	{ MEDIA_BUS_FMT_SGBRG10_1X10, V4L2_PIX_FMT_SGBRG10 },
++};
++
++static const struct csis_fmt *csis_find_mbus(u32 code)
++{
++	for (unsigned int i = 0; i < ARRAY_SIZE(csis_formats); i++)
++		if (csis_formats[i].mbus == code)
++			return &csis_formats[i];
++	return NULL;
++}
++
++static const struct csis_fmt *csis_find_fourcc(u32 fourcc)
++{
++	for (unsigned int i = 0; i < ARRAY_SIZE(csis_formats); i++)
++		if (csis_formats[i].fourcc == fourcc)
++			return &csis_formats[i];
++	return NULL;
++}
++
++static inline void csis_write(struct csis *c, u32 reg, u32 v)
++{
++	writel(v, c->regs + reg);
++}
++
++static inline u32 csis_read(struct csis *c, u32 reg)
++{
++	return readl(c->regs + reg);
++}
++
++static void csis_rmw(struct csis *c, u32 reg, u32 mask, u32 v)
++{
++	csis_write(c, reg, (csis_read(c, reg) & ~mask) | v);
++}
++
++/* ------------------------------------------------------------- hardware */
++
++static void csis_phy_on(struct csis *c, bool on)
++{
++	regmap_update_bits(c->pmu, c->pmu_iso_reg, BIT(0), on ? BIT(0) : 0);
++	regmap_update_bits(c->sysreg, 0, BIT(c->phy_reset_bit), 0);
++	if (on) {
++		udelay(100);
++		regmap_update_bits(c->sysreg, 0, BIT(c->phy_reset_bit),
++				   BIT(c->phy_reset_bit));
++	}
++}
++
++static void csis_dma_abort(struct csis *c)
++{
++	int i;
++
++	csis_write(c, CSIS_DMA_INT_SRC, csis_read(c, CSIS_DMA_INT_SRC));
++	csis_write(c, CSIS_DMA_CMN_CTRL, 1);
++	for (i = 0; i < 100; i++) {
++		if (csis_read(c, CSIS_DMA_INT_SRC) & DMA_INT_ABORT_DONE)
++			break;
++		usleep_range(200, 400);
++	}
++	csis_write(c, CSIS_DMA_CMN_CTRL, 0);
++	csis_write(c, CSIS_DMA_INT_SRC, csis_read(c, CSIS_DMA_INT_SRC));
++
++	writel(readl(c->dma_regs + CDMA_CTRL) | CDMA_SW_RESET, c->dma_regs + CDMA_CTRL);
++	udelay(10);
++	writel(readl(c->dma_regs + CDMA_CTRL) & ~CDMA_SW_RESET, c->dma_regs + CDMA_CTRL);
++}
++
++static void csis_set_dma_addr(struct csis *c, dma_addr_t addr)
++{
++	for (int k = 0; k < 8; k++)
++		csis_write(c, CSIS_DMA_ADDR(0, k), lower_32_bits(addr));
++	csis_write(c, CSIS_DMA_CTRL(0), DMA_UPDT_PTR_EN);
++}
++
++static void csis_hw_start(struct csis *c)
++{
++	u32 w = c->pix.width, h = c->pix.height;
++	int i;
++
++	csis_dma_abort(c);
++
++	csis_rmw(c, CSIS_CMN_CTRL, 0, CMN_SW_RESET);
++	for (i = 0; i < 10 && !(csis_read(c, CSIS_CMN_CTRL) & CMN_SW_RESET); i++)
++		udelay(10);
++	for (i = 0; i < 4; i++)
++		csis_rmw(c, CSIS_DMA_CTRL(i), DMA_UPDT_PTR_EN, DMA_DISABLE);
++
++	/* D-PHY defaults for this receiver (Samsung, CSI_ID_B) */
++	csis_write(c, 0x708, 0x000001f4);
++	csis_write(c, 0x70c, 0x00000800);
++	csis_write(c, 0x710, 0x10001249);
++	csis_write(c, 0x714, 0x00500002);
++	csis_write(c, 0x718, 0x9e003e00);
++	csis_write(c, 0x71c, 0x00000046);
++	csis_write(c, 0x720, 0xc000002c);
++	csis_write(c, 0x724, 0x0000c000);
++	csis_write(c, CSIS_PHY_CMN_CTRL, PHY_HSSETTLE(c->hs_settle) |
++		   PHY_CLKSETTLE(1) | PHY_ENABLE_DAT(c->lanes));
++
++	csis_rmw(c, CSIS_CMN_CTRL, (3 << 8) | (3 << 10) | CMN_DESKEW_ENABLE,
++		 CMN_LANE_NUMBER(c->lanes) | CMN_INTERLEAVE_DT | CMN_DESKEW_ENABLE);
++
++	/* VC0 = RAW10 image, VC1..3 unused; embedded data on CH2 as Samsung */
++	csis_write(c, CSIS_ISP_CONFIG(0), CSIS_PIXEL_MODE_DUAL | (CSI2_DT_RAW10 << 2));
++	csis_write(c, CSIS_ISP_CONFIG(1), CSIS_PIXEL_MODE_DUAL | 1);
++	csis_write(c, CSIS_ISP_CONFIG(2), CSIS_PIXEL_MODE_DUAL | (0x12 << 2));
++	csis_write(c, CSIS_ISP_CONFIG(3), CSIS_PIXEL_MODE_DUAL | 3);
++	for (i = 0; i < 4; i++)
++		csis_write(c, CSIS_ISP_RESOL(i), (h << 16) | w);
++	csis_rmw(c, CSIS_OTF_FORMAT, 3, 0);
++
++	csis_write(c, CSIS_INT_MSK0, 0x011fff1f);
++	csis_write(c, CSIS_DMA_INT_MASK, 0x00f11ff0);
++	csis_write(c, CSIS_DMA_FMT(0), 0);		/* 16 bits per pixel */
++	csis_write(c, CSIS_DMA_RESOL(0), w);
++	csis_rmw(c, CSIS_DMA_DATA_CTRL, 1, 1);
++
++	writel((readl(c->dma_regs + CDMA_ARB_PRI) & ~0xf) | 0x6, c->dma_regs + CDMA_ARB_PRI);
++	writel(readl(c->dma_regs + CDMA_CTRL) | CDMA_IP_PROCESSING, c->dma_regs + CDMA_CTRL);
++	writel(0x01400140, c->dma_regs + CDMA_SRAM_SPLIT);
++	writel(0, c->dma_regs + CDMA_MATRIX);
++
++	csis_set_dma_addr(c, c->next->addr);
++
++	csis_write(c, CSIS_INT_SRC0, csis_read(c, CSIS_INT_SRC0));
++	csis_write(c, CSIS_DMA_INT_SRC, csis_read(c, CSIS_DMA_INT_SRC));
++	csis_rmw(c, CSIS_CMN_CTRL, (0xf << 16) | BIT(21), CMN_UPDATE_SHADOW);
++	csis_rmw(c, CSIS_PHY_CMN_CTRL, 0, PHY_ENABLE_CLK);
++	csis_rmw(c, CSIS_CMN_CTRL, 0, CMN_CSI_EN);
++}
++
++static void csis_hw_stop(struct csis *c)
++{
++	csis_write(c, CSIS_DMA_CTRL(0), DMA_DISABLE);
++	csis_write(c, CSIS_INT_MSK0, 0);
++	csis_write(c, CSIS_DMA_INT_MASK, 0);
++	csis_rmw(c, CSIS_PHY_CMN_CTRL, 0x1f, 0);
++	csis_rmw(c, CSIS_CMN_CTRL, CMN_CSI_EN, 0);
++	csis_dma_abort(c);
++	csis_rmw(c, CSIS_CMN_CTRL, 0, CMN_SW_RESET);
++}
++
++static struct csis_buffer *csis_take_pending(struct csis *c)
++{
++	struct csis_buffer *b;
++
++	b = list_first_entry_or_null(&c->pending, struct csis_buffer, list);
++	if (b)
++		list_del(&b->list);
++	return b;
++}
++
++static irqreturn_t csis_irq(int irq, void *data)
++{
++	struct csis *c = data;
++	u32 src0 = csis_read(c, CSIS_INT_SRC0);
++	u32 dsrc = csis_read(c, CSIS_DMA_INT_SRC);
++
++	csis_write(c, CSIS_INT_SRC0, src0);
++	csis_write(c, CSIS_DMA_INT_SRC, dsrc);
++
++	if (src0 & INT_ERR_MASK)
++		dev_dbg_ratelimited(c->dev, "CSIS errors %#x\n", src0 & INT_ERR_MASK);
++	if (dsrc & DMA_INT_ERROR)
++		dev_warn_ratelimited(c->dev, "DMA error %#x\n",
++				     csis_read(c, CSIS_DMA_ERR_CODE));
++
++	spin_lock(&c->slock);
++	if (!c->streaming)
++		goto out;
++
++	if (dsrc & DMA_INT_FRM_START0) {
++		/*
++		 * The DMA has latched the address set before this frame:
++		 * that buffer is now being written; queue the next one.
++		 */
++		if (!c->active) {
++			c->active = c->next;
++			c->next = csis_take_pending(c);
++			if (c->next)
++				csis_set_dma_addr(c, c->next->addr);
++			else
++				c->next = c->active;	/* overwrite, no spare */
++		}
++	}
++
++	if (dsrc & DMA_INT_FRM_END0 && c->active) {
++		struct csis_buffer *b = c->active;
++
++		c->active = NULL;
++		if (b != c->next) {
++			b->vb.vb2_buf.timestamp = ktime_get_ns();
++			b->vb.sequence = c->sequence++;
++			b->vb.field = V4L2_FIELD_NONE;
++			vb2_buffer_done(&b->vb.vb2_buf, VB2_BUF_STATE_DONE);
++		} else {
++			c->sequence++;		/* dropped: no free buffer */
++		}
++	}
++out:
++	spin_unlock(&c->slock);
++	return IRQ_HANDLED;
++}
++
++/* ------------------------------------------------------------- vb2 */
++
++static int csis_queue_setup(struct vb2_queue *q, unsigned int *nbufs,
++			    unsigned int *nplanes, unsigned int sizes[],
++			    struct device *alloc_devs[])
++{
++	struct csis *c = vb2_get_drv_priv(q);
++
++	if (*nplanes)
++		return sizes[0] < c->pix.sizeimage ? -EINVAL : 0;
++	*nplanes = 1;
++	sizes[0] = c->pix.sizeimage;
++	if (*nbufs < 3)
++		*nbufs = 3;
++	return 0;
++}
++
++static int csis_buf_prepare(struct vb2_buffer *vb)
++{
++	struct csis *c = vb2_get_drv_priv(vb->vb2_queue);
++	struct csis_buffer *b = container_of(to_vb2_v4l2_buffer(vb), struct csis_buffer, vb);
++
++	if (vb2_plane_size(vb, 0) < c->pix.sizeimage)
++		return -EINVAL;
++	vb2_set_plane_payload(vb, 0, c->pix.sizeimage);
++	b->addr = vb2_dma_contig_plane_dma_addr(vb, 0);
++	if (upper_32_bits(b->addr + c->pix.sizeimage - 1))
++		return -EINVAL;		/* the CSIS DMA has 32-bit addresses */
++	return 0;
++}
++
++static void csis_buf_queue(struct vb2_buffer *vb)
++{
++	struct csis *c = vb2_get_drv_priv(vb->vb2_queue);
++	struct csis_buffer *b = container_of(to_vb2_v4l2_buffer(vb), struct csis_buffer, vb);
++	unsigned long flags;
++
++	spin_lock_irqsave(&c->slock, flags);
++	list_add_tail(&b->list, &c->pending);
++	spin_unlock_irqrestore(&c->slock, flags);
++}
++
++static void csis_return_all(struct csis *c, enum vb2_buffer_state state)
++{
++	struct csis_buffer *b, *tmp;
++	unsigned long flags;
++
++	spin_lock_irqsave(&c->slock, flags);
++	if (c->active && c->active != c->next)
++		list_add_tail(&c->active->list, &c->pending);
++	if (c->next)
++		list_add_tail(&c->next->list, &c->pending);
++	c->active = c->next = NULL;
++	list_for_each_entry_safe(b, tmp, &c->pending, list) {
++		list_del(&b->list);
++		vb2_buffer_done(&b->vb.vb2_buf, state);
++	}
++	spin_unlock_irqrestore(&c->slock, flags);
++}
++
++static int csis_start_streaming(struct vb2_queue *q, unsigned int count)
++{
++	struct csis *c = vb2_get_drv_priv(q);
++	unsigned long flags;
++	int ret;
++
++	ret = video_device_pipeline_start(&c->vdev, &c->pipe);
++	if (ret)
++		goto err_return;
++
++	ret = pm_runtime_resume_and_get(c->dev);
++	if (ret)
++		goto err_pipeline;
++
++	spin_lock_irqsave(&c->slock, flags);
++	c->next = csis_take_pending(c);
++	c->active = NULL;
++	c->sequence = 0;
++	c->streaming = true;
++	spin_unlock_irqrestore(&c->slock, flags);
++
++	csis_phy_on(c, true);
++	csis_hw_start(c);
++
++	ret = v4l2_subdev_enable_streams(c->sensor, c->sensor_pad->index, BIT(0));
++	if (ret)
++		goto err_hw;
++	return 0;
++
++err_hw:
++	spin_lock_irqsave(&c->slock, flags);
++	c->streaming = false;
++	spin_unlock_irqrestore(&c->slock, flags);
++	csis_hw_stop(c);
++	csis_phy_on(c, false);
++	pm_runtime_put(c->dev);
++err_pipeline:
++	video_device_pipeline_stop(&c->vdev);
++err_return:
++	csis_return_all(c, VB2_BUF_STATE_QUEUED);
++	return ret;
++}
++
++static void csis_stop_streaming(struct vb2_queue *q)
++{
++	struct csis *c = vb2_get_drv_priv(q);
++	unsigned long flags;
++
++	v4l2_subdev_disable_streams(c->sensor, c->sensor_pad->index, BIT(0));
++	spin_lock_irqsave(&c->slock, flags);
++	c->streaming = false;
++	spin_unlock_irqrestore(&c->slock, flags);
++	csis_hw_stop(c);
++	csis_phy_on(c, false);
++	pm_runtime_put(c->dev);
++	video_device_pipeline_stop(&c->vdev);
++	csis_return_all(c, VB2_BUF_STATE_ERROR);
++}
++
++static const struct vb2_ops csis_vb2_ops = {
++	.queue_setup = csis_queue_setup,
++	.buf_prepare = csis_buf_prepare,
++	.buf_queue = csis_buf_queue,
++	.start_streaming = csis_start_streaming,
++	.stop_streaming = csis_stop_streaming,
++};
++
++/* ------------------------------------------------------------- video node */
++
++static void csis_fill_pix(struct v4l2_pix_format *pix, u32 fourcc, u32 w, u32 h)
++{
++	pix->pixelformat = fourcc;
++	pix->width = clamp_t(u32, w, 16, 8192) & ~1;
++	pix->height = clamp_t(u32, h, 16, 8192) & ~1;
++	pix->bytesperline = pix->width * 2;
++	pix->sizeimage = pix->bytesperline * pix->height;
++	pix->field = V4L2_FIELD_NONE;
++	pix->colorspace = V4L2_COLORSPACE_RAW;
++	pix->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	pix->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	pix->xfer_func = V4L2_XFER_FUNC_NONE;
++}
++
++static int csis_querycap(struct file *f, void *p, struct v4l2_capability *cap)
++{
++	strscpy(cap->driver, DRV_NAME, sizeof(cap->driver));
++	strscpy(cap->card, "Exynos8895 CSIS", sizeof(cap->card));
++	return 0;
++}
++
++static int csis_enum_fmt(struct file *f, void *p, struct v4l2_fmtdesc *fd)
++{
++	unsigned int i, n = 0;
++
++	for (i = 0; i < ARRAY_SIZE(csis_formats); i++) {
++		if (fd->mbus_code && csis_formats[i].mbus != fd->mbus_code)
++			continue;
++		if (n++ == fd->index) {
++			fd->pixelformat = csis_formats[i].fourcc;
++			return 0;
++		}
++	}
++	return -EINVAL;
++}
++
++static int csis_g_fmt(struct file *f, void *p, struct v4l2_format *fmt)
++{
++	struct csis *c = video_drvdata(f);
++
++	fmt->fmt.pix = c->pix;
++	return 0;
++}
++
++static int csis_try_fmt(struct file *f, void *p, struct v4l2_format *fmt)
++{
++	const struct csis_fmt *cf = csis_find_fourcc(fmt->fmt.pix.pixelformat);
++
++	if (!cf)
++		cf = &csis_formats[0];
++	csis_fill_pix(&fmt->fmt.pix, cf->fourcc, fmt->fmt.pix.width,
++		      fmt->fmt.pix.height);
++	return 0;
++}
++
++static int csis_s_fmt(struct file *f, void *p, struct v4l2_format *fmt)
++{
++	struct csis *c = video_drvdata(f);
++
++	if (vb2_is_busy(&c->queue))
++		return -EBUSY;
++	csis_try_fmt(f, p, fmt);
++	c->pix = fmt->fmt.pix;
++	return 0;
++}
++
++static int csis_enum_framesizes(struct file *f, void *p, struct v4l2_frmsizeenum *fs)
++{
++	if (fs->index || !csis_find_fourcc(fs->pixel_format))
++		return -EINVAL;
++	fs->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	fs->stepwise = (struct v4l2_frmsize_stepwise) { 16, 8192, 2, 16, 8192, 2 };
++	return 0;
++}
++
++static const struct v4l2_ioctl_ops csis_ioctl_ops = {
++	.vidioc_querycap = csis_querycap,
++	.vidioc_enum_fmt_vid_cap = csis_enum_fmt,
++	.vidioc_g_fmt_vid_cap = csis_g_fmt,
++	.vidioc_try_fmt_vid_cap = csis_try_fmt,
++	.vidioc_s_fmt_vid_cap = csis_s_fmt,
++	.vidioc_enum_framesizes = csis_enum_framesizes,
++	.vidioc_reqbufs = vb2_ioctl_reqbufs,
++	.vidioc_create_bufs = vb2_ioctl_create_bufs,
++	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
++	.vidioc_querybuf = vb2_ioctl_querybuf,
++	.vidioc_qbuf = vb2_ioctl_qbuf,
++	.vidioc_dqbuf = vb2_ioctl_dqbuf,
++	.vidioc_expbuf = vb2_ioctl_expbuf,
++	.vidioc_streamon = vb2_ioctl_streamon,
++	.vidioc_streamoff = vb2_ioctl_streamoff,
++	.vidioc_subscribe_event = v4l2_ctrl_subscribe_event,
++	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
++};
++
++static const struct v4l2_file_operations csis_fops = {
++	.owner = THIS_MODULE,
++	.open = v4l2_fh_open,
++	.release = vb2_fop_release,
++	.unlocked_ioctl = video_ioctl2,
++	.mmap = vb2_fop_mmap,
++	.poll = vb2_fop_poll,
++};
++
++/* the video node's format must match what reaches the CSIS source pad */
++static int csis_link_validate(struct media_link *link)
++{
++	struct csis *c = container_of(link->sink->entity, struct csis, vdev.entity);
++	struct v4l2_subdev_format sfmt = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.pad = CSIS_PAD_SOURCE,
++	};
++	const struct csis_fmt *cf;
++	int ret;
++
++	ret = v4l2_subdev_call_state_active(&c->sd, pad, get_fmt, &sfmt);
++	if (ret)
++		return ret;
++	cf = csis_find_mbus(sfmt.format.code);
++	if (!cf || cf->fourcc != c->pix.pixelformat ||
++	    sfmt.format.width != c->pix.width || sfmt.format.height != c->pix.height) {
++		dev_dbg(c->dev, "format mismatch: %ux%u %#x vs %ux%u %p4cc\n",
++			sfmt.format.width, sfmt.format.height, sfmt.format.code,
++			c->pix.width, c->pix.height, &c->pix.pixelformat);
++		return -EPIPE;
++	}
++	return 0;
++}
++
++static const struct media_entity_operations csis_vdev_entity_ops = {
++	.link_validate = csis_link_validate,
++};
++
++/* ------------------------------------------------------------- subdev */
++
++static int csis_sd_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *st)
++{
++	struct v4l2_mbus_framefmt *f;
++
++	for (int p = 0; p < CSIS_PADS; p++) {
++		f = v4l2_subdev_state_get_format(st, p);
++		f->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++		f->width = 1632;
++		f->height = 1224;
++		f->field = V4L2_FIELD_NONE;
++		f->colorspace = V4L2_COLORSPACE_RAW;
++	}
++	return 0;
++}
++
++static int csis_sd_enum_mbus_code(struct v4l2_subdev *sd, struct v4l2_subdev_state *st,
++				  struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index >= ARRAY_SIZE(csis_formats))
++		return -EINVAL;
++	code->code = csis_formats[code->index].mbus;
++	return 0;
++}
++
++static int csis_sd_set_fmt(struct v4l2_subdev *sd, struct v4l2_subdev_state *st,
++			   struct v4l2_subdev_format *fmt)
++{
++	struct v4l2_mbus_framefmt *f;
++
++	if (fmt->pad == CSIS_PAD_SOURCE)
++		return v4l2_subdev_get_fmt(sd, st, fmt);	/* follows the sink */
++	if (!csis_find_mbus(fmt->format.code))
++		fmt->format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	fmt->format.field = V4L2_FIELD_NONE;
++	*v4l2_subdev_state_get_format(st, CSIS_PAD_SINK) = fmt->format;
++	f = v4l2_subdev_state_get_format(st, CSIS_PAD_SOURCE);
++	*f = fmt->format;
++	return 0;
++}
++
++static int csis_sd_enable_streams(struct v4l2_subdev *sd, struct v4l2_subdev_state *st,
++				  u32 pad, u64 streams)
++{
++	return 0;	/* the video node starts the hardware */
++}
++
++static int csis_sd_disable_streams(struct v4l2_subdev *sd, struct v4l2_subdev_state *st,
++				   u32 pad, u64 streams)
++{
++	return 0;
++}
++
++static const struct v4l2_subdev_pad_ops csis_sd_pad_ops = {
++	.enum_mbus_code = csis_sd_enum_mbus_code,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = csis_sd_set_fmt,
++	.link_validate = v4l2_subdev_link_validate_default,
++	.enable_streams = csis_sd_enable_streams,
++	.disable_streams = csis_sd_disable_streams,
++};
++
++static const struct v4l2_subdev_ops csis_sd_ops = {
++	.pad = &csis_sd_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops csis_sd_internal_ops = {
++	.init_state = csis_sd_init_state,
++};
++
++static const struct media_entity_operations csis_sd_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++/* ------------------------------------------------------------- async */
++
++static int csis_notify_bound(struct v4l2_async_notifier *n, struct v4l2_subdev *sd,
++			     struct v4l2_async_connection *asc)
++{
++	struct csis *c = container_of(n, struct csis, notifier);
++	int pad;
++
++	pad = media_entity_get_fwnode_pad(&sd->entity, asc->match.fwnode,
++					  MEDIA_PAD_FL_SOURCE);
++	if (pad < 0)
++		pad = 0;
++	c->sensor = sd;
++	c->sensor_pad = &sd->entity.pads[pad];
++	return media_create_pad_link(&sd->entity, pad, &c->sd.entity, CSIS_PAD_SINK,
++				     MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
++}
++
++static int csis_notify_complete(struct v4l2_async_notifier *n)
++{
++	struct csis *c = container_of(n, struct csis, notifier);
++
++	return v4l2_device_register_subdev_nodes(&c->v4l2_dev);
++}
++
++static const struct v4l2_async_notifier_operations csis_notify_ops = {
++	.bound = csis_notify_bound,
++	.complete = csis_notify_complete,
++};
++
++static int csis_parse_dt(struct csis *c)
++{
++	struct v4l2_fwnode_endpoint ep = { .bus_type = V4L2_MBUS_CSI2_DPHY };
++	struct v4l2_async_connection *asc;
++	struct fwnode_handle *fw;
++	int ret;
++
++	fw = fwnode_graph_get_endpoint_by_id(dev_fwnode(c->dev), 0, 0,
++					     FWNODE_GRAPH_ENDPOINT_NEXT);
++	if (!fw)
++		return dev_err_probe(c->dev, -EINVAL, "no endpoint\n");
++	ret = v4l2_fwnode_endpoint_parse(fw, &ep);
++	if (ret) {
++		fwnode_handle_put(fw);
++		return ret;
++	}
++	c->lanes = ep.bus.mipi_csi2.num_data_lanes;
++	asc = v4l2_async_nf_add_fwnode_remote(&c->notifier, fw,
++					      struct v4l2_async_connection);
++	fwnode_handle_put(fw);
++	return PTR_ERR_OR_ZERO(asc);
++}
++
++/* ------------------------------------------------------------- probe */
++
++static int csis_runtime_resume(struct device *dev)
++{
++	struct csis *c = dev_get_drvdata(dev);
++
++	return clk_bulk_prepare_enable(c->num_clks, c->clks);
++}
++
++static int csis_runtime_suspend(struct device *dev)
++{
++	struct csis *c = dev_get_drvdata(dev);
++
++	clk_bulk_disable_unprepare(c->num_clks, c->clks);
++	return 0;
++}
++
++static int csis_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct csis *c;
++	u32 args[2];
++	int ret;
++
++	c = devm_kzalloc(dev, sizeof(*c), GFP_KERNEL);
++	if (!c)
++		return -ENOMEM;
++	c->dev = dev;
++	platform_set_drvdata(pdev, c);
++	mutex_init(&c->lock);
++	spin_lock_init(&c->slock);
++	INIT_LIST_HEAD(&c->pending);
++	c->hs_settle = 7;
++	of_property_read_u32(dev->of_node, "samsung,hs-settle", &c->hs_settle);
++
++	c->regs = devm_platform_ioremap_resource_byname(pdev, "csis");
++	if (IS_ERR(c->regs))
++		return PTR_ERR(c->regs);
++	c->dma_regs = devm_platform_ioremap_resource_byname(pdev, "dma");
++	if (IS_ERR(c->dma_regs))
++		return PTR_ERR(c->dma_regs);
++
++	c->pmu = syscon_regmap_lookup_by_phandle_args(dev->of_node, "samsung,pmu-syscon",
++						      1, args);
++	if (IS_ERR(c->pmu))
++		return dev_err_probe(dev, PTR_ERR(c->pmu), "pmu\n");
++	c->pmu_iso_reg = args[0];
++	c->sysreg = syscon_regmap_lookup_by_phandle_args(dev->of_node,
++							 "samsung,phy-reset", 1, args);
++	if (IS_ERR(c->sysreg))
++		return dev_err_probe(dev, PTR_ERR(c->sysreg), "phy reset\n");
++	c->phy_reset_bit = args[0];
++
++	ret = devm_clk_bulk_get_all(dev, &c->clks);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "clocks\n");
++	c->num_clks = ret;
++
++	c->irq = platform_get_irq(pdev, 0);
++	if (c->irq < 0)
++		return c->irq;
++	ret = devm_request_irq(dev, c->irq, csis_irq, 0, DRV_NAME, c);
++	if (ret)
++		return ret;
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	/* media device, v4l2 device */
++	c->mdev.dev = dev;
++	strscpy(c->mdev.model, "Exynos8895 camera", sizeof(c->mdev.model));
++	strscpy(c->mdev.driver_name, DRV_NAME, sizeof(c->mdev.driver_name));
++	media_device_init(&c->mdev);
++	c->v4l2_dev.mdev = &c->mdev;
++	ret = v4l2_device_register(dev, &c->v4l2_dev);
++	if (ret)
++		goto err_mdev;
++
++	/* CSIS subdev */
++	v4l2_subdev_init(&c->sd, &csis_sd_ops);
++	c->sd.internal_ops = &csis_sd_internal_ops;
++	c->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	c->sd.entity.function = MEDIA_ENT_F_VID_IF_BRIDGE;
++	c->sd.entity.ops = &csis_sd_entity_ops;
++	c->sd.dev = dev;
++	c->sd.owner = THIS_MODULE;
++	snprintf(c->sd.name, sizeof(c->sd.name), "csis-%s", dev_name(dev));
++	c->pads[CSIS_PAD_SINK].flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
++	c->pads[CSIS_PAD_SOURCE].flags = MEDIA_PAD_FL_SOURCE | MEDIA_PAD_FL_MUST_CONNECT;
++	ret = media_entity_pads_init(&c->sd.entity, CSIS_PADS, c->pads);
++	if (ret)
++		goto err_v4l2;
++	ret = v4l2_subdev_init_finalize(&c->sd);
++	if (ret)
++		goto err_entity;
++	ret = v4l2_device_register_subdev(&c->v4l2_dev, &c->sd);
++	if (ret)
++		goto err_sd;
++
++	/* video node */
++	csis_fill_pix(&c->pix, V4L2_PIX_FMT_SGRBG10, 1632, 1224);
++	c->queue.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++	c->queue.io_modes = VB2_MMAP | VB2_DMABUF;
++	c->queue.drv_priv = c;
++	c->queue.buf_struct_size = sizeof(struct csis_buffer);
++	c->queue.ops = &csis_vb2_ops;
++	c->queue.mem_ops = &vb2_dma_contig_memops;
++	c->queue.timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
++	c->queue.lock = &c->lock;
++	c->queue.dev = dev;
++	c->queue.min_queued_buffers = 2;
++	ret = vb2_queue_init(&c->queue);
++	if (ret)
++		goto err_sd_unreg;
++
++	strscpy(c->vdev.name, "exynos8895-csis-video", sizeof(c->vdev.name));
++	c->vdev.fops = &csis_fops;
++	c->vdev.ioctl_ops = &csis_ioctl_ops;
++	c->vdev.v4l2_dev = &c->v4l2_dev;
++	c->vdev.queue = &c->queue;
++	c->vdev.lock = &c->lock;
++	c->vdev.release = video_device_release_empty;
++	c->vdev.device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING | V4L2_CAP_IO_MC;
++	c->vdev.entity.ops = &csis_vdev_entity_ops;
++	c->vpad.flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
++	ret = media_entity_pads_init(&c->vdev.entity, 1, &c->vpad);
++	if (ret)
++		goto err_sd_unreg;
++	video_set_drvdata(&c->vdev, c);
++	ret = video_register_device(&c->vdev, VFL_TYPE_VIDEO, -1);
++	if (ret)
++		goto err_sd_unreg;
++	ret = media_create_pad_link(&c->sd.entity, CSIS_PAD_SOURCE, &c->vdev.entity, 0,
++				    MEDIA_LNK_FL_ENABLED | MEDIA_LNK_FL_IMMUTABLE);
++	if (ret)
++		goto err_vdev;
++
++	/* sensor */
++	v4l2_async_nf_init(&c->notifier, &c->v4l2_dev);
++	ret = csis_parse_dt(c);
++	if (ret)
++		goto err_nf;
++	c->notifier.ops = &csis_notify_ops;
++	ret = v4l2_async_nf_register(&c->notifier);
++	if (ret)
++		goto err_nf;
++
++	ret = media_device_register(&c->mdev);
++	if (ret)
++		goto err_nf_unreg;
++
++	pm_runtime_enable(dev);
++	dev_info(dev, "CSIS v5.0, %u lanes, video%d\n", c->lanes, c->vdev.num);
++	return 0;
++
++err_nf_unreg:
++	v4l2_async_nf_unregister(&c->notifier);
++err_nf:
++	v4l2_async_nf_cleanup(&c->notifier);
++err_vdev:
++	video_unregister_device(&c->vdev);
++err_sd_unreg:
++	v4l2_device_unregister_subdev(&c->sd);
++err_sd:
++	v4l2_subdev_cleanup(&c->sd);
++err_entity:
++	media_entity_cleanup(&c->sd.entity);
++err_v4l2:
++	v4l2_device_unregister(&c->v4l2_dev);
++err_mdev:
++	media_device_cleanup(&c->mdev);
++	return ret;
++}
++
++static void csis_remove(struct platform_device *pdev)
++{
++	struct csis *c = platform_get_drvdata(pdev);
++
++	pm_runtime_disable(c->dev);
++	media_device_unregister(&c->mdev);
++	v4l2_async_nf_unregister(&c->notifier);
++	v4l2_async_nf_cleanup(&c->notifier);
++	video_unregister_device(&c->vdev);
++	v4l2_device_unregister_subdev(&c->sd);
++	v4l2_subdev_cleanup(&c->sd);
++	media_entity_cleanup(&c->sd.entity);
++	v4l2_device_unregister(&c->v4l2_dev);
++	media_device_cleanup(&c->mdev);
++}
++
++static const struct dev_pm_ops csis_pm_ops = {
++	RUNTIME_PM_OPS(csis_runtime_suspend, csis_runtime_resume, NULL)
++};
++
++static const struct of_device_id csis_of_match[] = {
++	{ .compatible = "samsung,exynos8895-csis" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, csis_of_match);
++
++static struct platform_driver csis_driver = {
++	.probe = csis_probe,
++	.remove = csis_remove,
++	.driver = {
++		.name = DRV_NAME,
++		.of_match_table = csis_of_match,
++		.pm = pm_ptr(&csis_pm_ops),
++	},
++};
++module_platform_driver(csis_driver);
++
++MODULE_DESCRIPTION("Exynos8895 MIPI CSIS v5.0 capture");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
+index c5859e2f5..8db93e6bf 100644
+--- a/drivers/regulator/Kconfig
++++ b/drivers/regulator/Kconfig
+@@ -1473,6 +1473,13 @@ config REGULATOR_S2DOS05
+ 	  The S2DOS05 is a companion power management IC for the smart phones.
+ 	  The S2DOS05 has 4 LDOs and 1 BUCK outputs.
+ 
++config REGULATOR_S2MPB02
++	tristate "Samsung S2MPB02 camera PMIC regulators"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Regulators of the Samsung S2MPB02 camera PMIC (Galaxy S8).
++
+ config REGULATOR_S2MPA01
+ 	tristate "Samsung S2MPA01 voltage regulator"
+ 	depends on MFD_SEC_CORE || COMPILE_TEST
+diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
+index 26245543d..6db2fdf19 100644
+--- a/drivers/regulator/Makefile
++++ b/drivers/regulator/Makefile
+@@ -169,6 +169,7 @@ obj-$(CONFIG_REGULATOR_RTQ2134) += rtq2134-regulator.o
+ obj-$(CONFIG_REGULATOR_RTQ6752)	+= rtq6752-regulator.o
+ obj-$(CONFIG_REGULATOR_RTQ2208) += rtq2208-regulator.o
+ obj-$(CONFIG_REGULATOR_S2DOS05) += s2dos05-regulator.o
++obj-$(CONFIG_REGULATOR_S2MPB02) += s2mpb02-regulator.o
+ obj-$(CONFIG_REGULATOR_S2MPA01) += s2mpa01.o
+ obj-$(CONFIG_REGULATOR_S2MPS11) += s2mps11.o
+ obj-$(CONFIG_REGULATOR_S2MPS17) += s2mps17-regulator.o
+diff --git a/drivers/regulator/s2mpb02-regulator.c b/drivers/regulator/s2mpb02-regulator.c
+new file mode 100644
+index 000000000..4079678cb
+--- /dev/null
++++ b/drivers/regulator/s2mpb02-regulator.c
+@@ -0,0 +1,133 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Samsung S2MPB02 camera PMIC: regulators (2 bucks, 1 buck-boost, 18 LDOs).
++ *
++ * Register map and voltage tables as in Samsung's GPL driver
++ * (drivers/regulator/s2mpb02-regulator.c, include/linux/mfd/s2mpb02-private.h).
++ * The flash LED part of the chip is not handled here.
++ *
++ * Galaxy S8: BUCK1 (1.3 V) feeds LDO1-5, the cores of the image sensors and
++ * of the 73C3 companion; the bootloader leaves it off, Samsung's DT marks it
++ * always-on.
++ */
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/of_regulator.h>
++
++#define S2MPB02_REG_ID		0x00
++#define S2MPB02_REG_B1CTRL1	0x0b
++#define S2MPB02_REG_B1CTRL2	0x0c
++#define S2MPB02_REG_B2CTRL1	0x0d
++#define S2MPB02_REG_B2CTRL2	0x0e
++#define S2MPB02_REG_BB1CTRL1	0x0f
++#define S2MPB02_REG_BB1CTRL2	0x10
++#define S2MPB02_REG_L1CTRL	0x1e	/* ... L18CTRL 0x2f */
++#define S2MPB02_REG_MAX		0x35
++
++#define S2MPB02_BUCK_ENABLE	0xc0
++#define S2MPB02_LDO_ENABLE	0x80
++
++enum { S2MPB02_LDO1, S2MPB02_LDO18 = 17, S2MPB02_BUCK1, S2MPB02_BUCK2,
++       S2MPB02_BB, S2MPB02_NR };
++
++static const struct regulator_ops s2mpb02_ops = {
++	.list_voltage		= regulator_list_voltage_linear,
++	.map_voltage		= regulator_map_voltage_linear,
++	.get_voltage_sel	= regulator_get_voltage_sel_regmap,
++	.set_voltage_sel	= regulator_set_voltage_sel_regmap,
++	.is_enabled		= regulator_is_enabled_regmap,
++	.enable			= regulator_enable_regmap,
++	.disable		= regulator_disable_regmap,
++	.set_voltage_time_sel	= regulator_set_voltage_time_sel,
++};
++
++#define LDO(_n, _step)	{						\
++	.name = "ldo" #_n, .of_match = of_match_ptr("ldo" #_n),		\
++	.regulators_node = of_match_ptr("regulators"),			\
++	.id = S2MPB02_LDO1 + (_n) - 1, .ops = &s2mpb02_ops,		\
++	.type = REGULATOR_VOLTAGE, .owner = THIS_MODULE,		\
++	.min_uV = 600000, .uV_step = (_step), .n_voltages = 0x80,	\
++	.vsel_reg = S2MPB02_REG_L1CTRL + (_n) - 1, .vsel_mask = 0x7f,	\
++	.enable_reg = S2MPB02_REG_L1CTRL + (_n) - 1,			\
++	.enable_mask = S2MPB02_LDO_ENABLE, .enable_time = 128,		\
++	.ramp_delay = 12000,						\
++}
++
++#define BUCK(_name, _id, _min, _step, _c1, _c2, _t) {			\
++	.name = _name, .of_match = of_match_ptr(_name),			\
++	.regulators_node = of_match_ptr("regulators"),			\
++	.id = (_id), .ops = &s2mpb02_ops,				\
++	.type = REGULATOR_VOLTAGE, .owner = THIS_MODULE,		\
++	.min_uV = (_min), .uV_step = (_step), .n_voltages = 0x100,	\
++	.vsel_reg = (_c2), .vsel_mask = 0xff,				\
++	.enable_reg = (_c1), .enable_mask = S2MPB02_BUCK_ENABLE,	\
++	.enable_time = (_t), .ramp_delay = 12000,			\
++}
++
++static const struct regulator_desc s2mpb02_regulators[] = {
++	LDO(1, 12500), LDO(2, 12500), LDO(3, 12500), LDO(4, 12500), LDO(5, 12500),
++	LDO(6, 25000), LDO(7, 25000), LDO(8, 25000), LDO(9, 25000), LDO(10, 25000),
++	LDO(11, 25000), LDO(12, 25000), LDO(13, 25000), LDO(14, 25000),
++	LDO(15, 25000), LDO(16, 25000), LDO(17, 25000), LDO(18, 25000),
++	BUCK("buck1", S2MPB02_BUCK1, 400000, 6250, S2MPB02_REG_B1CTRL1,
++	     S2MPB02_REG_B1CTRL2, 150),
++	BUCK("buck2", S2MPB02_BUCK2, 400000, 6250, S2MPB02_REG_B2CTRL1,
++	     S2MPB02_REG_B2CTRL2, 150),
++	BUCK("bb", S2MPB02_BB, 2600000, 12500, S2MPB02_REG_BB1CTRL1,
++	     S2MPB02_REG_BB1CTRL2, 200),
++};
++
++static const struct regmap_config s2mpb02_regmap = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = S2MPB02_REG_MAX,
++};
++
++static int s2mpb02_probe(struct i2c_client *client)
++{
++	struct regulator_config config = { .dev = &client->dev };
++	struct regmap *map;
++	unsigned int id;
++	int i, ret;
++
++	map = devm_regmap_init_i2c(client, &s2mpb02_regmap);
++	if (IS_ERR(map))
++		return PTR_ERR(map);
++	ret = regmap_read(map, S2MPB02_REG_ID, &id);
++	if (ret)
++		return dev_err_probe(&client->dev, ret, "no S2MPB02\n");
++	config.regmap = map;
++
++	for (i = 0; i < ARRAY_SIZE(s2mpb02_regulators); i++) {
++		struct regulator_dev *rdev;
++
++		rdev = devm_regulator_register(&client->dev,
++					       &s2mpb02_regulators[i], &config);
++		if (IS_ERR(rdev))
++			return dev_err_probe(&client->dev, PTR_ERR(rdev),
++					     "%s\n", s2mpb02_regulators[i].name);
++	}
++	dev_info(&client->dev, "S2MPB02, id %#x\n", id);
++	return 0;
++}
++
++static const struct of_device_id s2mpb02_of_match[] = {
++	{ .compatible = "samsung,s2mpb02" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, s2mpb02_of_match);
++
++static struct i2c_driver s2mpb02_driver = {
++	.driver = {
++		.name = "s2mpb02",
++		.of_match_table = s2mpb02_of_match,
++	},
++	.probe = s2mpb02_probe,
++};
++module_i2c_driver(s2mpb02_driver);
++
++MODULE_DESCRIPTION("Samsung S2MPB02 camera PMIC regulators");
++MODULE_LICENSE("GPL");
+-- 
+2.39.5
+

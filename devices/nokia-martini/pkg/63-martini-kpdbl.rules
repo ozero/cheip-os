@@ -1,0 +1,3 @@
+# Lumia 930: let the Cheip shell (group video) drive the PM8941 KPDBL
+# capacitive-key backlight brightness.
+ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="kpdbl-pwm-*", RUN+="/bin/chgrp video /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"

@@ -1,0 +1,138 @@
+#!/bin/bash
+# s8-power: memory/bus DVFS, CPU caps and battery care for the Galaxy S8.
+#
+# Mainline has nothing that scales MIF (memory) and INT (buses): the
+# bootloader leaves them near the top. Through the ACPM firmware (s8_dvfs.ko)
+# they go down while the screen is off and the phone is idle, and up at once
+# with the screen on, a dock, a busy CPU or a streaming camera.
+# Never MIF above 1794000: 2093000 hangs the phone inside the ACPM call.
+# Bash builtins only in the loop: no process is started every 2 s but sleep.
+P=/sys/module/s8_dvfs/parameters
+C=/sys/devices/system/cpu/cpufreq
+LOW=(421000 178000 1053000 1170000)    # MIF, INT (kHz), max little, max big
+HIGH=(1014000 667000 1690000 2314000)
+UP=35                                  # % of all 8 cores: go high at once
+DOWN=20                                # ... and low after CALM s below this
+CORE_UP=60                             # one core this busy also counts: a
+CORE_DOWN=40                           # single-threaded app (a browser UI) is
+                                       # never 35 % of all eight cores
+CALM=10                                # s of calm before going low again
+
+modprobe s8_dvfs || exit 1
+# I2C bus numbers change between boots: find them by name / by device
+PMIC_BUS=$(grep -l "^ACPM PMIC$" /sys/bus/i2c/devices/i2c-*/name 2>/dev/null | head -1 | sed 's|.*/i2c-\([0-9]*\)/name|\1|')
+TSP_BUS=$(basename "$(ls -d /sys/bus/i2c/drivers/s6sy761/*-0048 2>/dev/null | head -1)" | cut -d- -f1)
+# S2MPS17 LDO39 (VDD_NFC_1P8) is left always-on by the bootloader; NFC is not
+# used. Bits [7:6] of L39CTRL (0x64) = 0: off, the voltage bits stay.
+[ -n "$PMIC_BUS" ] && v=$(i2cget -a -f -y $PMIC_BUS 0x01 0x64 2>/dev/null) && i2cset -a -f -y $PMIC_BUS 0x01 0x64 $((v & 0x3f)) 2>/dev/null
+
+# Touchscreen charger mode. A charger couples noise into the S6SY761: phantom
+# taps in a band along the bottom edge. Samsung's driver (sec_ts) tells the
+# controller about the charger (register 0x32: 0x01 none, 0x02 wired, 0x04 on
+# a wireless pad); the
+# mainline driver does not. The controller forgets it when it is reset (screen
+# off/on), so it is checked on every change and every 10 s.
+CHG=/sys/class/power_supply/max77865-charger/online
+PAD=/sys/class/power_supply/mfc-wireless/online
+USB=/sys/class/power_supply/s2mm005-source/online
+tsp_mode() {
+	local want=0x01 on pad= usb=
+	read -r on 2>/dev/null < $CHG && [ "$on" = 1 ] && want=0x02
+	read -r pad 2>/dev/null < $PAD; read -r usb 2>/dev/null < $USB
+	[ $want = 0x02 ] && [ "$pad" = 1 ] && [ "$usb" != 1 ] && want=0x04
+	[ -n "$TSP_BUS" ] || return
+	[ "$(i2cget -f -y $TSP_BUS 0x48 0x32 2>/dev/null)" = $want ] && return
+	i2cset -f -y $TSP_BUS 0x48 0x32 $want 2>/dev/null
+	# a reset also lost the home key (sponge FORCE_KEY, set by the kernel
+	# driver on open/resume, patch 0016): switch it on again
+	i2ctransfer -f -y $TSP_BUS w4@0x48 0x91 0x00 0x00 0x40 2>/dev/null &&
+		i2ctransfer -f -y $TSP_BUS w1@0x48 0x93 2>/dev/null
+}
+
+# Battery care. The phone lives on a charger: kept at 100 % (4.33 V, ~32 C)
+# the cell ages fast. Hold it between 40 and 80 % and charge at 1 A instead
+# of 2.15 A (heat in the cell ~ I^2 R, R ~ 0.18 ohm measured 2026-11-29).
+#  - above 80 %: input limited to 100 mA, the phone runs partly off the cell
+#    (~0.3 A) until 80 % (not while docked: the dock needs the power);
+#  - 41..80 %: charging inhibited, the system runs off the charger, cell idle;
+#  - 40 % and below: charge at 1 A up to 80 %.
+# The MAX77865 keeps its buck on when charging is inhibited (only CHG is
+# cleared), so the system stays on mains power.
+CH=/sys/class/power_supply/max77865-charger
+BAT=/sys/class/power_supply/max170xx_battery
+CARE_HI=80 CARE_LO=40 CARE_CC=1000000 CARE_ILIM=3000000 CARE_DRAIN=100000
+care=
+care_set() {   # behaviour input-limit
+	[ "$care" = "$1$2" ] && return
+	echo "$CARE_CC" > $CH/constant_charge_current 2>/dev/null
+	echo "$2" > $CH/input_current_limit 2>/dev/null
+	echo "$1" > $CH/charge_behaviour 2>/dev/null
+	care=$1$2
+	echo "battery care: $1, input limit $(( $2 / 1000 )) mA (capacity $cap %)"
+}
+battery_care() {
+	read -r cap 2>/dev/null < $BAT/capacity || return
+	if [ -e /run/s8-docked ]; then
+		[ $cap -gt $CARE_HI ] && care_set inhibit-charge $CARE_ILIM || care_set ${care_mode:-auto} $CARE_ILIM
+	elif [ $cap -gt $CARE_HI ]; then
+		care_mode=inhibit-charge; care_set inhibit-charge $CARE_DRAIN
+	elif [ $cap -le $CARE_LO ]; then
+		care_mode=auto; care_set auto $CARE_ILIM
+	elif [ "$care_mode" = auto ] && [ $cap -lt $CARE_HI ]; then
+		care_set auto $CARE_ILIM          # charging from 40 % up to 80 %
+	else
+		care_mode=inhibit-charge; care_set inhibit-charge $CARE_ILIM
+	fi
+}
+
+apply() {   # MIF INT LITTLE BIG
+	echo "$1" > $P/mif_khz
+	echo "$2" > $P/int_khz
+	echo "$3" > $C/policy0/scaling_max_freq
+	echo "$4" > $C/policy4/scaling_max_freq
+}
+trap 'apply "${HIGH[@]}"; echo 3000000 > $CH/input_current_limit; echo auto > $CH/charge_behaviour; exit 0' TERM INT
+
+state= calm=0 tick=0 last=
+while :; do
+	read -r chg 2>/dev/null < $CHG; scr=on; [ -e /run/cheip-screen-off ] && scr=off
+	tick=$((tick + 1))
+	if [ "$chg$scr" != "$last" ] || [ $((tick % 5)) -eq 0 ]; then
+		tsp_mode
+		last=$chg$scr
+		battery_care
+		# cheip-helper cpu-apply writes its own caps: put ours back
+		if [ "$state" = low ]; then
+			read -r a < $C/policy0/scaling_max_freq; read -r b < $C/policy4/scaling_max_freq
+			[ "$a $b" = "${LOW[2]} ${LOW[3]}" ] || apply "${LOW[@]}"
+		fi
+	fi
+	# whole-system load and the busiest single core, from /proc/stat
+	load=0 core=0
+	while read -r c u n s i w q sq st _; do
+		case $c in cpu) k=all ;; cpu[0-9]*) k=${c#cpu} ;; *) break ;; esac
+		b=$((u + n + s + q + sq + st)) t=$((u + n + s + i + w + q + sq + st))
+		eval "ob=\${pb_$k:-0} ot=\${pt_$k:-0}"
+		if [ $ot -gt 0 ] && [ $((t - ot)) -gt 0 ]; then
+			l=$((100 * (b - ob) / (t - ot)))
+			if [ $k = all ]; then load=$l; elif [ $l -gt $core ]; then core=$l; fi
+		fi
+		eval "pb_$k=$b pt_$k=$t"
+	done < /proc/stat
+	# a camera streaming (its CSIS is runtime-active only then): the rear one
+	# at 12 MP drops frames on DMA errors with MIF 421
+	cam=no
+	for c in /sys/bus/platform/devices/12c[ab]0000.csis/power/runtime_status; do
+		[ "$(cat "$c" 2>/dev/null)" = active ] && cam=yes
+	done
+	if [ $scr = on ] || [ -e /run/s8-docked ] || [ $cam = yes ] || [ $load -ge $UP ] || [ $core -ge $CORE_UP ]; then
+		calm=0
+		[ "$state" = high ] || { apply "${HIGH[@]}"; state=high; echo "high (screen $scr, load $load%, busiest core $core%, docked: $([ -e /run/s8-docked ] && echo yes || echo no), camera: $cam)"; }
+	elif [ $load -ge $DOWN ] || [ $core -ge $CORE_DOWN ]; then
+		calm=0   # in between: stay where we are (no flapping around one threshold)
+	else
+		calm=$((calm + 2))
+		[ "$state" = low ] || [ $calm -lt $CALM -a -n "$state" ] || { apply "${LOW[@]}"; state=low; echo "low"; }
+	fi
+	sleep 2
+done

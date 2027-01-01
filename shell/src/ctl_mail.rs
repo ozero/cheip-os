@@ -392,7 +392,7 @@ fn open_msg(ui: &AppWindow, i: usize) {
                     }
                     g.set_r_body(m.text.clone().into());
                     g.set_r_html(m.html.is_some());
-                    let atts: Vec<MailAtt> = m.atts.iter().map(|a| MailAtt { name: a.name.clone().into(), size: size(a.data.len()).into() }).collect();
+                    let atts: Vec<MailAtt> = m.atts.iter().map(|a| MailAtt { name: a.name.clone().into(), size: size(a.data.len()).into(), vcf: a.name.to_lowercase().ends_with(".vcf") }).collect();
                     g.set_r_atts(ModelRc::new(VecModel::from(atts)));
                     V.with(|v| v.borrow_mut().msg = Some(m));
                 }
@@ -930,6 +930,12 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             save_att(&ui, i.max(0) as usize);
         }
     });
+    g.on_add_contacts(|i| {
+        let data = V.with(|v| v.borrow().msg.as_ref().and_then(|m| m.atts.get(i.max(0) as usize).map(|a| a.data.clone())));
+        if let Some(data) = data {
+            crate::ctl_comm::import_vcf_bytes(data);
+        }
+    });
     g.on_view_html(|| {
         if let Some(ui) = handle() {
             view_html(&ui);
@@ -1069,6 +1075,6 @@ pub fn preview_read(ui: &AppWindow) {
     g.set_r_body("Hi Eugenio,\n\nhere are the screenshots from the client app. The pins look right now and the clusters open where you tap.\n\nThe only thing left is the dark theme of the popup, the text is still black.\n\nThanks!\nFred".into());
     g.set_r_html(true);
     g.set_r_loading(false);
-    g.set_r_atts(ModelRc::new(VecModel::from(vec![MailAtt { name: "map-pins.png".into(), size: "412 KB".into() }, MailAtt { name: "popup-dark.png".into(), size: "388 KB".into() }])));
+    g.set_r_atts(ModelRc::new(VecModel::from(vec![MailAtt { name: "map-pins.png".into(), size: "412 KB".into(), vcf: false }, MailAtt { name: "popup-dark.png".into(), size: "388 KB".into(), vcf: false }])));
     g.set_reading(true);
 }

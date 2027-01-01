@@ -1,0 +1,54 @@
+From 38d07ca0b4a73d560eb095a5941f6ce36af74100 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 13:07:30 +0000
+Subject: [PATCH 58/81] dreamlte: mainline inmode layout, headset mic route
+
+---
+ arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts | 7 ++++++-
+ sound/soc/samsung/dream2lte.c                      | 5 +++++
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 44a9e2412..cf8a7856f 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -505,7 +505,12 @@ codec: audio-codec@0 {
+ 		CPVDD2-supply = <&codec_vdd_1v2>;
+ 		DCVDD-supply = <&codec_vdd_1v2>;
+ 
+-		cirrus,inmode = <0 2 2 0 2 2 0 0>;
++		/*
++		 * Mainline layout: 4 cells per input (AL AR BL BR), analogue modes only (0 diff,
++		 * 1 single-ended). The digital mics are chosen at run time (IN2L Mode, IN3);
++		 * the vendor value (0 2 2 0 2 2 0 0, its own layout) made the driver skip IN2.
++		 */
++		cirrus,inmode = <0 0 0 0 0 0 0 0>;
+ 		/* DMIC supplies as on the vendor kernel: IN2, IN3 from MICBIAS1 */
+ 		cirrus,dmic-ref = <0 1 1 0>;
+ 		cirrus,out-mono = <0 0 0 1 0 0>;
+diff --git a/sound/soc/samsung/dream2lte.c b/sound/soc/samsung/dream2lte.c
+index 84062b18c..6c6c0963d 100644
+--- a/sound/soc/samsung/dream2lte.c
++++ b/sound/soc/samsung/dream2lte.c
+@@ -71,6 +71,7 @@ static const struct snd_soc_dapm_widget dream2lte_widgets[] = {
+ 	SND_SOC_DAPM_SPK("Speaker", NULL),
+ 	SND_SOC_DAPM_MIC("Main Mic", NULL),
+ 	SND_SOC_DAPM_MIC("Sub Mic", NULL),
++	SND_SOC_DAPM_MIC("Headset Mic", NULL),
+ };
+ 
+ static const struct snd_soc_dapm_route dream2lte_routes[] = {
+@@ -83,6 +84,10 @@ static const struct snd_soc_dapm_route dream2lte_routes[] = {
+ 	{ "Sub Mic", NULL, "MICBIAS1B" },
+ 	{ "IN2ALN", NULL, "Sub Mic" },
+ 	{ "IN2ALP", NULL, "Sub Mic" },
++	/* the headset mic: IN1BL from MICBIAS2A (vendor routing) */
++	{ "Headset Mic", NULL, "MICBIAS2A" },
++	{ "IN1BLN", NULL, "Headset Mic" },
++	{ "IN1BLP", NULL, "Headset Mic" },
+ };
+ 
+ static const char * const dream2lte_outputs[] = { "Headphones", "Speaker" };
+-- 
+2.39.5
+

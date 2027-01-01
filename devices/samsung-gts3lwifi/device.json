@@ -1,0 +1,35 @@
+{
+  "name": "Samsung Galaxy Tab S3 (SM-T820 / SM-T825)",
+  "codename": "samsung-gts3lwifi",
+  "arch": "aarch64",
+  "pmos_device": "samsung-gts3lwifi",
+  "status": "port",
+  "tested": "0.6.46",
+  "maintainer": "vicentolabs",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "flashlight",
+    "waydroid",
+    "battery",
+    "charging",
+    "audio-playback"
+  ],
+  "missing": [
+    "s-pen",
+    "camera",
+    "microphone",
+    "sensors",
+    "rotation",
+    "suspend",
+    "modem",
+    "fingerprint"
+  ],
+  "install": "emmc",
+  "notes": "Qualcomm APQ8096 (SM-T820, Wi-Fi) / MSM8996 (SM-T825, LTE), Snapdragon 820, 4 GB RAM, Adreno 530 (freedreno, OpenGL ES 3.1), 2048x1536 9.7 in Super AMOLED (ams968hh01). One kernel and one rootfs cover both models; lk2nd picks the DTB by qcom,msm-id (291 SM-T820, 246 SM-T825). Kernel: mainline Linux 7.3.1 from wh1ter0z3/gts3lwifi-mainline (linux-postmarketos-qcom-msm8996 7.3.1-r33). Cheip OS uses OpenRC: gts3-firmware and gts3-bdaddr come from device-samsung-gts3lwifi-openrc, the remaining systemd helpers are covered by cheip-device-samsung-gts3lwifi. TESTED ON HARDWARE (SM-T825, 2026-12-27): boots to the Cheip OS shell on GPU (linuxkms-femtovg/skia-opengl, 2048x1536 60 Hz); Synaptics s5807 touch (rmi4) and W9019 pen digitizer register and respond, touch buttons work; Wi-Fi QCA6174 scans and connects (board.bin fallback via gts3-firmware); Bluetooth QCA6174 controller up (BlueZ); flashlight works; Waydroid runs F-Droid/Aurora (slow cold start while container unfreezes); battery/charging report via PMIC gauges; audio playback via ADSP. Scale SLINT_SCALE_FACTOR=2.5 tuned on hardware (5.69 auto = huge, 1.5 = too small); big cores pinned to performance governor by gts3-cpu-governor. Camera sensors (IMX258/S5K5E3) enumerate via libcamera simple pipeline but opening from the shell still times out on the CCI bus - not yet usable. Microphone capture routes are listed by ALSA but recording needs the GTS3 UCM profile - not yet working. Modem is off/experimental upstream. Wi-Fi, GPU, Venus, ADSP and SLPI firmware is not redistributable: gts3-firmware copies it from the tablet own partitions at boot. Port by vicentolabs with hardware testing on a real SM-T825.",
+  "soc": "Snapdragon 820 (APQ8096 / MSM8996)",
+  "ram": "4 GB"
+}

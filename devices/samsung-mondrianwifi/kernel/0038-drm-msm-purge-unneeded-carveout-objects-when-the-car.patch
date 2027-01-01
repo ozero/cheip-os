@@ -1,0 +1,98 @@
+From 605a28dab06f6918c99e59d8018335b602e34b11 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:07 +0100
+Subject: [PATCH 38/46] drm msm purge unneeded carveout objects when the
+ carveout is full
+
+Taken from MahanHD/postmarketos-amami patches/0117-drm-msm-purge-unneeded-carveout-objects-when-the-carveout-is-full.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/gpu/drm/msm/msm_drv.h          |  1 +
+ drivers/gpu/drm/msm/msm_gem.c          | 19 +++++++++++------
+ drivers/gpu/drm/msm/msm_gem_shrinker.c | 29 ++++++++++++++++++++++++++
+ 3 files changed, 43 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index c8afb1ea6..e8c239b83 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -274,6 +274,7 @@ int msm_ioctl_gem_submit(struct drm_device *dev, void *data,
+ unsigned long msm_gem_shrinker_shrink(struct drm_device *dev, unsigned long nr_to_scan);
+ #endif
+ 
++unsigned long msm_gem_purge_vram(struct drm_device *dev, unsigned long nr_to_scan);
+ int msm_gem_shrinker_init(struct drm_device *dev);
+ void msm_gem_shrinker_cleanup(struct drm_device *dev);
+ 
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index c774995e0..76d6897d7 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -156,12 +156,19 @@ static struct page **get_pages_vram(struct drm_gem_object *obj, int npages)
+ 	if (!p)
+ 		return ERR_PTR(-ENOMEM);
+ 
+-	spin_lock(&priv->vram.lock);
+-	ret = drm_mm_insert_node_generic(&priv->vram.mm, msm_obj->vram_node,
+-					 npages,
+-					 msm_gem_pgsize_align(obj->size) >> PAGE_SHIFT,
+-					 0, 0);
+-	spin_unlock(&priv->vram.lock);
++	/*
++	 * A full carveout can still hold objects userspace keeps in its cache
++	 * and has marked as not needed. Purge those, oldest first, before
++	 * giving up.
++	 */
++	do {
++		spin_lock(&priv->vram.lock);
++		ret = drm_mm_insert_node_generic(&priv->vram.mm, msm_obj->vram_node,
++						 npages,
++						 msm_gem_pgsize_align(obj->size) >> PAGE_SHIFT,
++						 0, 0);
++		spin_unlock(&priv->vram.lock);
++	} while (ret == -ENOSPC && msm_gem_purge_vram(obj->dev, npages));
+ 	if (ret) {
+ 		kvfree(p);
+ 		return ERR_PTR(ret);
+diff --git a/drivers/gpu/drm/msm/msm_gem_shrinker.c b/drivers/gpu/drm/msm/msm_gem_shrinker.c
+index 07ca4ddfe..bfc018ca9 100644
+--- a/drivers/gpu/drm/msm/msm_gem_shrinker.c
++++ b/drivers/gpu/drm/msm/msm_gem_shrinker.c
+@@ -57,6 +57,35 @@ purge(struct drm_gem_object *obj)
+ 	return true;
+ }
+ 
++static bool
++purge_vram(struct drm_gem_object *obj)
++{
++	if (!to_msm_bo(obj)->vram_node)
++		return false;
++
++	return purge(obj);
++}
++
++/**
++ * msm_gem_purge_vram - purge VRAM carveout objects marked as not needed
++ * @dev: the drm device
++ * @nr_to_scan: how many pages to free
++ *
++ * The shrinker only runs when the system is short of memory, which a full
++ * carveout is not, so get_pages_vram() calls this before it fails.
++ *
++ * Returns the number of pages freed.
++ */
++unsigned long
++msm_gem_purge_vram(struct drm_device *dev, unsigned long nr_to_scan)
++{
++	struct msm_drm_private *priv = dev->dev_private;
++	unsigned long remaining = 0;
++
++	return drm_gem_lru_scan(&priv->lru.dontneed, nr_to_scan, &remaining,
++				purge_vram);
++}
++
+ static bool
+ evict(struct drm_gem_object *obj)
+ {
+-- 
+2.56.1
+

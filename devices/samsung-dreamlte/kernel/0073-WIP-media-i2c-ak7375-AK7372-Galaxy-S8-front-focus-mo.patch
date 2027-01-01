@@ -1,0 +1,99 @@
+From ed306729741dd4b93a82915fb151216075033acd Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 12:06:18 +0000
+Subject: [PATCH 73/81] WIP: media: i2c: ak7375: AK7372 (Galaxy S8 front focus
+ motor); dts: dreamlte: front lens
+
+The AK7372 has the AK7345 register layout. A per-chip default position
+puts the S8 front lens at far focus (228, measured with a focus sweep)
+when it powers up.
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   | 11 +++++++++
+ drivers/media/i2c/ak7375.c                    | 24 ++++++++++++++++++-
+ 2 files changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index b54561e38..b34851b1a 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -973,6 +973,7 @@ front_camera: camera@35 {
+ 		vddd-supply = <&vt_dvdd>;
+ 		vddio-supply = <&vt_vddio>;
+ 		vif-supply = <&cam_vddio>;
++		lens-focus = <&front_lens>;
+ 		orientation = <0>;	/* front */
+ 		rotation = <270>;
+ 
+@@ -994,3 +995,13 @@ &csis1_in {
+ 	data-lanes = <1 2>;
+ 	remote-endpoint = <&front_camera_out>;
+ };
++
++/* front camera module: focus motor and calibration EEPROM */
++&hsi2c_28 {
++	front_lens: lens@c {
++		compatible = "asahi-kasei,ak7372";
++		reg = <0x0c>;
++		vdd-supply = <&vt_afvdd>;
++		vio-supply = <&vt_vddio>;
++	};
++};
+diff --git a/drivers/media/i2c/ak7375.c b/drivers/media/i2c/ak7375.c
+index 1ece5708b..5145893ab 100644
+--- a/drivers/media/i2c/ak7375.c
++++ b/drivers/media/i2c/ak7375.c
+@@ -36,6 +36,8 @@ struct ak73xx_chipdef {
+ 	 * I2C messages.
+ 	 */
+ 	u16 power_delay_us;
++	/* lens position after power-on (0 for most modules) */
++	u16 focus_default;
+ };
+ 
+ static const struct ak73xx_chipdef ak7345_cdef = {
+@@ -51,6 +53,25 @@ static const struct ak73xx_chipdef ak7345_cdef = {
+ 	.power_delay_us	= 20000,
+ };
+ 
++/*
++ * AK7372: same register layout as the AK7345 (9-bit position << 7, control
++ * register 0x02, no standby). Galaxy S8 front camera: position 228 is far
++ * focus (measured), Samsung starts it at 120.
++ */
++static const struct ak73xx_chipdef ak7372_cdef = {
++	.reg_position	= 0x0,
++	.reg_cont	= 0x2,
++	.shift_pos	= 7,
++	.mode_active	= 0x0,
++	.has_standby	= false,
++	.focus_pos_max	= 511,
++	.focus_steps	= 1,
++	.ctrl_steps	= 16,
++	.ctrl_delay_us	= 1000,
++	.power_delay_us	= 20000,
++	.focus_default	= 228,
++};
++
+ static const struct ak73xx_chipdef ak7375_cdef = {
+ 	.reg_position	= 0x0,
+ 	.reg_cont	= 0x2,
+@@ -165,7 +186,7 @@ static int ak7375_init_controls(struct ak7375_device *dev_vcm)
+ 	v4l2_ctrl_handler_init(hdl, 1);
+ 
+ 	dev_vcm->focus = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE,
+-		0, cdef->focus_pos_max, cdef->focus_steps, 0);
++		0, cdef->focus_pos_max, cdef->focus_steps, cdef->focus_default);
+ 
+ 	if (hdl->error)
+ 		dev_err(dev_vcm->sd.dev, "%s fail error: 0x%x\n",
+@@ -329,6 +350,7 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
+ 
+ static const struct of_device_id ak7375_of_table[] = {
+ 	{ .compatible = "asahi-kasei,ak7345", .data = &ak7345_cdef, },
++	{ .compatible = "asahi-kasei,ak7372", .data = &ak7372_cdef, },
+ 	{ .compatible = "asahi-kasei,ak7375", .data = &ak7375_cdef, },
+ 	{ /* sentinel */ }
+ };
+-- 
+2.39.5
+

@@ -1,0 +1,32 @@
+From 3fd2d86365318eb9cacd1759b6598ae070d5c811 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:03:15 +0100
+Subject: [PATCH 61/61] ARM: dts: qcom: mondrianwifi: enable the GPU
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts   | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 4391ab66c..e4c83871b 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -1157,6 +1157,14 @@ &gpu_smmu {
+ 			       0x0 0x20 0x0 0x1 0x81 0x0>;
+ };
+ 
++/*
++ * Render-only Adreno 330: the display stays on simpledrm (bootloader-set
++ * dual-DSI that MDP5 does not drive yet), so boot with msm.headless_gpu=1.
++ */
++&gpu {
++	status = "okay";
++};
++
+ /*
+  * Audio (work in progress, untested on this device):
+  * ADSP + APR, WCD9320 (Taiko) on the LPASS SLIMbus NGD. Follows the
+-- 
+2.56.1
+

@@ -1,0 +1,5 @@
+# video codec and cameras for the shell's user
+SUBSYSTEM=="video4linux", GROUP="video", MODE="0660"
+SUBSYSTEM=="media", GROUP="video", MODE="0660"
+# the factory Wi-Fi address, before NetworkManager sees the interface
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan*", DRIVERS=="brcmfmac", RUN+="/usr/libexec/s8/s8-mac wifi %k"

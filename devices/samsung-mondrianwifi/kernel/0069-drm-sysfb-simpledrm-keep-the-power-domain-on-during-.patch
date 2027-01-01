@@ -1,0 +1,34 @@
+From 0101bff17b443fdb8817eb5ff4a6d4fa8ea754a7 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:31:28 +0100
+Subject: [PATCH] drm/sysfb: simpledrm: keep the power domain on during system
+ sleep
+
+genpd powers off MDSS_GDSC in the noirq phase of s2idle, although simpledrm holds it. The display controller loses the setup of the bootloader and the panel shows no image after resume (SM-T320).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/sysfb/simpledrm.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 3e843ce7c..00d5eaf6a 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -994,6 +994,13 @@ static int simpledrm_probe(struct platform_device *pdev)
+ 	sysfb = &sdev->sysfb;
+ 	dev = &sysfb->dev;
+ 
++	/*
++	 * The firmware set up the display and nothing here can do it again.
++	 * Skip the system sleep callbacks, or the PM domain of the display
++	 * controller is powered off and scanout is gone after resume.
++	 */
++	dev_pm_syscore_device(&pdev->dev, true);
++
+ 	ret = drm_dev_register(dev, 0);
+ 	if (ret)
+ 		return ret;
+-- 
+2.56.1
+

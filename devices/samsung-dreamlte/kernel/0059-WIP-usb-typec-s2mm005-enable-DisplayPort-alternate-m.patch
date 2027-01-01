@@ -1,0 +1,314 @@
+From cd96ed7e07eee832e5125d9a99f5c90bb9040a7f Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 13:51:23 +0000
+Subject: [PATCH 59/81] WIP: usb: typec: s2mm005: enable DisplayPort alternate
+ mode, log the VDMs, pick the pin assignment
+
+---
+ drivers/usb/typec/s2mm005.c | 240 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 238 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/typec/s2mm005.c b/drivers/usb/typec/s2mm005.c
+index 69ef8f7a5..00b09410d 100644
+--- a/drivers/usb/typec/s2mm005.c
++++ b/drivers/usb/typec/s2mm005.c
+@@ -13,8 +13,15 @@
+  * with a USB PD charger, the negotiated voltage and current. The firmware
+  * requests a PDO by itself; like the vendor kernel, the driver then asks it
+  * for the fixed PDO with the most power up to 15 W (9 V at most, the lower
+- * voltage when two give the same power). Alternate modes and the firmware
+- * update of the vendor driver are not done.
++ * voltage when two give the same power).
++ *
++ * DisplayPort alternate mode is run by the firmware too: once the host
++ * allows it, the chip discovers the partner, enters the mode and sends the
++ * DP Configure by itself. The host only reads the VDMs the chip received
++ * and picks the pin assignment. HPD comes from the partner as DP Status
++ * Update and Attention VDMs. For now the driver only logs this; the lane
++ * muxes and the DP controller are not driven yet. The firmware update of
++ * the vendor driver is not done.
+  *
+  * Devices without the Rd pull-down on CC (common on cheap USB-C gadgets)
+  * are not seen by the chip. Writing "source" to the port_type attribute of
+@@ -31,7 +38,9 @@
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/usb/pd.h>
++#include <linux/usb/pd_vdo.h>
+ #include <linux/usb/role.h>
++#include <linux/usb/typec_dp.h>
+ #include <linux/usb/typec.h>
+ 
+ /* write 1: acknowledge the interrupt */
+@@ -41,6 +50,10 @@
+ #define S2MM005_CMD_PD			0x03
+ #define S2MM005_CMD_PD_SET_STATE	0x02
+ #define S2MM005_CMD_PD_SELECT_PDO	0x03
++#define S2MM005_CMD_PD_DP_PIN		0x30	/* + pin assignment mask */
++#define S2MM005_CMD_PD_ALT_START	0x31
++#define S2MM005_CMD_PD_CLEAR_DISCOVER	0x32
++#define S2MM005_CMD_PD_POWER_NEGO	0x42
+ /* function state, 4 bytes */
+ #define S2MM005_REG_FUNC_STATE		0x0020
+ #define S2MM005_FUNC_PD_STATE		GENMASK(7, 0)
+@@ -54,6 +67,29 @@
+ /* 32-bit word of the status with the PD message interrupts */
+ #define S2MM005_INT_MSG_WORD		4
+ #define S2MM005_INT_MSG_SRC_CAP		BIT(17)
++#define S2MM005_INT_VDM_WORD		5
++#define S2MM005_VDM_DISCOVER_ID		BIT(1)
++#define S2MM005_VDM_DISCOVER_SVIDS	BIT(2)
++#define S2MM005_VDM_DISCOVER_MODES	BIT(3)
++#define S2MM005_VDM_ENTER_MODE		BIT(4)
++#define S2MM005_VDM_EXIT_MODE		BIT(5)
++#define S2MM005_VDM_ATTENTION		BIT(6)
++#define S2MM005_VDM_DP_STATUS		BIT(16)
++#define S2MM005_VDM_DP_CONFIGURE	BIT(17)
++#define S2MM005_INT_AP_REQ_WORD		7
++#define S2MM005_AP_REQ_ALT_MODE		GENMASK(29, 28)
++
++/* VDMs received by the firmware: PD header, VDM header, then the VDOs */
++#define S2MM005_REG_RX_DISCOVER_ID	0x0520
++#define S2MM005_REG_RX_DISCOVER_SVIDS	0x0540
++#define S2MM005_REG_RX_DISCOVER_MODES	0x0560
++#define S2MM005_REG_RX_ENTER_MODE	0x0580
++#define S2MM005_REG_RX_ATTENTION	0x05c0
++#define S2MM005_REG_RX_DP_STATUS	0x0600
++#define S2MM005_REG_RX_DP_CONFIGURE	0x0620
++#define S2MM005_RX_VDM_LEN		32
++#define S2MM005_RX_VDM_HDR		1	/* in 32-bit words */
++#define S2MM005_RX_VDO1			2
+ /* PD request we sent: header word, then the RDO */
+ #define S2MM005_REG_TX_REQUEST		0x0240
+ /* source capabilities received: header word, then up to 7 PDOs */
+@@ -91,6 +127,12 @@ struct s2mm005 {
+ 	unsigned int pd_ma;
+ 	/* PDO we asked the firmware for since the charger was attached */
+ 	unsigned int pdo_selected;
++	/* DisplayPort alternate mode, as the partner reports it */
++	bool dp;
++	u32 dp_caps;
++	u8 dp_pin;		/* pin assignment sent to the firmware, 0 if none */
++	bool dp_configured;
++	u32 dp_status;
+ };
+ 
+ static int s2mm005_read(struct s2mm005 *s2mm, u16 reg, void *buf, u16 len)
+@@ -443,6 +485,182 @@ static const struct typec_operations s2mm005_ops = {
+ 	.port_type_set = s2mm005_port_type_set,
+ };
+ 
++static int s2mm005_cmd(struct s2mm005 *s2mm, u8 cmd, u8 arg, bool with_arg)
++{
++	u8 buf[] = { S2MM005_CMD_PD, cmd, arg };
++
++	return s2mm005_write(s2mm, S2MM005_REG_I2C_CMD, buf,
++			     with_arg ? 3 : 2);
++}
++
++/* allow the firmware to run alternate modes, as the vendor driver does */
++static void s2mm005_alt_start(struct s2mm005 *s2mm)
++{
++	int ret;
++
++	ret = s2mm005_cmd(s2mm, S2MM005_CMD_PD_ALT_START, 0, false);
++	if (!ret)
++		ret = s2mm005_cmd(s2mm, S2MM005_CMD_PD_POWER_NEGO, 0, false);
++	if (ret)
++		dev_err(s2mm->dev, "failed to enable alternate modes: %d\n", ret);
++}
++
++static int s2mm005_read_vdm(struct s2mm005 *s2mm, u16 reg,
++			    u32 vdm[S2MM005_RX_VDM_LEN / 4])
++{
++	__le32 raw[S2MM005_RX_VDM_LEN / 4];
++	int i, ret;
++
++	ret = s2mm005_read(s2mm, reg, raw, sizeof(raw));
++	if (ret) {
++		dev_err(s2mm->dev, "failed to read the VDM at %#06x: %d\n",
++			reg, ret);
++		return ret;
++	}
++	for (i = 0; i < ARRAY_SIZE(raw); i++)
++		vdm[i] = le32_to_cpu(raw[i]);
++
++	return 0;
++}
++
++static void s2mm005_dp_reset(struct s2mm005 *s2mm)
++{
++	if (s2mm->dp)
++		dev_info(s2mm->dev, "DisplayPort partner gone\n");
++	s2mm->dp = false;
++	s2mm->dp_caps = 0;
++	s2mm->dp_pin = 0;
++	s2mm->dp_configured = false;
++	s2mm->dp_status = 0;
++}
++
++/*
++ * Pin assignment for the partner, as the vendor driver picks it: with the
++ * multi-function preference (DP and USB together) D first, otherwise C (four
++ * DP lanes) first. Only C, D and E are taken: the others are legacy.
++ */
++static u8 s2mm005_dp_pick_pin(struct s2mm005 *s2mm)
++{
++	u8 pins = DP_CAP_PIN_ASSIGN_UFP_D(s2mm->dp_caps);
++	static const u8 normal[] = { BIT(DP_PIN_ASSIGN_C), BIT(DP_PIN_ASSIGN_E),
++				     BIT(DP_PIN_ASSIGN_D) };
++	static const u8 multi[] = { BIT(DP_PIN_ASSIGN_D), BIT(DP_PIN_ASSIGN_C),
++				    BIT(DP_PIN_ASSIGN_E) };
++	const u8 *order = (s2mm->dp_status & DP_STATUS_PREFER_MULTI_FUNC) ?
++			  multi : normal;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(normal); i++)
++		if (pins & order[i])
++			return order[i];
++
++	return 0;
++}
++
++static void s2mm005_dp_status(struct s2mm005 *s2mm, u16 reg, const char *what)
++{
++	u32 vdm[S2MM005_RX_VDM_LEN / 4];
++	u32 status;
++	u8 pin;
++
++	if (s2mm005_read_vdm(s2mm, reg, vdm))
++		return;
++	status = vdm[S2MM005_RX_VDO1];
++
++	dev_info(s2mm->dev,
++		 "DP %s: status %#x, connected %u, %s%s%s\n", what, status,
++		 (unsigned int)DP_STATUS_CONNECTION(status),
++		 (status & DP_STATUS_HPD_STATE) ? "HPD high" : "HPD low",
++		 (status & DP_STATUS_IRQ_HPD) ? ", IRQ_HPD" : "",
++		 (status & DP_STATUS_PREFER_MULTI_FUNC) ? ", wants USB too" : "");
++	s2mm->dp_status = status;
++
++	if (s2mm->dp_pin || !DP_STATUS_CONNECTION(status))
++		return;
++
++	pin = s2mm005_dp_pick_pin(s2mm);
++	if (!pin) {
++		dev_warn(s2mm->dev,
++			 "no usable DP pin assignment (partner caps %#x)\n",
++			 s2mm->dp_caps);
++		return;
++	}
++	if (s2mm005_cmd(s2mm, S2MM005_CMD_PD_DP_PIN, pin, true)) {
++		dev_err(s2mm->dev, "failed to select the DP pin assignment\n");
++		return;
++	}
++	s2mm->dp_pin = pin;
++	dev_info(s2mm->dev, "DP pin assignment %c requested\n",
++		 'A' + __ffs(pin));
++}
++
++/* the VDMs the firmware got, in the order the vendor driver takes them */
++static void s2mm005_vdm(struct s2mm005 *s2mm, u32 flags)
++{
++	u32 vdm[S2MM005_RX_VDM_LEN / 4];
++
++	dev_dbg(s2mm->dev, "VDM events %#010x\n", flags);
++
++	if ((flags & S2MM005_VDM_DISCOVER_ID) &&
++	    !s2mm005_read_vdm(s2mm, S2MM005_REG_RX_DISCOVER_ID, vdm)) {
++		s2mm005_dp_reset(s2mm);
++		dev_info(s2mm->dev, "partner %04x:%04x\n",
++			 (unsigned int)PD_IDH_VID(vdm[S2MM005_RX_VDO1]),
++			 (unsigned int)PD_PRODUCT_PID(vdm[S2MM005_RX_VDO1 + 2]));
++	}
++
++	if ((flags & S2MM005_VDM_DISCOVER_SVIDS) &&
++	    !s2mm005_read_vdm(s2mm, S2MM005_REG_RX_DISCOVER_SVIDS, vdm)) {
++		u16 svid0 = vdm[S2MM005_RX_VDO1] >> 16;
++		u16 svid1 = vdm[S2MM005_RX_VDO1] & 0xffff;
++
++		dev_info(s2mm->dev, "partner SVIDs %04x %04x\n", svid0, svid1);
++		if (svid0 == USB_TYPEC_DP_SID || svid1 == USB_TYPEC_DP_SID) {
++			s2mm->dp = true;
++			dev_info(s2mm->dev, "DisplayPort partner\n");
++		}
++	}
++
++	if ((flags & S2MM005_VDM_DISCOVER_MODES) &&
++	    !s2mm005_read_vdm(s2mm, S2MM005_REG_RX_DISCOVER_MODES, vdm)) {
++		if (s2mm->dp && PD_VDO_SVID_SVID0(vdm[S2MM005_RX_VDM_HDR]) ==
++				USB_TYPEC_DP_SID) {
++			s2mm->dp_caps = vdm[S2MM005_RX_VDO1];
++			dev_info(s2mm->dev,
++				 "DP caps %#x: pins %#x, %s\n", s2mm->dp_caps,
++				 (unsigned int)DP_CAP_PIN_ASSIGN_UFP_D(s2mm->dp_caps),
++				 (s2mm->dp_caps & DP_CAP_RECEPTACLE) ?
++				 "receptacle" : "plug");
++		}
++		s2mm005_cmd(s2mm, S2MM005_CMD_PD_CLEAR_DISCOVER, 0, false);
++	}
++
++	if ((flags & S2MM005_VDM_ENTER_MODE) &&
++	    !s2mm005_read_vdm(s2mm, S2MM005_REG_RX_ENTER_MODE, vdm))
++		dev_info(s2mm->dev, "enter mode %04x: %s\n",
++			 (unsigned int)PD_VDO_VID(vdm[S2MM005_RX_VDM_HDR]),
++			 PD_VDO_CMDT(vdm[S2MM005_RX_VDM_HDR]) == CMDT_RSP_ACK ?
++			 "ACK" : "NAK");
++
++	if (flags & S2MM005_VDM_EXIT_MODE)
++		dev_info(s2mm->dev, "exit mode\n");
++
++	if (flags & S2MM005_VDM_DP_STATUS)
++		s2mm005_dp_status(s2mm, S2MM005_REG_RX_DP_STATUS,
++				  "status update");
++
++	if ((flags & S2MM005_VDM_DP_CONFIGURE) &&
++	    !s2mm005_read_vdm(s2mm, S2MM005_REG_RX_DP_CONFIGURE, vdm)) {
++		s2mm->dp_configured = PD_VDO_CMDT(vdm[S2MM005_RX_VDM_HDR]) ==
++				      CMDT_RSP_ACK;
++		dev_info(s2mm->dev, "DP configure: %s\n",
++			 s2mm->dp_configured ? "ACK" : "NAK");
++	}
++
++	if (flags & S2MM005_VDM_ATTENTION)
++		s2mm005_dp_status(s2mm, S2MM005_REG_RX_ATTENTION, "attention");
++}
++
+ static irqreturn_t s2mm005_irq(int irq, void *data)
+ {
+ 	struct s2mm005 *s2mm = data;
+@@ -459,6 +677,22 @@ static irqreturn_t s2mm005_irq(int irq, void *data)
+ 		     S2MM005_INT_MSG_SRC_CAP))
+ 		s2mm005_src_caps(s2mm);
+ 
++	if (!ret) {
++		u32 vdm = le32_to_cpu(status[S2MM005_INT_VDM_WORD]);
++		u32 ap_req = le32_to_cpu(status[S2MM005_INT_AP_REQ_WORD]);
++
++		/* the firmware forgets it after a reset of the chip */
++		if (!FIELD_GET(S2MM005_AP_REQ_ALT_MODE, ap_req))
++			s2mm005_alt_start(s2mm);
++
++		mutex_lock(&s2mm->lock);
++		if (s2mm->role != USB_ROLE_HOST)
++			s2mm005_dp_reset(s2mm);
++		else if (vdm)
++			s2mm005_vdm(s2mm, vdm);
++		mutex_unlock(&s2mm->lock);
++	}
++
+ 	s2mm005_power_changed(s2mm);
+ 
+ 	return IRQ_HANDLED;
+@@ -559,6 +793,8 @@ static int s2mm005_probe(struct i2c_client *client)
+ 		return dev_err_probe(dev, PTR_ERR(s2mm->psy),
+ 				     "failed to register the power supply\n");
+ 
++	s2mm005_alt_start(s2mm);
++
+ 	/* the chip may already be attached: take its state before the IRQ */
+ 	s2mm005_update(s2mm);
+ 	if (s2mm->role == USB_ROLE_DEVICE)
+-- 
+2.39.5
+

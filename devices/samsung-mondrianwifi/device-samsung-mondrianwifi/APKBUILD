@@ -1,0 +1,54 @@
+# Reference: <https://postmarketos.org/devicepkg>
+pkgname=device-samsung-mondrianwifi
+pkgdesc="Samsung Galaxy Tab Pro 8.4 Wi-Fi"
+pkgver=1
+pkgrel=8
+url="https://postmarketos.org"
+license="MIT"
+arch="armv7"
+options="!check !archcheck"
+depends="
+	linux-postmarketos-qcom-msm8974
+	lk2nd-msm8974
+	mkbootimg
+	firmware-samsung-mondrianwifi
+	msm-firmware-loader
+	postmarketos-base
+	soc-qcom-msm8974
+"
+makedepends="devicepkg-dev"
+source="
+	deviceinfo
+	modules-initfs
+	20-mondrianwifi-gpu.files
+	61-mondrianwifi-accel.rules
+	ucm/mondrianwifi.conf
+	ucm/HiFi.conf
+"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+	# GPU firmware for the display driver, which now starts in the initramfs
+	install -Dm644 "$srcdir"/20-mondrianwifi-gpu.files \
+		"$pkgdir"/usr/share/mkinitfs/files/20-mondrianwifi-gpu.files
+	install -Dm644 "$srcdir"/61-mondrianwifi-accel.rules \
+		-t "$pkgdir"/usr/lib/udev/rules.d/
+	install -Dm644 "$srcdir"/mondrianwifi.conf "$srcdir"/HiFi.conf \
+		-t "$pkgdir"/usr/share/alsa/ucm2/Samsung/mondrianwifi/
+	mkdir -p "$pkgdir"/usr/share/alsa/ucm2/conf.d/msm8974
+	ln -s ../../Samsung/mondrianwifi/mondrianwifi.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/conf.d/msm8974/"Samsung Galaxy Tab Pro 8.4.conf"
+}
+
+sha512sums="
+22a865404adf09f6a424fed6b6c58217f5f29212253e739b2d61990c0fb27fcdfb3bac17ca2926501e7df9d96bf6677fe06ee95a5cf800a9d71fd98de54d3451  deviceinfo
+4fb0c98e579d4752ad216a81134186065b6c6187a107717d0768931cd8abc424d8971313c7f7c6fa587af7a64e1fe4b3e9685dfbbae816b15012646703656756  modules-initfs
+32dc37b6455e457572ac6a620909cafb2301b129d38c572702385106e859c4338bf9d1e6ac0821b0473c2652e8cb80c0b85434c00bc004dde26c2b3da319b04e  20-mondrianwifi-gpu.files
+74dc7a97772e9c57ddad4849e6c66c5a27a9cda50064db8f7a0180dcbf9e6760531d91cab9f213c74aec7bcf46beff962b1c12442a679f3de3668d83b1cbbaab  61-mondrianwifi-accel.rules
+f6b70f806077bfe9eb719583aff1544e851e1e07c850f99a0a428db0ead917dd6c0c4b60eae5d6e2d8e400b3da0a758d970db3c7c3dfd32294f4254b49367089  mondrianwifi.conf
+09335577564b0b69fa160bbc3d6b31a0421f909a49c7384b756c089ed34185e5f182090b02aea77396894d1a70e1d446bd04635f791ac0ea0aa55509b3dec0ce  HiFi.conf
+"

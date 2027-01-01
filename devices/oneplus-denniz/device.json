@@ -1,0 +1,38 @@
+{
+  "name": "OnePlus Nord 2 5G",
+  "codename": "oneplus-denniz",
+  "arch": "aarch64",
+  "pmos_device": "oneplus-denniz",
+  "status": "port",
+  "maintainer": "dehnda",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "usb-networking",
+    "charging",
+    "battery",
+    "wifi",
+    "suspend",
+    "bluetooth",
+    "audio-speaker",
+    "vibration",
+    "alert-slider",
+    "modem",
+    "mobile-data",
+    "sms",
+    "microphone"
+  ],
+  "missing": [
+    "calls",
+    "camera",
+    "proximity",
+    "ambient-light",
+    "nfc",
+    "microphone",
+    "headphone-jack"
+  ],
+  "install": "fastboot",
+  "notes": "MediaTek MT6893 (Dimensity 1200-AI), 8 GB RAM, 1080x2400 Samsung AMS643YE05 AMOLED, FAN53870 panel bias, FocalTech FT3518 touch, MT6360 charger, UFS. Bring-up state: mainline Linux 7.3.3 (tupo-not/linux 7.3.3-mt6893-infinix-x6710 + patches in kernel/) boots from the stock OnePlus bootloader with the stock signed dtbo still flashed. Display (DRM/KMS, fbcon, backlight), touch (FT3518 with I2C0 at 400 kHz and the vendor report protocol), GPU (Panfrost on Mali-G77 via the G57-compatible Mesa ID; Cheip shell uses the FemtoVG GPU renderer), USB NCM networking/SSH, MT6360 charging, the BQ28Z610 fuel gauge on I2C7, Wi-Fi (MT6635/connsys, wlan0) scans 2.4/5 GHz, associates to WPA2 networks, gets DHCP and passes Internet traffic after deep-sleep wake (patch 0018 restores the MTK WFDMA TX rings), and Bluetooth (hci0) works. s2idle suspend works with automatic sleep via cheip-sleep (RTC and PMIC power/volume wake; WiFi reconnects and passes traffic after resume; deep SoC suspend and WiFi WoW are not implemented). Speaker playback works through the two TFA9874 smart amps on I2S3; the boot script denniz-audio.start restores the I2S3 mixer routes and a 48 kHz S16_LE dmix lets system sounds, the shell player and the browser share hw:0,0. Microphone capture through the MT6359 codec (ADDA/UL1) is verified; earpiece/call/headset routing is not finished yet. The MD1 modem comes up through the CCCI/CCIF/DPMAIF/SCP stack (patch 0022): SIM registers, IPv4 mobile data passes DNS/TCP/ping and SMS send works; calls, ModemManager integration and boot-time modem automation remain. The AW8697 LRA haptic motor on I2C9 probes via a mainline aw8697 input driver and plays FF_RUMBLE effects. The alert slider is read from two MXM1120 Hall sensors on I2C9 (0x0c/0x0d) by a mainline polling driver that reports EV_ABS ABS_SND_PROFILE (SILENT/VIBRATE/RING) and pauses during s2idle. The MT6893 connsys NVRAM is staged by 90-denniz-nvram.sh from nvdata; the firmware blobs are extracted at boot from the stock super vendor logical partition by 90-denniz-connsys-firmware.sh (using make-dynpart-mappings and deviceinfo_super_partitions), with no vendor blobs committed and no local firmware package needed. A Cheip OS image is installed in userdata (nested GPT) with SSH over USB NCM at 172.16.42.1; the Cheip shell runs on the GPU. Because a single 22 MB boot image/8 MB XZ initramfs looped in LK, the device uses a split initramfs (deviceinfo_create_initfs_extra=true, gzip): a 16 MB boot.img with a 1.5 MB stage-1 initramfs plus initramfs-extra in the pmOS /boot partition. The front ambient-light/proximity sensor is a TCS3701 behind the MTK SCP sensor hub/NanoHub firmware, and the MN29005 rear ALS node in the dtbo has available_sensor=0 on this project, so ambient light/proximity still need sensor-hub work. Calls, headset audio, camera, NFC, deep suspend/WiFi WoW and installer/release integration remain."
+}

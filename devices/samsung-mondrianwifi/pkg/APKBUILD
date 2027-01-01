@@ -1,0 +1,41 @@
+# Device fixes for Cheip OS on the Samsung Galaxy Tab Pro 8.4 Wi-Fi (SM-T320)
+pkgname=cheip-device-samsung-mondrianwifi
+pkgver=0.1
+pkgrel=4
+pkgdesc="Cheip OS: Galaxy Tab Pro 8.4 (samsung-mondrianwifi) device fixes"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="alsa-utils cheip-shell openssh"
+options="!check"
+install="$pkgname.post-install"
+source="
+	60-cheip-mondrianwifi.conf
+	60-mondrianwifi-sound.conf
+	cheip-sleep
+	mondrianwifi-backlight.start
+	mondrianwifi-jack-watch
+	mondrianwifi-reboot.start
+	mondrianwifi-sound.start
+	shell.env
+"
+
+package() {
+	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
+	install -Dm755 "$srcdir"/mondrianwifi-jack-watch -t "$pkgdir"/usr/libexec/
+	install -Dm755 "$srcdir"/mondrianwifi-backlight.start "$srcdir"/mondrianwifi-reboot.start "$srcdir"/mondrianwifi-sound.start -t "$pkgdir"/etc/local.d/
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/60-cheip-mondrianwifi.conf -t "$pkgdir"/usr/lib/kernel-cmdline.d/
+	install -Dm644 "$srcdir"/60-mondrianwifi-sound.conf -t "$pkgdir"/etc/alsa/conf.d/
+}
+
+sha512sums="
+83a1deeace7769047a5ae0da0d73ee80af65ba777b2eb457f63a14d2838eba40826648fa63bf63fe07224262df24a7922f3f959c155008bfcdbe8412fe7176ce  60-cheip-mondrianwifi.conf
+a9e220a691d304ded1a8eea17fbdaf79c0dc9a933c0ef6eec51fdf11de07a27146f1e8eede86d83cbeaa26b8fe938df74cc3ee589ac334ac0d22cf9037e40675  60-mondrianwifi-sound.conf
+898deb8676e75ebb8556d49614158b3cb3016a74f5486b73a43ff82baa6f037cad75a4e424a0348a5299947dd84b849f40886512c1bf91bdae39d9fc9487ddd4  cheip-sleep
+1a986c21d778ad16f3aa0edb4067e7816566804c1fd3ccb3c5754b6d7099113d8557763d9ed94be857c7ca373f6bccfdc7291bd3b42b44f7799cf52d7943b1f5  mondrianwifi-backlight.start
+98a6ae9533ec0130ff173b5539486141e7ee996f0c15551acd209d1f40adf8f383912d0e9073dace0647dc7ea71911e8077fd56292b5f525ffd93e8db00dc4e2  mondrianwifi-jack-watch
+592a0267727eb49972af7ae26fd12557e0bb51a22edc144b10586896d6fbea09ab57feb9a346da186de85d16bddb20c66e0a4dfc72d8f5e9d79cfe7332e8974f  mondrianwifi-reboot.start
+11ed698f0cedfb02e790f10a1fa716b2f1890256227511caf797e8bab88e76764761a92cd1bba932d8a314927763cf48b13b132f101f602bfa74277bf0c9ce5f  mondrianwifi-sound.start
+84d1c6031a71eb5e7b41b33f1b1aa10e1b3d3cfb942da3bd78dc6419a48706fe9d70e5e5501a8eac5ba5a9e1321c1546a3e5399ce71133b6333648955ac4a6b7  shell.env
+"

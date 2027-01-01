@@ -1,0 +1,18 @@
+# Maintainer: vicentolabs <vicentolabs@users.noreply.github.com>
+# Device specific settings for the realme Pad RMP2103 (MT8786 / MT6768) on Cheip OS.
+# The aarch64 build of Cheip OS does not exist yet; this package carries the
+# differences of the tablet only (backlight, rotation, audio routing).
+pkgname=cheip-device-realme-rmp2103
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="realme Pad RMP2103 (MT8786): device specific settings for Cheip OS"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends=""
+makedepends=""
+source=""
+
+package() {
+	mkdir -p "$pkgdir/usr/share/cheip-device"
+	echo "realme-rmp2103" > "$pkgdir/usr/share/cheip-device/name"
+}

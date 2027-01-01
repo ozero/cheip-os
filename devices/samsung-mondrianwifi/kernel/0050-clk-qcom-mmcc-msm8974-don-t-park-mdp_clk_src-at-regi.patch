@@ -1,0 +1,59 @@
+From fe00a415cc5de8415f9926fb42e276e53e1f2d8e Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 21:31:58 +0100
+Subject: [PATCH] clk: qcom: mmcc-msm8974: don't park mdp_clk_src at
+ registration
+
+clk_rcg2_shared_ops parks the RCG on XO when it is registered. On boards
+where the bootloader leaves the display running (continuous splash) this
+drops the MDP core clock from 240 MHz to 19.2 MHz while scanout is still
+active, and the MDP underflows to a solid blue screen as soon as mmcc
+probes. Found by diffing the MMCC registers before and after loading the
+driver on the Samsung SM-T320 (CFG 0x504 -> 0x0 at 0x2044).
+
+Use clk_rcg2_shared_no_init_park_ops so the boot configuration is kept.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts    | 11 +++++++++++
+ drivers/clk/qcom/mmcc-msm8974.c                       |  2 +-
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index cb0b91827..409dcb18e 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -67,6 +67,17 @@ framebuffer@3200000 {
+ 			format = "r8g8b8";
+ 
+ 			interconnects = <&mmssnoc MNOC_MAS_MDP_PORT0 &bimc BIMC_SLV_EBI_CH0>;
++
++			/*
++			 * Hold the MDP clocks so their parents stay on: the GPU
++			 * SMMU enables and disables the shared MMSS GPLL0 vote at
++			 * probe, which otherwise stops mdp_clk_src for good.
++			 */
++			clocks = <&mmcc MDSS_AHB_CLK>,
++				 <&mmcc MDSS_AXI_CLK>,
++				 <&mmcc MDSS_MDP_CLK>,
++				 <&mmcc MDSS_VSYNC_CLK>;
++			power-domains = <&mmcc MDSS_GDSC>;
+ 		};
+ 	};
+ 
+diff --git a/drivers/clk/qcom/mmcc-msm8974.c b/drivers/clk/qcom/mmcc-msm8974.c
+index 86ceccf0c..a84a0860c 100644
+--- a/drivers/clk/qcom/mmcc-msm8974.c
++++ b/drivers/clk/qcom/mmcc-msm8974.c
+@@ -486,7 +486,7 @@ static struct clk_rcg2 mdp_clk_src = {
+ 		.name = "mdp_clk_src",
+ 		.parent_data = mmcc_xo_mmpll0_dsi_hdmi_gpll0,
+ 		.num_parents = ARRAY_SIZE(mmcc_xo_mmpll0_dsi_hdmi_gpll0),
+-		.ops = &clk_rcg2_shared_ops,
++		.ops = &clk_rcg2_shared_no_init_park_ops,
+ 	},
+ };
+ 
+-- 
+2.56.1
+

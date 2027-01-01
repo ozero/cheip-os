@@ -1,0 +1,54 @@
+From b14e78d5433bd224fcebcd72465f5a972d507f62 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:07 +0100
+Subject: [PATCH 36/46] drm msm never evict a vram carveout object
+
+Taken from MahanHD/postmarketos-amami patches/0113-drm-msm-never-evict-a-vram-carveout-object.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/gpu/drm/msm/msm_gem.c | 10 +++++++++-
+ drivers/gpu/drm/msm/msm_gem.h |  6 +++++-
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index 0f127c711..c774995e0 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -102,7 +102,15 @@ static void update_lru_active(struct drm_gem_object *obj)
+ 	if (msm_obj->pin_count) {
+ 		drm_gem_lru_move_tail_locked(&priv->lru.pinned, obj);
+ 	} else if (msm_obj->madv == MSM_MADV_WILLNEED) {
+-		drm_gem_lru_move_tail_locked(&priv->lru.willneed, obj);
++		/*
++		 * A carveout object cannot be evicted, so keep it off the list
++		 * the shrinker counts as reclaimable. It can still be purged
++		 * once it is DONTNEED.
++		 */
++		if (!msm_obj->vram_node)
++			drm_gem_lru_move_tail_locked(&priv->lru.willneed, obj);
++		else
++			drm_gem_lru_move_tail_locked(&priv->lru.pinned, obj);
+ 	} else {
+ 		GEM_WARN_ON(msm_obj->madv != MSM_MADV_DONTNEED);
+ 
+diff --git a/drivers/gpu/drm/msm/msm_gem.h b/drivers/gpu/drm/msm/msm_gem.h
+index b1f86e594..0acde68dc 100644
+--- a/drivers/gpu/drm/msm/msm_gem.h
++++ b/drivers/gpu/drm/msm/msm_gem.h
+@@ -269,9 +269,13 @@ static inline bool is_vunmapable(struct msm_gem_object *msm_obj)
+ 	return (msm_obj->vmap_count == 0) && msm_obj->vaddr;
+ }
+ 
++/*
++ * A VRAM carveout object has no shmem file to swap its pages out to:
++ * evicting it hands its range back to the carveout and loses the contents.
++ */
+ static inline bool is_unevictable(struct msm_gem_object *msm_obj)
+ {
+-	return is_unpurgeable(msm_obj) || msm_obj->vaddr;
++	return is_unpurgeable(msm_obj) || msm_obj->vaddr || msm_obj->vram_node;
+ }
+ 
+ void msm_gem_purge(struct drm_gem_object *obj);
+-- 
+2.56.1
+

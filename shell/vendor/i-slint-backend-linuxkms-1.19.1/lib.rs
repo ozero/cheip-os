@@ -76,6 +76,8 @@ mod renderer {
 
     use crate::fullscreenwindowadapter::FullscreenRenderer;
 
+    mod frame_stats;
+
     #[cfg(enable_skia)]
     pub mod skia;
 

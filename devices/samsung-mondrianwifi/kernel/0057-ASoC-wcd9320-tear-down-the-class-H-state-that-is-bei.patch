@@ -1,0 +1,33 @@
+From 403e4f3036f30e0d26b5d9615116630148b459f4 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 19:09:15 +0100
+Subject: [PATCH 57/59] ASoC: wcd9320: tear down the class-H state that is
+ being left
+
+On POST_PA the state machine dispatched on the new state (IDLE), which
+has no handler, so the lineout NCP and buck were never switched off and
+every playback after the first one stayed silent. Dispatch on the
+current state instead.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9320/wcd-clsh.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/codecs/wcd9320/wcd-clsh.c b/sound/soc/codecs/wcd9320/wcd-clsh.c
+index ae44594a0..25e0ab6b4 100755
+--- a/sound/soc/codecs/wcd9320/wcd-clsh.c
++++ b/sound/soc/codecs/wcd9320/wcd-clsh.c
+@@ -314,7 +314,8 @@ int wcd_clsh_ctrl_set_state(struct wcd_clsh_ctrl *ctrl,
+ 		_wcd_clsh_ctrl_set_state(ctrl, nstate, true);
+ 		break;
+ 	case WCD_CLSH_EVENT_POST_PA:
+-		_wcd_clsh_ctrl_set_state(ctrl, nstate, false);
++		/* tear down the state we are leaving, not the (idle) new one */
++		_wcd_clsh_ctrl_set_state(ctrl, ctrl->state, false);
+ 		break;
+ 	}
+ 
+-- 
+2.56.1
+

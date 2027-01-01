@@ -1,0 +1,627 @@
+From 6c9df9a782f2c475148d58d5e1748719b04fb031 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 13:56:54 +0000
+Subject: [PATCH 60/81] WIP: drm/exynos: Exynos8895 DisplayPort TX bring-up
+ (power, PHY, AUX from debugfs)
+
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   |   7 +
+ arch/arm64/boot/dts/exynos/exynos8895.dtsi    |  11 +
+ drivers/gpu/drm/exynos/Kconfig                |  10 +
+ drivers/gpu/drm/exynos/Makefile               |   2 +
+ drivers/gpu/drm/exynos/exynos8895_dp.c        | 532 ++++++++++++++++++
+ 5 files changed, 562 insertions(+)
+ create mode 100644 drivers/gpu/drm/exynos/exynos8895_dp.c
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index cf8a7856f..960725a32 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -552,6 +552,13 @@ &usi12 {
+ 	status = "okay";
+ };
+ 
++&dp {
++	/* the analog SBU-AUX switch (enable, SBU1/SBU2) */
++	aux-enable-gpios = <&gpi1 3 GPIO_ACTIVE_LOW>;
++	aux-select-gpios = <&gpe7 5 GPIO_ACTIVE_HIGH>;
++	status = "okay";
++};
++
+ &hsi2c_30 {
+ 	clock-frequency = <400000>;
+ 
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895.dtsi b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+index d066c7269..25b8245bb 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos8895.dtsi
+@@ -1749,6 +1749,17 @@ pinctrl_fsys0: pinctrl@11050000 {
+ 			interrupts = <GIC_SPI 335 IRQ_TYPE_LEVEL_HIGH>;
+ 		};
+ 
++		dp: displayport@11090000 {
++			compatible = "samsung,exynos8895-dp";
++			reg = <0x11090000 0x10000>;
++			interrupts = <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&cmu_fsys0 CLK_GOUT_FSYS0_DP_LINK_I_PCLK>,
++				 <&cmu_fsys0 CLK_GOUT_FSYS0_DP_LINK_I_GTC_EXT_CLK>;
++			clock-names = "pclk", "gtc";
++			samsung,pmu-syscon = <&pmu_system_controller>;
++			status = "disabled";
++		};
++
+ 		ufs: ufs@11120000 {
+ 			compatible = "samsung,exynos8895-ufs";
+ 			reg = <0x11120000 0x200>,
+diff --git a/drivers/gpu/drm/exynos/Kconfig b/drivers/gpu/drm/exynos/Kconfig
+index add0e09e8..db513f7e8 100644
+--- a/drivers/gpu/drm/exynos/Kconfig
++++ b/drivers/gpu/drm/exynos/Kconfig
+@@ -30,6 +30,16 @@ config DRM_EXYNOS5433_DECON
+ 	help
+ 	  Choose this option if you want to use Exynos5433 DECON for DRM.
+ 
++config DRM_EXYNOS8895_DP
++	tristate "DisplayPort transmitter on Exynos8895 (bring-up)"
++	depends on ARCH_EXYNOS || COMPILE_TEST
++	select DRM_DISPLAY_DP_HELPER
++	select DRM_DISPLAY_HELPER
++	select MFD_SYSCON
++	help
++	  The DP TX of the Exynos8895 (USB-C DisplayPort on the Galaxy S8).
++	  For now only the power, the PHY and the AUX channel, from debugfs.
++
+ config DRM_EXYNOS8895_DECON
+ 	bool "DECON-F on Exynos8895"
+ 	depends on BACKLIGHT_CLASS_DEVICE=y || BACKLIGHT_CLASS_DEVICE=DRM_EXYNOS
+diff --git a/drivers/gpu/drm/exynos/Makefile b/drivers/gpu/drm/exynos/Makefile
+index 6cefad036..e6265cc58 100644
+--- a/drivers/gpu/drm/exynos/Makefile
++++ b/drivers/gpu/drm/exynos/Makefile
+@@ -26,3 +26,5 @@ exynosdrm-$(CONFIG_DRM_EXYNOS_GSC)	+= exynos_drm_gsc.o
+ exynosdrm-$(CONFIG_DRM_EXYNOS_MIC)     += exynos_drm_mic.o
+ 
+ obj-$(CONFIG_DRM_EXYNOS)		+= exynosdrm.o
++
++obj-$(CONFIG_DRM_EXYNOS8895_DP)	+= exynos8895_dp.o
+diff --git a/drivers/gpu/drm/exynos/exynos8895_dp.c b/drivers/gpu/drm/exynos/exynos8895_dp.c
+new file mode 100644
+index 000000000..d324b02f1
+--- /dev/null
++++ b/drivers/gpu/drm/exynos/exynos8895_dp.c
+@@ -0,0 +1,532 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Exynos8895 DisplayPort transmitter (bring-up)
++ *
++ * The DP TX of the Exynos8895 is a newer Samsung DP block than the
++ * analogix one: its link, AUX and PHY registers are elsewhere. The PHY is
++ * inside the block, the PMU only isolates it. On the Galaxy S8 the link
++ * goes out through the USB-C connector in DisplayPort alternate mode; the
++ * S2MM005 runs the alternate mode and the AUX channel reaches the SBU pins
++ * through an analog switch with two GPIOs (enable and orientation).
++ *
++ * This first step only powers the block, brings up the PHY the way the
++ * vendor kernel does (displayport_reg_init) and runs AUX transfers, all
++ * by hand from debugfs:
++ *
++ *   echo 1 > /sys/kernel/debug/exynos8895-dp/power   power on, PHY PLL lock
++ *   cat /sys/kernel/debug/exynos8895-dp/dpcd          DPCD 0x000..0x00f
++ *   echo 0 > /sys/kernel/debug/exynos8895-dp/power
++ *
++ * "lanes" (4, or 2 for pin assignment D) and "flip" (cable orientation)
++ * set the lanes and the AUX switch for the next power on. Nothing touches
++ * the hardware until "power" is written.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/clk.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <drm/display/drm_dp_helper.h>
++
++#define DP_FUNCTION_EN_1		0x0018
++#define DP_FUNCTION_EN_2		0x001c
++#define DP_FUNCTION_EN_4		0x0024
++#define DP_SW_RESET			0x0100
++#define DP_SW_RESET_TX			BIT(0)
++#define DP_LANE_MAP			0x035c
++#define DP_COMMON_INT_STATUS_2		0x03c8
++#define DP_COMMON_INT_STATUS_4		0x03d0
++#define DP_INT_STATUS			0x03dc
++#define DP_COMMON_INT_MASK_4		0x03ec
++#define DP_INT_STATUS_MASK_1		0x03f8
++
++#define DP_PHY_CMN_CTL_RBR		0x0800	/* _9 .. _0 */
++#define DP_PHY_CMN_CTL_HBR		0x0840
++#define DP_PHY_CMN_CTL_HBR2		0x086c
++#define DP_PHY_ENABLE			0x0900
++#define DP_PHY_ENABLE_CMN		0xf0	/* AUX, BGR, BIAS, PLL */
++#define DP_PHY_RESETN			0x0904
++#define DP_PHY_RESETN_CMN_PHY		BIT(5)
++#define DP_PHY_RESETN_CMN_INIT		BIT(4)
++#define DP_PHY_CMN_CTL			0x0910
++#define DP_PHY_LANE_CTL(n)		(0x0940 + (n) * 4)
++#define DP_PHY_LOCK_MON			0x0950
++#define DP_PHY_PLL_LOCK_DONE		BIT(0)
++#define DP_PHY_LANE_SFR_CTL_MODE	0x0980
++#define DP_PHY_LANE01_EMPHASIS		0x0984
++#define DP_PHY_LANE23_EMPHASIS		0x0988
++#define DP_PHY_LANE_AMPLITUDE(n)	(0x098c + (n) * 4)
++#define DP_PHY_LINK_CLK_SEL		0x09a0
++#define DP_PHY_LINK_CLK_MODE		BIT(0)
++#define DP_PHY_LS_CLK_STATUS		GENMASK(5, 2)
++
++/* PHY lane bits in DP_PHY_ENABLE and DP_PHY_RESETN: lane 0 is bit 3 */
++#define DP_PHY_LANE(n)			BIT(3 - (n))
++
++#define DP_AUX_MISC_CTRL_1		0x3004
++#define DP_AUX_TIMEOUT			GENMASK(7, 6)
++#define DP_AUX_TIMEOUT_1800US		3
++#define DP_AUX_DEFER_CTRL		0x3010
++#define DP_AUX_DEFER_EN			BIT(7)
++#define DP_AUX_REQ_ADDR			0x3030
++#define DP_AUX_REQ_LENGTH		GENMASK(29, 24)
++#define DP_AUX_REQ_COMM			GENMASK(23, 20)
++#define DP_AUX_REQ_ADDRESS		GENMASK(19, 0)
++#define DP_AUX_REQ_OP_EN		0x3040
++#define DP_AUX_BUF_CLR			BIT(7)
++#define DP_AUX_ADDR_ONLY		BIT(6)
++#define DP_AUX_OP_EN			BIT(4)
++#define DP_AUX_STATUS_0			0x3044
++#define DP_AUX_STATUS			GENMASK(3, 0)
++#define DP_AUX_STATUS_1			0x3048
++#define DP_AUX_STATUS_2			0x304c
++#define DP_AUX_RX_COMM			GENMASK(3, 0)
++#define DP_AUX_STATUS_3			0x3050
++#define DP_AUX_BUF_DATA_COUNT		GENMASK(5, 0)
++#define DP_AUX_READ_ERROR_CTRL		0x3054
++#define DP_AUX_ERROR_CLR		BIT(0)
++#define DP_AUX_SEND_DATA		0x3100
++#define DP_AUX_RECEIVED_DATA		0x3200
++#define DP_AUX_BUF_LEN			16
++
++/* PMU: isolation of the DP PHY */
++#define EXYNOS8895_DP_PHY_ISO		0x072c
++#define EXYNOS8895_DP_PHY_ISO_BYPASS	BIT(0)
++
++/* PHY common settings of the vendor kernel, _9 first */
++static const u32 dp_phy_cmn_rbr[] = {
++	0x00000000, 0x01918888, 0x88063202, 0x00c48829, 0xbac00080,
++	0xc00044f6, 0x25852400, 0x20653372, 0x88448720, 0x5b113e41,
++};
++static const u32 dp_phy_cmn_hbr[] = {
++	0x00000000, 0x01918888, 0x88061f62, 0x00c48829, 0xbac00080,
++	0xc00044f6, 0x25852400, 0x20653372, 0x88448810, 0x681468c1,
++};
++static const u32 dp_phy_cmn_hbr2[] = {
++	0x00000000, 0x01918888, 0x88061f62, 0x00c48829, 0xbac00080,
++	0xc00044f6, 0x25852400, 0x20653372, 0x88448810, 0x680468c1,
++};
++static const u32 dp_phy_cmn[] = {
++	0x00000000, 0x01918888, 0x88060002, 0x00c48829, 0xbac00080,
++	0xc00044f6, 0x25852400, 0x20653372, 0x88448810, 0x680468c1,
++};
++
++struct exynos8895_dp {
++	struct device *dev;
++	void __iomem *regs;
++	struct regmap *pmu;
++	struct clk_bulk_data clks[2];
++	struct gpio_desc *aux_en;
++	struct gpio_desc *aux_sel;
++	struct drm_dp_aux aux;
++	struct dentry *debugfs;
++	/* protects the state below */
++	struct mutex lock;
++	bool powered;
++	bool locked;		/* PHY PLL locked at the last power on */
++	unsigned int lanes;	/* 4: pin C/E, 2: pin D */
++	bool flip;		/* reversed cable */
++};
++
++static void dp_write(struct exynos8895_dp *dp, u32 reg, u32 val)
++{
++	writel(val, dp->regs + reg);
++}
++
++static u32 dp_read(struct exynos8895_dp *dp, u32 reg)
++{
++	return readl(dp->regs + reg);
++}
++
++static void dp_update(struct exynos8895_dp *dp, u32 reg, u32 mask, u32 val)
++{
++	dp_write(dp, reg, (dp_read(dp, reg) & ~mask) | (val & mask));
++}
++
++static void dp_write_table(struct exynos8895_dp *dp, u32 reg,
++			   const u32 *table, unsigned int n)
++{
++	unsigned int i;
++
++	for (i = 0; i < n; i++)
++		dp_write(dp, reg + i * 4, table[i]);
++}
++
++/*
++ * The PHY lanes in use: all four for pin C/E, for pin D the pair on the
++ * side the cable leaves free for USB, as the vendor kernel does
++ * (dp_sw_sel set for the normal orientation).
++ */
++static u32 dp_phy_lanes(struct exynos8895_dp *dp)
++{
++	if (dp->lanes == 4)
++		return DP_PHY_LANE(0) | DP_PHY_LANE(1) | DP_PHY_LANE(2) |
++		       DP_PHY_LANE(3);
++	return dp->flip ? DP_PHY_LANE(2) | DP_PHY_LANE(3) :
++			  DP_PHY_LANE(0) | DP_PHY_LANE(1);
++}
++
++static void dp_hw_init(struct exynos8895_dp *dp)
++{
++	u32 lanes = dp_phy_lanes(dp);
++	u32 val;
++	int i, ret;
++
++	dp_update(dp, DP_SW_RESET, DP_SW_RESET_TX, DP_SW_RESET_TX);
++	ret = readl_poll_timeout_atomic(dp->regs + DP_SW_RESET, val,
++					!(val & DP_SW_RESET_TX), 1, 100);
++	if (ret)
++		dev_warn(dp->dev, "software reset does not end\n");
++
++	dp_write_table(dp, DP_PHY_CMN_CTL_RBR, dp_phy_cmn_rbr,
++		       ARRAY_SIZE(dp_phy_cmn_rbr));
++	dp_write_table(dp, DP_PHY_CMN_CTL_HBR, dp_phy_cmn_hbr,
++		       ARRAY_SIZE(dp_phy_cmn_hbr));
++	dp_write_table(dp, DP_PHY_CMN_CTL_HBR2, dp_phy_cmn_hbr2,
++		       ARRAY_SIZE(dp_phy_cmn_hbr2));
++	dp_write_table(dp, DP_PHY_CMN_CTL, dp_phy_cmn, ARRAY_SIZE(dp_phy_cmn));
++	for (i = 0; i < 4; i++) {
++		dp_write(dp, DP_PHY_LANE_CTL(i), 0x01040008);
++		dp_write(dp, DP_PHY_LANE_AMPLITUDE(i), 0x05030100);
++	}
++	dp_write(dp, DP_PHY_LANE01_EMPHASIS, 0x05ad05ad);
++	dp_write(dp, DP_PHY_LANE23_EMPHASIS, 0x05ad05ad);
++	/* common, emphasis and amplitude of all lanes from the registers */
++	dp_update(dp, DP_PHY_LANE_SFR_CTL_MODE, 0x1ff, 0x1ff);
++
++	dp_write(dp, DP_PHY_ENABLE, DP_PHY_ENABLE_CMN | lanes);
++	udelay(110);
++	dp_update(dp, DP_PHY_RESETN, DP_PHY_RESETN_CMN_INIT,
++		  DP_PHY_RESETN_CMN_INIT);
++	udelay(22);
++	dp_update(dp, DP_PHY_RESETN, DP_PHY_RESETN_CMN_PHY,
++		  DP_PHY_RESETN_CMN_PHY);
++	ret = readl_poll_timeout_atomic(dp->regs + DP_PHY_LOCK_MON, val,
++					val & DP_PHY_PLL_LOCK_DONE, 1, 1000);
++	dp->locked = !ret;
++	udelay(165);
++	dp_update(dp, DP_PHY_RESETN, lanes, lanes);
++
++	/* video stream 0, AUX, SERDES FIFO and link clock; no audio, HDCP */
++	dp_write(dp, DP_FUNCTION_EN_1, 0x9c);
++	dp_write(dp, DP_FUNCTION_EN_2, 0xf8);
++	dp_write(dp, DP_FUNCTION_EN_4, 0x01);
++
++	/* no interrupts for now */
++	dp_write(dp, DP_INT_STATUS, ~0);
++	dp_write(dp, DP_COMMON_INT_STATUS_2, ~0);
++	dp_write(dp, DP_COMMON_INT_STATUS_4, ~0);
++	dp_write(dp, DP_COMMON_INT_MASK_4, 0);
++	dp_write(dp, DP_INT_STATUS_MASK_1, 0);
++
++	/* logical lane n to PHY lane: straight, or mirrored when flipped */
++	dp_write(dp, DP_LANE_MAP, dp->flip ? 0x1b : 0xe4);
++}
++
++static void dp_hw_off(struct exynos8895_dp *dp)
++{
++	u32 val;
++
++	dp_update(dp, DP_PHY_LINK_CLK_SEL, DP_PHY_LINK_CLK_MODE,
++		  DP_PHY_LINK_CLK_MODE);
++	if (readl_poll_timeout_atomic(dp->regs + DP_PHY_LINK_CLK_SEL, val,
++				      (val & DP_PHY_LS_CLK_STATUS) ==
++				      DP_PHY_LS_CLK_STATUS, 1, 100))
++		dev_dbg(dp->dev, "link clock does not switch\n");
++	dp_write(dp, DP_PHY_RESETN, 0);
++	dp_write(dp, DP_PHY_ENABLE, 0);
++	dp_update(dp, DP_PHY_LINK_CLK_SEL, DP_PHY_LINK_CLK_MODE, 0);
++}
++
++static int dp_power_on(struct exynos8895_dp *dp)
++{
++	int ret;
++
++	if (dp->powered)
++		return 0;
++
++	ret = clk_bulk_prepare_enable(ARRAY_SIZE(dp->clks), dp->clks);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(dp->pmu, EXYNOS8895_DP_PHY_ISO,
++				 EXYNOS8895_DP_PHY_ISO_BYPASS,
++				 EXYNOS8895_DP_PHY_ISO_BYPASS);
++	if (ret) {
++		clk_bulk_disable_unprepare(ARRAY_SIZE(dp->clks), dp->clks);
++		return ret;
++	}
++
++	dp_hw_init(dp);
++	dp->powered = true;
++
++	gpiod_set_value_cansleep(dp->aux_sel, dp->flip);
++	gpiod_set_value_cansleep(dp->aux_en, 1);
++
++	dev_info(dp->dev, "on: %u lanes%s, PHY PLL %s\n", dp->lanes,
++		 dp->flip ? ", flipped" : "",
++		 dp->locked ? "locked" : "NOT locked");
++
++	return 0;
++}
++
++static void dp_power_off(struct exynos8895_dp *dp)
++{
++	if (!dp->powered)
++		return;
++
++	gpiod_set_value_cansleep(dp->aux_en, 0);
++	dp_hw_off(dp);
++	regmap_update_bits(dp->pmu, EXYNOS8895_DP_PHY_ISO,
++			   EXYNOS8895_DP_PHY_ISO_BYPASS, 0);
++	clk_bulk_disable_unprepare(ARRAY_SIZE(dp->clks), dp->clks);
++	dp->powered = false;
++	dev_info(dp->dev, "off\n");
++}
++
++static ssize_t dp_aux_transfer(struct drm_dp_aux *aux,
++			       struct drm_dp_aux_msg *msg)
++{
++	struct exynos8895_dp *dp = container_of(aux, struct exynos8895_dp, aux);
++	u8 comm = msg->request & ~DP_AUX_I2C_WRITE_STATUS_UPDATE;
++	bool read = comm & DP_AUX_I2C_READ;
++	u8 *buf = msg->buffer;
++	u32 val, st0, st1, rx;
++	size_t i, n;
++	int ret;
++
++	if (msg->size > DP_AUX_BUF_LEN)
++		return -E2BIG;
++
++	guard(mutex)(&dp->lock);
++	if (!dp->powered)
++		return -ENODEV;
++
++	dp_update(dp, DP_AUX_REQ_OP_EN, DP_AUX_BUF_CLR, DP_AUX_BUF_CLR);
++	dp_update(dp, DP_AUX_READ_ERROR_CTRL, DP_AUX_ERROR_CLR,
++		  DP_AUX_ERROR_CLR);
++	dp_update(dp, DP_AUX_DEFER_CTRL, DP_AUX_DEFER_EN, DP_AUX_DEFER_EN);
++	dp_update(dp, DP_AUX_MISC_CTRL_1, DP_AUX_TIMEOUT,
++		  FIELD_PREP(DP_AUX_TIMEOUT, DP_AUX_TIMEOUT_1800US));
++
++	dp_write(dp, DP_AUX_REQ_ADDR,
++		 FIELD_PREP(DP_AUX_REQ_LENGTH, msg->size ? msg->size - 1 : 0) |
++		 FIELD_PREP(DP_AUX_REQ_COMM, comm) |
++		 FIELD_PREP(DP_AUX_REQ_ADDRESS, msg->address));
++
++	if (!read)
++		for (i = 0; i < msg->size; i += 4) {
++			u32 word = 0;
++
++			for (n = 0; n < 4 && i + n < msg->size; n++)
++				word |= buf[i + n] << (n * 8);
++			dp_write(dp, DP_AUX_SEND_DATA + i, word);
++		}
++
++	dp_update(dp, DP_AUX_REQ_OP_EN, DP_AUX_ADDR_ONLY,
++		  msg->size ? 0 : DP_AUX_ADDR_ONLY);
++	dp_update(dp, DP_AUX_REQ_OP_EN, DP_AUX_OP_EN, DP_AUX_OP_EN);
++
++	ret = readl_poll_timeout(dp->regs + DP_AUX_REQ_OP_EN, val,
++				 !(val & DP_AUX_OP_EN), 10, 50000);
++	dp_update(dp, DP_AUX_REQ_OP_EN, DP_AUX_ADDR_ONLY, 0);
++	st0 = dp_read(dp, DP_AUX_STATUS_0);
++	st1 = dp_read(dp, DP_AUX_STATUS_1);
++	rx = FIELD_GET(DP_AUX_RX_COMM, dp_read(dp, DP_AUX_STATUS_2));
++
++	dev_dbg(dp->dev,
++		"AUX %#x @%#x len %zu: %s, status %#x %#x, rx %#x, count %lu\n",
++		comm, msg->address, msg->size, ret ? "stuck" : "done", st0,
++		st1, rx, FIELD_GET(DP_AUX_BUF_DATA_COUNT,
++				   dp_read(dp, DP_AUX_STATUS_3)));
++
++	if (ret)
++		return -ETIMEDOUT;
++	if (FIELD_GET(DP_AUX_STATUS, st0) || st1) {
++		/* a NACK or DEFER the sink did send */
++		if (rx) {
++			msg->reply = rx;
++			return 0;
++		}
++		return -ETIMEDOUT;
++	}
++
++	msg->reply = rx;	/* the DP reply code, ACK = 0 */
++	if (read)
++		for (i = 0; i < msg->size; i += 4) {
++			u32 word = dp_read(dp, DP_AUX_RECEIVED_DATA + i);
++
++			for (n = 0; n < 4 && i + n < msg->size; n++)
++				buf[i + n] = word >> (n * 8);
++		}
++
++	return msg->size;
++}
++
++static int dp_power_get(void *data, u64 *val)
++{
++	struct exynos8895_dp *dp = data;
++
++	*val = dp->powered;
++	return 0;
++}
++
++static int dp_power_set(void *data, u64 val)
++{
++	struct exynos8895_dp *dp = data;
++
++	guard(mutex)(&dp->lock);
++	if (val)
++		return dp_power_on(dp);
++	dp_power_off(dp);
++	return 0;
++}
++DEFINE_DEBUGFS_ATTRIBUTE(dp_power_fops, dp_power_get, dp_power_set, "%llu\n");
++
++static int dp_lanes_get(void *data, u64 *val)
++{
++	*val = ((struct exynos8895_dp *)data)->lanes;
++	return 0;
++}
++
++static int dp_lanes_set(void *data, u64 val)
++{
++	struct exynos8895_dp *dp = data;
++
++	if (val != 2 && val != 4)
++		return -EINVAL;
++	guard(mutex)(&dp->lock);
++	dp->lanes = val;
++	return 0;
++}
++DEFINE_DEBUGFS_ATTRIBUTE(dp_lanes_fops, dp_lanes_get, dp_lanes_set, "%llu\n");
++
++static int dp_dpcd_show(struct seq_file *s, void *unused)
++{
++	struct exynos8895_dp *dp = s->private;
++	u8 dpcd[16];
++	ssize_t ret;
++
++	ret = drm_dp_dpcd_read(&dp->aux, DP_DPCD_REV, dpcd, sizeof(dpcd));
++	if (ret < 0) {
++		seq_printf(s, "error %zd\n", ret);
++		return 0;
++	}
++	seq_printf(s, "%*ph\n", (int)ret, dpcd);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(dp_dpcd);
++
++static int dp_state_show(struct seq_file *s, void *unused)
++{
++	struct exynos8895_dp *dp = s->private;
++
++	guard(mutex)(&dp->lock);
++	seq_printf(s, "powered %d, lanes %u, flip %d\n", dp->powered,
++		   dp->lanes, dp->flip);
++	if (!dp->powered)
++		return 0;
++	seq_printf(s, "phy enable %#x resetn %#x lock %#x lane map %#x\n",
++		   dp_read(dp, DP_PHY_ENABLE), dp_read(dp, DP_PHY_RESETN),
++		   dp_read(dp, DP_PHY_LOCK_MON), dp_read(dp, DP_LANE_MAP));
++	seq_printf(s, "func en %#x %#x, aux status %#x %#x %#x %#x\n",
++		   dp_read(dp, DP_FUNCTION_EN_1), dp_read(dp, DP_FUNCTION_EN_2),
++		   dp_read(dp, DP_AUX_STATUS_0), dp_read(dp, DP_AUX_STATUS_1),
++		   dp_read(dp, DP_AUX_STATUS_2), dp_read(dp, DP_AUX_STATUS_3));
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(dp_state);
++
++static int exynos8895_dp_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct exynos8895_dp *dp;
++	int ret;
++
++	dp = devm_kzalloc(dev, sizeof(*dp), GFP_KERNEL);
++	if (!dp)
++		return -ENOMEM;
++	dp->dev = dev;
++	dp->lanes = 4;
++
++	ret = devm_mutex_init(dev, &dp->lock);
++	if (ret)
++		return ret;
++
++	dp->regs = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(dp->regs))
++		return PTR_ERR(dp->regs);
++
++	dp->pmu = syscon_regmap_lookup_by_phandle(dev->of_node,
++						  "samsung,pmu-syscon");
++	if (IS_ERR(dp->pmu))
++		return dev_err_probe(dev, PTR_ERR(dp->pmu), "no PMU\n");
++
++	dp->clks[0].id = "pclk";
++	dp->clks[1].id = "gtc";
++	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(dp->clks), dp->clks);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get the clocks\n");
++
++	/* the SBU-AUX switch: off until the link is powered */
++	dp->aux_en = devm_gpiod_get_optional(dev, "aux-enable", GPIOD_OUT_LOW);
++	if (IS_ERR(dp->aux_en))
++		return dev_err_probe(dev, PTR_ERR(dp->aux_en), "aux-enable\n");
++	dp->aux_sel = devm_gpiod_get_optional(dev, "aux-select", GPIOD_OUT_LOW);
++	if (IS_ERR(dp->aux_sel))
++		return dev_err_probe(dev, PTR_ERR(dp->aux_sel), "aux-select\n");
++
++	dp->aux.name = "exynos8895-dp";
++	dp->aux.dev = dev;
++	dp->aux.transfer = dp_aux_transfer;
++	drm_dp_aux_init(&dp->aux);
++
++	platform_set_drvdata(pdev, dp);
++
++	dp->debugfs = debugfs_create_dir("exynos8895-dp", NULL);
++	debugfs_create_file("power", 0600, dp->debugfs, dp, &dp_power_fops);
++	debugfs_create_file("lanes", 0600, dp->debugfs, dp, &dp_lanes_fops);
++	debugfs_create_bool("flip", 0600, dp->debugfs, &dp->flip);
++	debugfs_create_file("dpcd", 0400, dp->debugfs, dp, &dp_dpcd_fops);
++	debugfs_create_file("state", 0400, dp->debugfs, dp, &dp_state_fops);
++
++	return 0;
++}
++
++static void exynos8895_dp_remove(struct platform_device *pdev)
++{
++	struct exynos8895_dp *dp = platform_get_drvdata(pdev);
++
++	debugfs_remove_recursive(dp->debugfs);
++	mutex_lock(&dp->lock);
++	dp_power_off(dp);
++	mutex_unlock(&dp->lock);
++}
++
++static const struct of_device_id exynos8895_dp_of_match[] = {
++	{ .compatible = "samsung,exynos8895-dp" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, exynos8895_dp_of_match);
++
++static struct platform_driver exynos8895_dp_driver = {
++	.probe = exynos8895_dp_probe,
++	.remove = exynos8895_dp_remove,
++	.driver = {
++		.name = "exynos8895-dp",
++		.of_match_table = exynos8895_dp_of_match,
++	},
++};
++module_platform_driver(exynos8895_dp_driver);
++
++MODULE_DESCRIPTION("Exynos8895 DisplayPort transmitter");
++MODULE_LICENSE("GPL");
+-- 
+2.39.5
+

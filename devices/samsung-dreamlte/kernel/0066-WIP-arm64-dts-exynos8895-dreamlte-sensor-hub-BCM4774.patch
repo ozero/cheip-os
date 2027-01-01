@@ -1,0 +1,49 @@
+From adea5374532dbaa1e0da0872ffa5a6f30de563d6 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 08:41:34 +0000
+Subject: [PATCH 66/81] WIP: arm64: dts: exynos8895-dreamlte: sensor hub
+ (BCM4774) on USI8 SPI for userspace bring-up
+
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   | 28 +++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index d6d1ef36e..43aa1c376 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -813,3 +813,31 @@ sd2_pwr: sd2-pwr-pins {
+ 		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV4>;
+ 	};
+ };
++
++/*
++ * Sensor hub: Broadcom BCM4774 (GNSS + sensor hub, "ssp,BCM4773" in Samsung's
++ * tree) on USI8 SPI. No driver yet: bring-up from userspace through spidev
++ * (driver_override). Lines (vendor DT): ssp-pwr-en gpa4-6, GPS_PWR_EN gpf0-3,
++ * host-req gpa3-4, mcu-req gpe6-1, mcu-resp gpi1-5, batch-wake gpa2-5; power
++ * VDD_MCU_1P8 = S2MPS17 LDO38.
++ */
++&usi8 {
++	samsung,mode = <USI_MODE_SPI>;
++
++	status = "okay";
++};
++
++&spi_10 {
++	cs-gpios = <&gpe2 6 GPIO_ACTIVE_LOW>;
++	pinctrl-0 = <&spi10_bus &spi10_cs>;
++
++	status = "okay";
++
++	sensorhub@0 {
++		compatible = "brcm,bcm4774-sensorhub";
++		reg = <0>;
++		spi-max-frequency = <26000000>;
++		spi-cpol;
++		spi-cpha;
++	};
++};
+-- 
+2.39.5
+

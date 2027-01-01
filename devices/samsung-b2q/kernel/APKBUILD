@@ -1,0 +1,53 @@
+# Mainline with the linux-zflip3 series and this port's own fixes
+maintainer="zortald <10535561+zortald@users.noreply.github.com>"
+pkgname=linux-samsung-b2q
+pkgver=7.3.5
+pkgrel=0
+pkgdesc="Mainline kernel for the Samsung Galaxy Z Flip3"
+arch="aarch64"
+_carch="arm64"
+_flavor="samsung-b2q"
+url="https://github.com/noas-slopware/linux-zflip3"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps pmb:cross-native pmb:kconfigcheck-nftables"
+makedepends="bash bison elfutils-dev findutils flex gmp-dev linux-headers mpc1-dev mpfr-dev openssl-dev perl postmarketos-installkernel python3 zstd"
+_zflip3="5170ad5c4b9023cbb238c031229b04c598ccb910"
+source="
+	https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$pkgver.tar.xz
+	linux-zflip3-$_zflip3.tar.gz::https://github.com/noas-slopware/linux-zflip3/archive/$_zflip3.tar.gz
+	0001-cover-te-timer0.patch
+	0002-usb-hs-phy.patch
+	0003-max77705-prefer-device.patch
+	0004-zinitix-power-cycle.patch
+	cheip.fragment
+	"
+builddir="$srcdir/linux-$pkgver"
+
+prepare() {
+	local z="$srcdir/linux-zflip3-$_zflip3" p
+	cd "$builddir"
+	for p in "$z"/patches/linux/[0-9]*.patch "$srcdir"/000[1-4]-*.patch; do
+		msg "${p##*/}"
+		patch -p1 -s --no-backup-if-mismatch -i "$p"
+	done
+	cp "$z"/configs/nura-sm8350.config .config
+	scripts/kconfig/merge_config.sh -m .config "$z"/configs/b2q.fragment "$srcdir"/cheip.fragment
+	make ARCH="$_carch" olddefconfig
+}
+
+build() {
+	unset LDFLAGS
+	make ARCH="$_carch" KBUILD_BUILD_VERSION="$((pkgrel + 1))-$_flavor" Image.gz dtbs modules
+}
+
+package() {
+	install -Dm644 arch/$_carch/boot/Image.gz "$pkgdir"/boot/vmlinuz
+	make ARCH="$_carch" modules_install \
+		INSTALL_MOD_PATH="$pkgdir"/usr INSTALL_MOD_STRIP=1
+	install -Dm644 arch/$_carch/boot/dts/qcom/sm8350-samsung-b2q.dtb \
+		"$pkgdir"/boot/dtbs/qcom/sm8350-samsung-b2q.dtb
+	rm -f "$pkgdir"/usr/lib/modules/*/build "$pkgdir"/usr/lib/modules/*/source
+	install -D include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+}
+sha512sums=""

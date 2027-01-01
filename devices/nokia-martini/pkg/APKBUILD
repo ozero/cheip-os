@@ -1,0 +1,97 @@
+# Device fixes for Cheip OS on the Nokia Lumia 930 (RM-1045, nokia-martini)
+pkgname=cheip-device-nokia-martini
+pkgver=0.1
+pkgrel=3
+pkgdesc="Cheip OS: Nokia Lumia 930 (nokia-martini) device fixes"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell alsa-utils iio-sensor-proxy iio-sensor-proxy-openrc python3 py3-gobject3 gobject-introspection libqmi neofetch gnome-sound-recorder gst-plugins-base libcamera libcamera-gstreamer libcamera-ipa neard neard-openrc"
+options="!check"
+install="$pkgname.post-install"
+source="
+	60-cheip-martini.conf
+	50-martini.conf
+	99-martini-dma-heap.rules
+	libcamera-configuration.yaml
+	martini-audio-open
+	shell.env
+	10-martini-sensors.start
+	20-martini-audio.start
+	martini-audio.conf
+	sns.reg
+	70-martini-sensors.rules
+	martini-jack-watch
+	61-martini-flash.rules
+	30-martini-modem.start
+	martini-modem.conf
+	40-martini-waydroid.start
+	martini-adsp.init
+	martini-gps-bridge
+	martini-gps.init
+	martini-uim-bootstrap
+	62-martini-sound.rules
+	63-martini-kpdbl.rules
+	martini-key-haptic
+	martini-key-haptic.init
+	cheip-sound-recorder
+"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/60-cheip-martini.conf "$pkgdir"/usr/lib/kernel-cmdline.d/60-cheip-martini.conf
+	install -Dm644 "$srcdir"/50-martini.conf "$pkgdir"/etc/alsa/conf.d/50-martini.conf
+	install -Dm755 "$srcdir"/martini-audio-open "$pkgdir"/usr/libexec/martini-audio-open
+	install -Dm644 "$srcdir"/99-martini-dma-heap.rules "$pkgdir"/etc/udev/rules.d/99-martini-dma-heap.rules
+	install -Dm644 "$srcdir"/libcamera-configuration.yaml "$pkgdir"/etc/libcamera/configuration.yaml
+	install -Dm755 "$srcdir"/10-martini-sensors.start "$pkgdir"/etc/local.d/10-martini-sensors.start
+	install -Dm755 "$srcdir"/20-martini-audio.start "$pkgdir"/etc/local.d/20-martini-audio.start
+	install -Dm644 "$srcdir"/martini-audio.conf "$pkgdir"/etc/modprobe.d/martini-audio.conf
+	install -Dm644 "$srcdir"/sns.reg "$pkgdir"/lib/firmware/qcom/sensors/sns.reg
+	install -Dm644 "$srcdir"/70-martini-sensors.rules "$pkgdir"/etc/udev/rules.d/70-martini-sensors.rules
+	install -Dm755 "$srcdir"/martini-jack-watch "$pkgdir"/usr/bin/martini-jack-watch
+	install -Dm644 "$srcdir"/61-martini-flash.rules "$pkgdir"/etc/udev/rules.d/61-martini-flash.rules
+	install -Dm755 "$srcdir"/30-martini-modem.start "$pkgdir"/etc/local.d/30-martini-modem.start
+	install -Dm644 "$srcdir"/martini-modem.conf "$pkgdir"/etc/modprobe.d/martini-modem.conf
+	install -Dm755 "$srcdir"/40-martini-waydroid.start "$pkgdir"/etc/local.d/40-martini-waydroid.start
+	install -Dm755 "$srcdir"/martini-adsp.init "$pkgdir"/etc/init.d/martini-adsp
+	install -Dm755 "$srcdir"/martini-gps-bridge "$pkgdir"/usr/bin/martini-gps-bridge
+	install -Dm755 "$srcdir"/martini-gps.init "$pkgdir"/etc/init.d/martini-gps
+	install -Dm755 "$srcdir"/martini-uim-bootstrap "$pkgdir"/usr/bin/martini-uim-bootstrap
+	install -Dm644 "$srcdir"/62-martini-sound.rules "$pkgdir"/etc/udev/rules.d/62-martini-sound.rules
+	install -Dm644 "$srcdir"/63-martini-kpdbl.rules "$pkgdir"/etc/udev/rules.d/63-martini-kpdbl.rules
+	install -Dm755 "$srcdir"/martini-key-haptic "$pkgdir"/usr/bin/martini-key-haptic
+	install -Dm755 "$srcdir"/martini-key-haptic.init "$pkgdir"/etc/init.d/martini-key-haptic
+	install -Dm755 "$srcdir"/cheip-sound-recorder "$pkgdir"/usr/bin/cheip-sound-recorder
+	# read by cheip-cmdline and cheip-helper
+	install -d "$pkgdir"/usr/share/cheip
+	touch "$pkgdir"/usr/share/cheip/keep-msm-vram "$pkgdir"/usr/share/cheip/gps-online
+}
+
+sha512sums="
+54568afae1427425455ca0c961be814b88b527078aae07c8b99080293ad31e55287c67da9f0bcc20917e6322979d64267f132286dd5b67c4f16f829c90b520f2  60-cheip-martini.conf
+4edc7dae29eec993b820797116204c32ec4c3dc8041e4349587fcfeaa950834ea49faaad7e33f93ed8525ba0c4b73dd759cd7b511776538b681a24980d8658eb  50-martini.conf
+8953e930a70a1d98a867d619ede7853ea5cf54c86688f50fd1c0a7a7bb699730b5516adb8c9bff44859dbd731c9c5bd0028e04729d6edd0f9e8843ff585c2e80  shell.env
+d87abda49b8fdcb2eff10e43588aa1bd359d04eb98fe821f9b9bf9ae63f56d1cfaa8f2518b9964947245bfb17fdcb5a9a53da0e86b043fedc88268fd4933ce74  10-martini-sensors.start
+671582ce19a03d6f4f74acd8a1a2f6de9ec5e6b4e1b77cdd91185a3b0bd2f2345d1dd9f486c2cab6183b70c5dc8fc94ea079f654c6ee5c2e39ad9194bcccc5ab  20-martini-audio.start
+9120eae16f8ca8298b49de648d3719125fadd2e9a1f3f6e0aabed0069c3da1353b6581c4c6a9d54faa34f2c105f3f785aa44956a26b647c37ae4d6904a0232bc  martini-audio.conf
+bc42838ecd6afd0eee430eeba54c438c1a5460a575fb5cea1efd870c7f0981f28add367f11e4d3243e5544ca256e5f0d6b40c992f82c65ec104efd0f86479b2f  sns.reg
+309d5f563f32608b99a54f40f257865acb08655ae284862f8516514c63af4460e8b4e6d274b467b6cfe6c2a6783e18194f4030f4cdbeaab52b82c9779f29fac8  70-martini-sensors.rules
+b2e805c0851d87cb5dd5245505b5fa692ba9be77d3711b45d3f26288fec65d8487361314f41170cc1c4b48b16c93a53a37606d5863d202ec9d77c02c0b6ec0f8  martini-jack-watch
+4e48634441b703cdb885b5f601a25b4eb49c63ca29cfee6d70872a6957f32cf3363643e0f30c5860e7081c20fb5ab56859746f45b85167aba1c082e2a5be67be  61-martini-flash.rules
+b30a255494feeeb9f371ad4c4fc9dd2ab8edcda8e709f87daf1e7683c4e74928b50595f8438927a9b36994336b4cae7218376053eab21f403961ef5e3fb3af79  30-martini-modem.start
+32819e2c17057fbf1db5049ab486e6a719ffc33baf1324f5f7ab763b65242afb12438556da8a12cdb00c8c88c39eec52b65bc5fa45854602b01d30c8ad1f8739  martini-modem.conf
+b3c8de0c62466a2c255790987b9eefc7a9cf4190201ae02d08e94b715eae5cc0c17c6e16b4819b4871776cf991e3e73d310314ae63580770fe83778a0d64a751  40-martini-waydroid.start
+aadcd21346e7d41492e3bf47071033704b3354722e97d9e99cf386060d9433034f60c2430cd96f062ce8ec7da618c54eb6bf550bfd20ee3e44553caa7708f164  martini-adsp.init
+74bd27ac60b7c42adc6d7b97515f4daba0254f9407a31a96c56993e795ccae2cfa711bcaf36b8e35440eaca2f767a3d8ce715deae2a798395f1953fb18fb5736  martini-gps-bridge
+f24184499590ada1163c5d7c02170749beee66c1b97848882d0cdedc28e4050651844fa67cdc4c28589982828b085d61f13a077ff80cfdf442484771ed21a172  martini-gps.init
+a53542ded65e13905ac284e77fd811e915c3dffc8b282ca867b06b97bf9e670683180b2e3f47b891eba18f28590cb1281fac023706e56d386511a68de0284411  martini-uim-bootstrap
+d4ad823f8a6fbb1f76f5e45989dce8d48b3f1e8e2bafada6068d472da03315e44b14c3e69b7af288ffb5af67cb9b93592f3c6d388d45328e0b27e27350160e5f  62-martini-sound.rules
+d9b61d8569dde393512b38ba1a1e5c9c8db815dd2588d7c9303f3b32c1c29ca07ce42b83c525f8aca2ed0e85cfdad90947873d1fca583f8245743745612568e0  63-martini-kpdbl.rules
+95a2bdbd6a031ab60751f905812bc43870b13f43a48488f50ab72e9ec65651d2bedc424e998d4c1321dff93c6f6c5b919523831e69d464e02cfed6352b4cd30e  martini-key-haptic
+598a625ef8b9023cfeee7d52f89c93d21af29be74248deddba3bda8879cbf3d2b589b80509e15179769e8f941630ddd117ac0c6aef5c635a8115ea8e49354c9e  martini-key-haptic.init
+1597fe8366b30f9c06971684d2221ebbb4834a77aaee52bc41887ff21515a94096e0e0de1bdfd2f076bcfe9b51bcdcfc1392a27d132cf8475b9d71d35adc22d6  cheip-sound-recorder
+31cd974dab9b36a7d456a0230813fcfce177a6077a8cce5116a69470f7d93f6e228182aa6e34a4b8c7498803942206315aadc612dabc6e36f00ac02f76e1d154  martini-audio-open
+d938d14449c0a497521253d9313b5b93eb260ade062322213bec630ec08653a0ff6981717a7ab040e2c98ec7d59c531ce7bf59a5834e39431b67e79a51de02b6  libcamera-configuration.yaml
+bbae947f95caaca0f6e5da5f6b45563d659c872a816e7c6f2f17984faa00cc6570a6b1366c25357211e84f32062560b1f5f36265cd3cb314b21d4d0f6f91fb50  99-martini-dma-heap.rules
+"

@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+description="Galaxy S8: speaker and microphone routing"
+
+
+depend() {
+	need localmount
+	after udev udev-settle modules
+}
+
+start() {
+	ebegin "Setting the audio routes"
+	/usr/libexec/s8/s8-audio >/dev/null 2>&1 &
+	/usr/libexec/s8/s8-fix-helper
+	/usr/libexec/s8/s8-irq-tune
+	eend 0
+}

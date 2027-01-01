@@ -1,0 +1,43 @@
+From 5f1956a3bc19e37916e25d42632248a65a48f17d Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 09:10:00 +0000
+Subject: [PATCH 67/81] WIP: clk: samsung: exynos8895: let the USI08 SPI clock
+ follow clk_set_rate
+
+spi-s3c64xx sets the rate of gout_peric1_usi08_i_sclk_usi, but neither the
+gate nor the PERIC1 user mux passes it on, so SCLK stayed at 133.25/4 MHz
+(33 MHz) whatever the device asked for. The BCM4774 sensor hub does not
+answer at that speed.
+---
+ drivers/clk/samsung/clk-exynos8895.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/clk/samsung/clk-exynos8895.c b/drivers/clk/samsung/clk-exynos8895.c
+index 259481c42..42940f7f3 100644
+--- a/drivers/clk/samsung/clk-exynos8895.c
++++ b/drivers/clk/samsung/clk-exynos8895.c
+@@ -2536,9 +2536,9 @@ static const struct samsung_mux_clock peric1_mux_clks[] __initconst = {
+ 	MUX(CLK_MOUT_PERIC1_USI07_USER, "mout_peric1_usi07_user",
+ 	    mout_peric1_usi07_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_USI07_USER,
+ 	    4, 1),
+-	MUX(CLK_MOUT_PERIC1_USI08_USER, "mout_peric1_usi08_user",
+-	    mout_peric1_usi08_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_USI08_USER,
+-	    4, 1),
++	MUX_F(CLK_MOUT_PERIC1_USI08_USER, "mout_peric1_usi08_user",
++	      mout_peric1_usi08_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_USI08_USER,
++	      4, 1, CLK_SET_RATE_PARENT, 0),
+ 	MUX(CLK_MOUT_PERIC1_USI09_USER, "mout_peric1_usi09_user",
+ 	    mout_peric1_usi09_user_p, PLL_CON0_MUX_CLKCMU_PERIC1_USI09_USER,
+ 	    4, 1),
+@@ -2705,7 +2705,7 @@ static const struct samsung_gate_clock peric1_gate_clks[] __initconst = {
+ 	GATE(CLK_GOUT_PERIC1_USI08_I_SCLK_USI, "gout_peric1_usi08_i_sclk_usi",
+ 	     "mout_peric1_usi08_user",
+ 	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_IPCLKPORT_I_SCLK_USI,
+-	     21, 0, 0),
++	     21, CLK_SET_RATE_PARENT, 0),
+ 	GATE(CLK_GOUT_PERIC1_USI09_I_PCLK, "gout_peric1_usi09_i_pclk",
+ 	     "mout_peric1_bus_user",
+ 	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI09_IPCLKPORT_I_PCLK, 21, 0, 0),
+-- 
+2.39.5
+

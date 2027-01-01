@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Galaxy S8: sensors for the shell (net.hadess.SensorProxy)"
+supervisor=supervise-daemon
+command=/usr/libexec/s8/s8-sensor-proxy
+output_log=/var/log/s8-sensor-proxy.log
+error_log=/var/log/s8-sensor-proxy.log
+respawn_delay=5
+
+depend() {
+	need dbus
+	after s8-sensorhubd
+	before cheip-shell
+}

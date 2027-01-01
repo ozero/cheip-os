@@ -1,0 +1,27 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] ARM: dts: qcom: mondrianwifi: clear the stored recovery flag on reboot
+
+Samsung's aboot keeps 'boot recovery' in the param partition until it sees
+restart reason 0x12345678. Needs a warm reset: IMEM does not survive a cold one.
+---
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 8026eaa06..4a0f087b1 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -1247,11 +1247,14 @@ &sdhc_2 {
+ 
+ /*
+  * Same restart reasons as the other msm8974 boards; Samsung's aboot boots
+- * the RECOVERY partition for 0x77665502 ("reboot recovery").
++ * the RECOVERY partition for 0x77665502 ("reboot recovery"). It also stores that
++ * choice in the param partition, and only 0x12345678 (what Samsung's kernel
++ * writes for a plain reboot) clears it; with 0x77665501 every later boot ends
++ * up in RECOVERY.
+  */
+ &imem {
+ 	reboot-mode {
+-		mode-normal = <0x77665501>;
++		mode-normal = <0x12345678>;
+ 		mode-bootloader = <0x77665500>;
+ 		mode-recovery = <0x77665502>;
+ 	};

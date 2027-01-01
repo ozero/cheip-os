@@ -1,0 +1,36 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] i2c: mt65xx: program the full control register on every transfer
+
+On MT6893 the I2C controller clears the DMAACK_EN/ASYNC_MODE bits at the
+end of a transfer. The mainline driver programs them once in init_hw, so
+APDMA handshaking is lost after the first transfer and transfers to the
+FT3518 touch controller fail or return duplicated bytes. Rebuild the control
+register on every transfer like the vendor mt-i2c driver does, keeping the
+DMA, clock extension and DMA handshake bits for the current speed.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz) with the stock signed dtbo:
+FT3518 ID reads 54 52 reliably and touch reads succeed with no I2C errors.
+---
+diff --git a/drivers/i2c/busses/i2c-mt65xx.c b/drivers/i2c/busses/i2c-mt65xx.c
+index f0636b794..67423343e 100644
+--- a/drivers/i2c/busses/i2c-mt65xx.c
++++ b/drivers/i2c/busses/i2c-mt65xx.c
+@@ -1041,8 +1041,16 @@ static int mtk_i2c_do_transfer(struct mtk_i2c *i2c, struct i2c_msg *msgs,
+ 			       OFFSET_DEBUGCTRL);
+ 	}
+ 
+-	control_reg = mtk_i2c_readw(i2c, OFFSET_CONTROL) &
+-			~(I2C_CONTROL_DIR_CHANGE | I2C_CONTROL_RS);
++	/* Rebuild the control register for every transfer.  The MT6893
++	 * controller clears the DMAACK_EN/ASYNC_MODE bits at the end of a
++	 * transfer, so relying on the value programmed by init_hw loses
++	 * APDMA handshaking after the first transfer.  The vendor driver
++	 * programs the full control value on every transfer. */
++	control_reg = I2C_CONTROL_ACKERR_DET_EN | I2C_CONTROL_DMA_EN;
++	if (i2c->speed_hz <= I2C_MAX_FAST_MODE_FREQ)
++		control_reg |= I2C_CONTROL_CLK_EXT_EN;
++	if (i2c->dev_comp->dma_sync)
++		control_reg |= I2C_CONTROL_DMAACK_EN | I2C_CONTROL_ASYNC_MODE;
+ 	if ((i2c->speed_hz > I2C_MAX_FAST_MODE_PLUS_FREQ) || (left_num >= 1))
+ 		control_reg |= I2C_CONTROL_RS;
+ 

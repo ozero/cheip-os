@@ -1,0 +1,11 @@
+#!/bin/sh
+# At the first start the initramfs makes the root partition fill userdata (it
+# lives in a partition table inside that partition); the file system on it is
+# grown here, online. Only ever on that nested, loop-mounted table.
+[ -e /var/lib/cheip/b2q-grown ] && exit 0
+# b2q-sim opens the SIM in the background; the generic service holds the start
+# for up to 45 seconds, and its package switches it on after ours is set up
+rc-update del msm-modem-uim-selection default >/dev/null 2>&1
+r=$(findmnt -no SOURCE /)
+case "$r" in /dev/loop*) ;; *) exit 0 ;; esac
+{ resize2fs "$r" && touch /var/lib/cheip/b2q-grown; } > /var/log/b2q-grow.log 2>&1

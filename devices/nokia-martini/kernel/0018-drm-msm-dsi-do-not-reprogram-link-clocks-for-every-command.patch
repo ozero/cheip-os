@@ -1,0 +1,35 @@
+From: Cheip OS Lumia 930 port
+Subject: [PATCH] drm/msm/dsi: do not reprogram the link clocks for every command
+
+msm_dsi_host_xfer_prepare() calls link_clk_set_rate() before every DCS
+command, even though msm_dsi_host_power_on() already set the link clock
+rates once and the clocks stay enabled while video mode runs. Because
+the rounded rates reported by the clock framework differ slightly from
+the requested ones, clk_set_rate() and dev_pm_opp_set_rate() reprogram
+the DSI PLL/byte clocks on every command, glitching the active video
+stream. On the Lumia 930 this shows as a flicker on every brightness
+change (DCS 0x51) while the display is streaming.
+
+Just take the extra clock reference for the command; the rates are set
+at power-on and modeset. Same fix as the dri-devel report for msm8916
+("GPU/DRM issue with DSI commands on msm 8916", 2018).
+---
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -2053,7 +2053,15 @@
+ 	 * mdp clock need to be enabled to receive dsi interrupt
+ 	 */
+ 	pm_runtime_get_sync(&msm_host->pdev->dev);
+-	cfg_hnd->ops->link_clk_set_rate(msm_host);
++	/*
++	 * The link clocks and their rates are programmed once in
++	 * msm_dsi_host_power_on() and stay enabled while the video mode runs.
++	 * Calling link_clk_set_rate() here again for every DCS command lets the
++	 * clock core reprogram the DSI PLL and byte clocks (the rounded actual
++	 * rates differ slightly from the requested ones), which glitches the
++	 * video stream and makes every brightness update visibly flicker.
++	 * Only take the extra clock reference while the command is sent.
++	 */
+ 	cfg_hnd->ops->link_clk_enable(msm_host);
+ 
+ 	/* TODO: vote for bus bandwidth */

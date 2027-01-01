@@ -1,0 +1,13 @@
+#!/bin/sh
+# cheip-shell asks cheip-helper to probe every address of every I2C bus 40 s
+# after its start (a report for finding sensors). On the S8 those buses carry
+# the PMIC, the charger, the touchscreen and the cameras: minutes of bus
+# timeouts in the kernel log, and touches lag meanwhile. Answer without doing
+# it. Run after every package change (apk hook) and at boot.
+H=/usr/libexec/cheip/cheip-helper
+[ -f $H ] || exit 0
+grep -q 'S8: no I2C scan' $H && exit 0
+T=$(mktemp) || exit 1
+awk '{print} /^\ti2cscan\)$/ {print "\t\texit 0 # S8: no I2C scan (s8-fix-helper)"}' $H > "$T"
+grep -q 'S8: no I2C scan' "$T" && sh -n "$T" && cat "$T" > $H
+rm -f "$T"

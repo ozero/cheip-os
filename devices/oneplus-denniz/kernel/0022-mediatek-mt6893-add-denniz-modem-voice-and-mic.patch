@@ -1,0 +1,1689 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] mediatek: mt6893: add denniz modem bring-up, voice PCM and mic capture
+
+Bring up the MD1 modem on the OnePlus Nord 2 5G (oneplus-denniz) and the
+voice/capture audio paths used by the MT6359 PMIC codec and the internal
+modem PCM interface.
+
+The modem side adds the CCCI/CCIF platform data and DTS nodes for denniz
+(MT6315 modem rails, DPMAIF, SPM MD1 power domain, CCIF2 clock aliases,
+SCP resource-hold/mailbox tables for the R_11 layout), wires the CCISM
+bridge and SCP runtime/profile handshakes needed before MD boot, adds the
+CCB shared-memory descriptor helper and the audited RPC policy support,
+and fixes the modem filesystem wire protocol to accept the CMPT completion
+masks the modem actually returns (0x1f and 0x13).
+
+The audio side links the MT6359 Primary Codec AIF1 through MTKAIF with
+calibration, adds the internal modem voice PCM2 backend and DAPM routes
+between PCM2, ADDA and I2S3/TFA, preserves the ADDA SRC_ON enable bit when
+programming hw_params, and exposes UL1 capture plus default main/ref/headset
+microphone routes.  The TFA9874 speaker path itself stays in the original
+48 kHz S16_LE configuration from patch 0010.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz): modem reaches HS2/CCISM
+state 5 after a cold power cycle, CCIF data channel and modem filesystem
+work, SIM registers (CEREG/CREG 3,1), IPv4 mobile data passes DNS/TCP/ping,
+SMS send succeeds, and microphone capture through ADDA/UL1 returns signal.
+Call downlink/uplink audio is still under bring-up.
+---
+diff --git a/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts b/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts
+index 42d6a3c..32ed63c 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts
+@@ -61,6 +61,24 @@
+ 		compatible = "mediatek,mt6893-denniz-mt6359";
+ 		model = "mt6893_mt6359";
+ 		mediatek,platform = <&afe>;
++		pinctrl-names = "aud_clk_mosi_off", "aud_clk_mosi_on",
++			"aud_dat_mosi_off", "aud_dat_mosi_on",
++			"aud_dat_miso_off", "aud_dat_miso_on",
++			"aud_gpio_i2s3_off", "aud_gpio_i2s3_on",
++			"aud_dat_mosi_ch34_off", "aud_dat_mosi_ch34_on",
++			"aud_dat_miso_ch34_off", "aud_dat_miso_ch34_on";
++		pinctrl-0 = <&aud_clk_mosi_off>;
++		pinctrl-1 = <&aud_clk_mosi_on>;
++		pinctrl-2 = <&aud_dat_mosi_off>;
++		pinctrl-3 = <&aud_dat_mosi_on>;
++		pinctrl-4 = <&aud_dat_miso_off>;
++		pinctrl-5 = <&aud_dat_miso_on>;
++		pinctrl-6 = <&aud_gpio_i2s3_off>;
++		pinctrl-7 = <&aud_gpio_i2s3_on>;
++		pinctrl-8 = <&aud_dat_mosi_ch34_off>;
++		pinctrl-9 = <&aud_dat_mosi_ch34_on>;
++		pinctrl-10 = <&aud_dat_miso_ch34_off>;
++		pinctrl-11 = <&aud_dat_miso_ch34_on>;
+ 		status = "okay";
+ 	};
+ 	subpmic_pmu_eint: subpmic_pmu_eint { };
+@@ -738,9 +756,9 @@
+ 	audio-codec {
+ 		compatible = "mediatek,mt6359-codec";
+ 		mediatek,dmic-mode = <0>;
+-		mediatek,mic-type-0 = <1>;
+-		mediatek,mic-type-1 = <1>;
+-		mediatek,mic-type-2 = <1>;
++		mediatek,mic-type-0 = <3>;
++		mediatek,mic-type-1 = <3>;
++		mediatek,mic-type-2 = <3>;
+ 	};
+ };
+ 
+@@ -1008,3 +1026,291 @@
+ 	};
+ };
+ 
++/* ------------------------------------------------------------------ */
++/* MD1 modem (CCCI/CCIF)                                               */
++/* ------------------------------------------------------------------ */
++
++/* The vendor PMIF compatible is not bound by the mainline SPMI driver. */
++&spmi_bus {
++	compatible = "mediatek,mt6893-spmi";
++	status = "okay";
++};
++
++/* MT6315 #3 supplies the modem vmodem/vnr/vsram rails. */
++&mt6315_3 {
++	status = "okay";
++};
++
++&dpmaif {
++	compatible = "mediatek,mt6893-dpmaif";
++	reg = <0 0x10014000 0 0x1000>,
++	      <0 0x1022d000 0 0x1000>,
++	      <0 0x1022c000 0 0x1000>,
++	      <0 0x1022e000 0 0x1000>,
++	      <0 0x10002000 0 0x1000>;
++	reg-names = "ao-ul", "pd-ul", "pd-md-misc", "sram", "infra-ao-mem";
++	clocks = <&infracfg_ao CLK_INFRA_AO_DPMAIF_MAIN>,
++		 <&infracfg_ao CLK_INFRA_AO_DPMAIF>;
++	clock-names = "dpmaif-main", "dpmaif";
++	mediatek,infracfg = <&infracfg_ao>;
++	status = "okay";
++};
++
++&spm {
++	md1: power-domain@18 {
++		reg = <MT6893_POWER_DOMAIN_MD1>;
++		#power-domain-cells = <0>;
++		mediatek,infracfg = <&infracfg_ao>;
++		status = "okay";
++	};
++};
++
++&{/} {
++	ccci_scp: scp-resource-hold@10724000 {
++		compatible = "realme,op6893-scp-resource-hold";
++		reg = <0 0x10724000 0 0x1000>,
++		      <0 0x107fb000 0 0x1000>,
++		      <0 0x107fc000 0 0x1000>,
++		      <0 0x107fd000 0 0x1000>,
++		      <0 0x107fe000 0 0x1000>,
++		      <0 0x107ff000 0 0x1000>,
++		      <0 0x10730000 0 0x1000>,
++		      <0 0x10740000 0 0x1000>,
++		      <0 0x10500000 0 0x180000>;
++		reg-names = "scp-cfg", "mbox0", "mbox1", "mbox2", "mbox3", "mbox4",
++			    "core0", "core1", "tcm";
++		interrupts = <GIC_SPI 436 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 437 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 438 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 439 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 440 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "mbox0", "mbox1", "mbox2", "mbox3", "mbox4";
++		clocks = <&topckgen CLK_TOP_SCP_SEL>;
++		clock-names = "scp";
++		/* Stock denniz (MT6893_R_11.0) 16 TX / 16 RX mailbox table. */
++		mediatek,send-table = <0 0 9
++			3 1 2
++			4 1 1
++			5 1 2
++			6 1 1
++			11 2 34
++			13 3 2
++			14 3 1
++			15 3 2
++			16 3 1
++			17 3 1
++			18 3 1
++			19 3 2
++			20 3 2
++			21 3 2
++			28 4 34>;
++		mediatek,recv-table = <1 0 2 0
++			2 0 26 0
++			7 1 2 0
++			8 1 10 0
++			9 1 1 0
++			10 1 2 0
++			5 1 1 1
++			12 2 30 0
++			22 3 2 0
++			23 3 10 0
++			24 3 1 0
++			25 3 5 0
++			26 3 1 0
++			27 3 2 0
++			15 3 1 1
++			29 4 30 0>;
++		mediatek,topckgen = <&topckgen>;
++		mediatek,infracfg = <&infracfg_ao>;
++		status = "okay";
++	};
++
++	/* CCIF2 clocks: logical aliases only; LK leaves the bank4 gate set. */
++	ccif2_ap_clk: ccif2-ap-clk {
++		compatible = "fixed-factor-clock";
++		#clock-cells = <0>;
++		clocks = <&infracfg_ao CLK_INFRA_AO_CCIF_AP>;
++		clock-mult = <1>;
++		clock-div = <1>;
++		clock-output-names = "ccif2-ap";
++	};
++
++	ccif2_md_clk: ccif2-md-clk {
++		compatible = "fixed-factor-clock";
++		#clock-cells = <0>;
++		clocks = <&infracfg_ao CLK_INFRA_AO_CCIF_MD>;
++		clock-mult = <1>;
++		clock-div = <1>;
++		clock-output-names = "ccif2-md";
++	};
++
++	modem-platform@10209000 {
++		compatible = "oneplus,denniz-modem-platform";
++		mediatek,dpmaif = <&dpmaif>;
++		reg = <0 0x10209000 0 0x1000>, <0 0x1020a000 0 0x1000>,
++		      <0 0x1023c000 0 0x1000>, <0 0x1023d000 0 0x1000>;
++		reg-names = "ccif-ap", "ccif-md", "ccif2-ap", "ccif2-md";
++		interrupts = <GIC_SPI 194 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 195 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "data", "exception";
++		md-vmodem-supply = <&mt6315_3_vbuck1>;
++		md-vnr-supply = <&mt6315_3_vbuck3>;
++		md-vsram-supply = <&mt6315_3_vbuck4>;
++		md-vdigrf-supply = <&mt_pmic_vpu_buck_reg>;
++		clocks = <&infracfg_ao CLK_INFRA_AO_CCIF_AP>,
++			 <&infracfg_ao CLK_INFRA_AO_CCIF_MD>,
++			 <&infracfg_ao CLK_INFRA_AO_CCIF1_AP>,
++			 <&infracfg_ao CLK_INFRA_AO_CCIF1_MD>,
++			 <&ccif2_ap_clk>, <&ccif2_md_clk>;
++		clock-names = "ccif-ap", "ccif-md", "ccif1-ap", "ccif1-md",
++			      "ccif2-ap", "ccif2-md";
++		mediatek,scp = <&ccci_scp>;
++		mediatek,spm = <&spm_syscon>;
++		mediatek,infracfg = <&infracfg_ao>;
++		mediatek,no-external-32k;
++		mediatek,wmid = <0x79>;
++		mediatek,c2k-flags = <0x0>;
++		status = "okay";
++
++		power {
++			power-domains = <&spm MT6893_POWER_DOMAIN_MD1>;
++		};
++	};
++};
++
++&pio {
++	aud_clk_mosi_off: aud_clk_mosi_off {
++		pins_cmd0_dat {
++			pinmux = <0xd600>;
++			bias-pull-down;
++			input-enable;
++		};
++		pins_cmd1_dat {
++			pinmux = <0xd700>;
++			bias-pull-down;
++			input-enable;
++		};
++	};
++	aud_clk_mosi_on: aud_clk_mosi_on {
++		pins_cmd0_dat {
++			pinmux = <0xd601>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++		pins_cmd1_dat {
++			pinmux = <0xd701>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++	};
++	aud_dat_mosi_off: aud_dat_mosi_off {
++		pins_cmd1_dat {
++			pinmux = <0xd800>;
++			bias-pull-down;
++			input-enable;
++		};
++		pins_cmd2_dat {
++			pinmux = <0xd900>;
++			bias-pull-down;
++			input-enable;
++		};
++	};
++	aud_dat_mosi_on: aud_dat_mosi_on {
++		pins_cmd1_dat {
++			pinmux = <0xd801>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++		pins_cmd2_dat {
++			pinmux = <0xd901>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++	};
++	aud_dat_miso_off: aud_dat_miso_off {
++		pins_cmd1_dat {
++			pinmux = <0xda00>;
++			bias-pull-down;
++			input-enable;
++		};
++		pins_cmd2_dat {
++			pinmux = <0xdb00>;
++			bias-disable;
++			input-enable;
++		};
++	};
++	aud_dat_miso_on: aud_dat_miso_on {
++		pins_cmd1_dat {
++			pinmux = <0xda01>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++		pins_cmd2_dat {
++			pinmux = <0xdb01>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++	};
++	aud_gpio_i2s3_off: aud_gpio_i2s3_off {
++		pins_cmd1_dat {
++			pinmux = <0x2000>;
++			bias-pull-down;
++			input-enable;
++		};
++		pins_cmd2_dat {
++			pinmux = <0x2100>;
++			bias-pull-down;
++			input-enable;
++		};
++		pins_cmd3_dat {
++			pinmux = <0x2300>;
++			bias-pull-down;
++			input-enable;
++		};
++	};
++	aud_gpio_i2s3_on: aud_gpio_i2s3_on {
++		pins_cmd1_dat {
++			pinmux = <0x2001>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++		pins_cmd2_dat {
++			pinmux = <0x2101>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++		pins_cmd3_dat {
++			pinmux = <0x2301>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++	};
++	aud_dat_mosi_ch34_off: aud_dat_mosi_ch34_off {
++		pins_cmd1_dat {
++			pinmux = <0xc400>;
++			bias-pull-down;
++			input-enable;
++		};
++	};
++	aud_dat_mosi_ch34_on: aud_dat_mosi_ch34_on {
++		pins_cmd1_dat {
++			pinmux = <0xc401>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++	};
++	aud_dat_miso_ch34_off: aud_dat_miso_ch34_off {
++		pins_cmd1_dat {
++			pinmux = <0xc700>;
++			bias-pull-down;
++			input-enable;
++		};
++	};
++	aud_dat_miso_ch34_on: aud_dat_miso_ch34_on {
++		pins_cmd1_dat {
++			pinmux = <0xc701>;
++			bias-disable;
++			input-schmitt-enable;
++		};
++	};
++};
+diff --git a/drivers/misc/mediatek/ccci/Makefile b/drivers/misc/mediatek/ccci/Makefile
+index 0095a30..bb474ee 100644
+--- a/drivers/misc/mediatek/ccci/Makefile
++++ b/drivers/misc/mediatek/ccci/Makefile
+@@ -5,7 +5,7 @@ op6893-ccci-lk-$(CONFIG_OP6893_CCCI_SMEM) += ccci-smem.o
+ op6893-ccci-lk-$(CONFIG_OP6893_CCCI_MD_PLATFORM) += ccci-md-power.o ccci-md-platform.o ccci-md-ee.o
+ op6893-ccci-lk-$(CONFIG_OP6893_CCCI_CCIF) += ccci-ccif.o ccci-ccif-ring.o ccci-ccif-hw.o \
+ 	ccci-ccif-protocol.o ccci-ccif-rx.o
+-op6893-ccci-lk-$(CONFIG_OP6893_CCCI_HANDSHAKE) += ccci-runtime.o ccci-runtime-profile.o ccci-ccif-tx.o \
++op6893-ccci-lk-$(CONFIG_OP6893_CCCI_HANDSHAKE) += ccci-runtime.o ccci-runtime-profile.o ccci-ccb.o ccci-ccif-tx.o \
+ 	ccci-handshake.o ccci-ccif-control.o
+ obj-$(CONFIG_OP6893_CCCI_DPMAIF) += ccci-dpmaif.o ccci-dpmaif-format.o
+ obj-$(CONFIG_OP6893_CCCI_RESOURCES) += ccci-resources.o
+@@ -27,7 +27,7 @@ obj-$(CONFIG_OP6893_CCCI_SCP_RUNTIME) += ccci-scp-runtime.o ccci-scp-client.o
+ obj-$(CONFIG_OP6893_CCCI_CCISM) += ccci-ccism.o ccci-ccism-session.o ccci-ccism-bridge.o
+ op6893-ccci-lk-$(CONFIG_OP6893_CCCI_SERVICES) += ccci-fs-protocol.o ccci-rpc-protocol.o \
+ 	ccci-service-router.o ccci-service-session.o ccci-service-endpoint.o ccci-rpc-provider.o ccci-rpc-op6893.o \
+-	ccci-rpc-x6710.o \
++	ccci-rpc-x6710.o ccci-rpc-denniz.o \
+ 	ccci-rpc-lhif.o
+ op6893-ccci-lk-$(CONFIG_OP6893_CCCI_DISPATCH) += ccci-port-dispatch.o ccci-md-at.o ccci-md-net.o
+ op6893-ccci-lk-$(CONFIG_OP6893_CCCI_NVRAM_CACHE) += ccci-nvram-cache.o
+diff --git b/drivers/misc/mediatek/ccci/ccci-ccb.c b/drivers/misc/mediatek/ccci/ccci-ccb.c
+new file mode 100644
+index 0000000..fd56236
+--- /dev/null
++++ b/drivers/misc/mediatek/ccci/ccci-ccb.c
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Stock MT6885/MT6893 CCB control descriptors for the MD shared-memory manager. */
++#include <linux/align.h>
++#include <linux/errno.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/mm.h>
++
++#include "ccci-ccb.h"
++#include "ccci-smem.h"
++
++#define CCB_CTRL_USER		CCCI_SMEM_RAW_CCB_CTRL
++#define CCB_CTRL_BYTES		0x1000
++#define CCB_DESC_WORDS		16
++#define CCB_GUARD_END		0xeeff0011
++#define CCB_DUMMY_PAGE		128
++
++struct ccci_ccb_desc {
++	u32 dl_page;
++	u32 ul_page;
++	u32 dl_buff;
++	u32 ul_buff;
++};
++
++/* BSP ccb_configs from mt6885/ccci_platform.c (MD generation 6297). */
++static const struct ccci_ccb_desc ccb_descs[] = {
++	{ 1024, 1024, 1024 * 32, 1024 * 32 },			/* CTRL */
++	{ 20 * 1024, CCB_DUMMY_PAGE, 20 * 1024 * 6, CCB_DUMMY_PAGE }, /* exception */
++	{ 512, 1024, 512 * 72, 1024 * 32 },			/* PS */
++	{ 512, CCB_DUMMY_PAGE, 512 * 64, CCB_DUMMY_PAGE },	/* HW logger 1 */
++	{ 512, CCB_DUMMY_PAGE, 512 * 64, CCB_DUMMY_PAGE },	/* HW logger 2 */
++	{ 512, CCB_DUMMY_PAGE, 512 * 256, CCB_DUMMY_PAGE },	/* HW logger 3 */
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE },
++	{ CCB_DUMMY_PAGE, CCB_DUMMY_PAGE, CCB_DUMMY_PAGE * 5, CCB_DUMMY_PAGE }, /* padding */
++	{ 512, 1024, 512 * 32, 1024 * 16 },			/* MD monitor */
++	{ 65 * 1024, 63 * 1024, 65 * 1024 * 8, 63 * 1024 * 8 },	/* META */
++};
++
++static const u8 ccb_groups[] = { 18, 19, ARRAY_SIZE(ccb_descs) };
++
++u32 ccci_ccb_total_bytes(void)
++{
++	u32 total = 0;
++	u32 start = 0;
++
++	for (u32 g = 0; g < ARRAY_SIZE(ccb_groups); g++) {
++		u32 sum = 0;
++
++		for (u32 i = start; i < ccb_groups[g]; i++)
++			sum += ccb_descs[i].dl_buff + ccb_descs[i].ul_buff;
++		total += ALIGN(sum, SZ_4K);
++		start = ccb_groups[g];
++	}
++	return total;
++}
++
++int ccci_ccb_prepare(struct device *dev, const struct ccci_smem_layout *smem)
++{
++	const struct ccci_smem_region *region;
++	void __iomem *map;
++	int ret = 0;
++
++	if (!dev || !smem)
++		return -EINVAL;
++	region = &smem->users[CCB_CTRL_USER];
++	if (!region->present || region->cached || region->no_map ||
++	    region->size != CCB_CTRL_BYTES || (region->ap & ~PAGE_MASK))
++		return -ERANGE;
++	map = memremap(region->ap, CCB_CTRL_BYTES, MEMREMAP_WC);
++	if (!map)
++		return -ENOMEM;
++	for (u32 i = 0; i < CCB_CTRL_BYTES / sizeof(u32); i++)
++		writel(0, map + i * sizeof(u32));
++	for (u32 i = 0; i < ARRAY_SIZE(ccb_descs); i++) {
++		void __iomem *d = map + i * CCB_DESC_WORDS * sizeof(u32);
++
++		writel(ccb_descs[i].dl_page, d + 5 * sizeof(u32));
++		writel(ccb_descs[i].dl_buff, d + 6 * sizeof(u32));
++		writel(CCB_GUARD_END, d + 7 * sizeof(u32));
++		writel(ccb_descs[i].ul_page, d + 13 * sizeof(u32));
++		writel(ccb_descs[i].ul_buff, d + 14 * sizeof(u32));
++		writel(CCB_GUARD_END, d + 15 * sizeof(u32));
++	}
++	if (readl(map + 7 * sizeof(u32)) != CCB_GUARD_END ||
++	    readl(map + ((ARRAY_SIZE(ccb_descs) - 1) * CCB_DESC_WORDS + 15) *
++		  sizeof(u32)) != CCB_GUARD_END)
++		ret = -EIO;
++	memunmap(map);
++	return ret;
++}
+diff --git b/drivers/misc/mediatek/ccci/ccci-ccb.h b/drivers/misc/mediatek/ccci/ccci-ccb.h
+new file mode 100644
+index 0000000..cd417ff
+--- /dev/null
++++ b/drivers/misc/mediatek/ccci/ccci-ccb.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __CCCI_CCB_H
++#define __CCCI_CCB_H
++
++#include <linux/device.h>
++#include <linux/types.h>
++
++struct ccci_smem_layout;
++
++/* Write the 20 stock MT6885/MT6893 CCB_CTRL descriptors before MD start. */
++int ccci_ccb_prepare(struct device *dev, const struct ccci_smem_layout *smem);
++u32 ccci_ccb_total_bytes(void);
++
++#endif
+diff --git a/drivers/misc/mediatek/ccci/ccci-ccism-bridge.c b/drivers/misc/mediatek/ccci/ccci-ccism-bridge.c
+index 825fdca..fa5ef98 100644
+--- a/drivers/misc/mediatek/ccci/ccci-ccism-bridge.c
++++ b/drivers/misc/mediatek/ccci/ccci-ccism-bridge.c
+@@ -58,10 +58,11 @@ static int bridge_on(void *context)
+ 	bridge->smc_attempted = true;
+ 	/* Same-board SCP_CLK_SET_DONE. No address or alternative ABI is passed. */
+ 	arm_smccc_smc(MTK_SIP_KERNEL_CCCI_CONTROL, 13, 0, 0, 0, 0, 0, 0, &result);
+-	if (result.a0 == (unsigned long)SMCCC_RET_NOT_SUPPORTED)
+-		return -EOPNOTSUPP;
+-	/* Conservative bring-up policy: vendor logs a0 but does not define it. */
+-	return result.a0 ? -EIO : 0;
++	/* The vendor path logs a0 but does not define a nonzero value as fatal. */
++	if (result.a0)
++		pr_info("ccci-ccism: SCP_CLK_SET_DONE a0=%#lx a1=%#lx\n",
++			result.a0, result.a1);
++	return 0;
+ }
+ 
+ static int bridge_md_send(void *context, u32 message)
+diff --git a/drivers/misc/mediatek/ccci/ccci-lk-inspect.c b/drivers/misc/mediatek/ccci/ccci-lk-inspect.c
+index 9a58c81..53c9c9d 100644
+--- a/drivers/misc/mediatek/ccci/ccci-lk-inspect.c
++++ b/drivers/misc/mediatek/ccci/ccci-lk-inspect.c
+@@ -16,20 +16,33 @@ static int ccci_lk_get_region(struct device_node *node, const char *name,
+ 			      struct ccci_lk_region *region)
+ {
+ 	struct device_node *memory, *parent;
++	const char *compat = NULL;
+ 	struct resource resource;
+ 	int index, ret;
+ 
+ 	index = of_property_match_string(node, "memory-region-names", name);
+-	if (index < 0)
+-		return index;
+-	memory = of_parse_phandle(node, "memory-region", index);
++	if (index >= 0) {
++		memory = of_parse_phandle(node, "memory-region", index);
++	} else {
++		/* OnePlus LK adds the modem reserved-memory nodes itself; find
++		 * them by compatible instead of adding conflicting fixed mblocks. */
++		if (!strcmp(name, "tags"))
++			compat = "mediatek,ccci_tag_mem";
++		else if (!strcmp(name, "noncached"))
++			compat = "mediatek,ap_md_nc_smem";
++		else if (!strcmp(name, "cached"))
++			compat = "mediatek,ccci";
++		if (!compat)
++			return -EINVAL;
++		memory = of_find_compatible_node(NULL, NULL, compat);
++	}
+ 	if (!memory)
+ 		return -EINVAL;
+ 	parent = of_get_parent(memory);
+ 	ret = -EINVAL;
+ 	if (!parent || !of_node_name_eq(parent, "reserved-memory") ||
++	    !of_device_is_available(memory) ||
+ 	    of_n_addr_cells(memory) != 2 || of_n_size_cells(memory) != 2 ||
+-	    !of_property_read_bool(memory, "no-map") ||
+ 	    of_property_read_bool(memory, "reusable") ||
+ 	    of_property_count_u32_elems(memory, "reg") != 4)
+ 		goto out;
+@@ -91,11 +104,13 @@ static int ccci_lk_inspect_probe(struct platform_device *pdev)
+ 		ret = -ENOMEM;
+ 		goto out;
+ 	}
+-	if (!devm_request_mem_region(dev, header.base, header.size, dev_name(dev))) {
+-		ret = -EBUSY;
+-		goto out;
+-	}
+-	/* Only the bounded LK tag buffer; never map MD firmware or shared memory. */
++	/*
++	 * Only the bounded LK tag buffer; never map MD firmware or shared memory.
++	 * On this board LK provides the tag region as a normal reserved-memory
++	 * node (no no-map), so its iomem resource is already marked busy and
++	 * devm_request_mem_region() would fail; the reserved-memory binding is
++	 * what keeps it out of the allocator.
++	 */
+ 	mapping = memremap(header.base, header.size, MEMREMAP_WB);
+ 	if (!mapping) {
+ 		ret = -ENOMEM;
+@@ -150,7 +165,8 @@ static int ccci_lk_inspect_probe(struct platform_device *pdev)
+ 	}
+ 	if (IS_ENABLED(CONFIG_OP6893_CCCI_MD_PLATFORM) &&
+ 	    (of_device_is_compatible(dev->of_node, "realme,op6893-modem-platform") ||
+-	     of_device_is_compatible(dev->of_node, "infinix,x6710-modem-platform"))) {
++	     of_device_is_compatible(dev->of_node, "infinix,x6710-modem-platform") ||
++	     of_device_is_compatible(dev->of_node, "oneplus,denniz-modem-platform"))) {
+ 		stage = "platform-owner";
+ 		ret = ccci_md_platform_create(pdev, smem);
+ 	}
+@@ -169,6 +185,7 @@ static const struct of_device_id ccci_lk_inspect_match[] = {
+ #ifdef CONFIG_OP6893_CCCI_MD_PLATFORM
+ 	{ .compatible = "realme,op6893-modem-platform" },
+ 	{ .compatible = "infinix,x6710-modem-platform" },
++	{ .compatible = "oneplus,denniz-modem-platform" },
+ #endif
+ 	{}
+ };
+@@ -178,7 +195,8 @@ static void ccci_lk_inspect_shutdown(struct platform_device *pdev)
+ {
+ 	if (IS_ENABLED(CONFIG_OP6893_CCCI_MD_PLATFORM) &&
+ 	    (of_device_is_compatible(pdev->dev.of_node, "realme,op6893-modem-platform") ||
+-	     of_device_is_compatible(pdev->dev.of_node, "infinix,x6710-modem-platform")))
++	     of_device_is_compatible(pdev->dev.of_node, "infinix,x6710-modem-platform") ||
++	     of_device_is_compatible(pdev->dev.of_node, "oneplus,denniz-modem-platform")))
+ 		ccci_md_platform_shutdown(pdev);
+ }
+ 
+diff --git a/drivers/misc/mediatek/ccci/ccci-md-boot.c b/drivers/misc/mediatek/ccci/ccci-md-boot.c
+index 1518cc8..52ff8d9 100644
+--- a/drivers/misc/mediatek/ccci/ccci-md-boot.c
++++ b/drivers/misc/mediatek/ccci/ccci-md-boot.c
+@@ -10,6 +10,7 @@
+ #include <linux/soc/mediatek/mtk_sip_svc.h>
+ #include <linux/sysfs.h>
+ 
++#include "ccci-ccb.h"
+ #include "ccci-ccif.h"
+ #include "ccci-dpmaif.h"
+ #include "ccci-md-boot.h"
+@@ -184,6 +185,8 @@ int ccci_md_boot_prepare(struct ccci_md_boot *boot, const struct ccci_smem_layou
+ 	if (!ret)
+ 		ret = restart ? ccci_smem_clear_restart(smem) :
+ 			ccci_smem_clear_first(boot->dev, smem);
++	if (!ret)
++		ret = ccci_ccb_prepare(boot->dev, smem);
+ 	if (!ret)
+ 		ret = ccci_runtime_bootstrap(smem, &info, boot->offers);
+ 	if (!ret)
+diff --git a/drivers/misc/mediatek/ccci/ccci-md-platform.c b/drivers/misc/mediatek/ccci/ccci-md-platform.c
+index 216ddd4..a2d429f 100644
+--- a/drivers/misc/mediatek/ccci/ccci-md-platform.c
++++ b/drivers/misc/mediatek/ccci/ccci-md-platform.c
+@@ -33,6 +33,7 @@
+ #include "ccci-port-dispatch.h"
+ #include "ccci-rpc-op6893.h"
+ #include "ccci-rpc-x6710.h"
++#include "ccci-rpc-denniz.h"
+ #include "ccci-md-power.h"
+ #include "ccci-smem.h"
+ #include "ccci-smem-clear.h"
+@@ -1265,8 +1266,11 @@ int ccci_md_platform_create(struct platform_device *pdev, const struct ccci_smem
+ 			return dev_err_probe(dev, ret, "service endpoint unavailable\n");
+ 		}
+ 		if (of_machine_is_compatible("realme,op6893") ||
+-		    of_machine_is_compatible("infinix,x6710")) {
++		    of_machine_is_compatible("infinix,x6710") ||
++		    of_machine_is_compatible("oneplus,denniz")) {
+ 			const struct ccci_rpc_provider *provider =
++				of_machine_is_compatible("oneplus,denniz") ?
++				ccci_rpc_denniz_provider() :
+ 				of_machine_is_compatible("infinix,x6710") ?
+ 				ccci_rpc_x6710_provider() : ccci_rpc_op6893_provider();
+ 			ret = ccci_service_endpoint_set_rpc(md->services, provider);
+diff --git b/drivers/misc/mediatek/ccci/ccci-rpc-denniz.c b/drivers/misc/mediatek/ccci/ccci-rpc-denniz.c
+new file mode 100644
+index 0000000..d598051
+--- /dev/null
++++ b/drivers/misc/mediatek/ccci/ccci-rpc-denniz.c
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * OnePlus Nord 2 5G (oneplus-denniz) board facts for the CCCI service RPC.
++ *
++ * Transcribed from the handset's stock live device tree:
++ *   /gpio_usage_mapping: each property is <pinctrl phandle, MD-view cell, 0>;
++ *     the value used here is cell 1 (the MD GPIO number).
++ *   /md1_sim1_hot_plug_eint: interrupts <0 8>, debounce <0 10000>,
++ *     src_pin <0 1>; no socket/dedicated flags.
++ *   /md_attr_node: mediatek,md_product_name_model_id = <0x515f> (20831),
++ *     mediatek,md_drdi_rf_set_idx = <1>.
++ * No hardware access or inferred per-boot values are done here.
++ */
++#include <linux/kernel.h>
++
++#include "ccci-rpc-provider.h"
++#include "ccci-rpc-denniz.h"
++
++static const struct ccci_rpc_named_fact denniz_gpio[] = {
++	{ "GPIO_SIM1_HOT_PLUG", 0x2b },
++	{ "GPIO_SIM2_SCLK",     0x2d },
++	{ "GPIO_SIM2_SRST",     0x2e },
++	{ "GPIO_SIM2_SIO",      0x2f },
++	{ "GPIO_SIM1_SIO",      0x30 },
++	{ "GPIO_SIM1_SRST",     0x31 },
++	{ "GPIO_SIM1_SCLK",     0x32 },
++	{ "GPIO_FDD_BAND_SUPPORT_DETECT_1ST_PIN", 0x3f },
++	{ "GPIO_FDD_BAND_SUPPORT_DETECT_2ND_PIN", 0x40 },
++	{ "GPIO_FDD_BAND_SUPPORT_DETECT_3RD_PIN", 0x41 },
++	{ "GPIO_FDD_BAND_SUPPORT_DETECT_4TH_PIN", 0x42 },
++	/* Vendor port_rpc.c aliases; values are MD-view cells, not Linux GPIOs. */
++	{ "GPIO_FDD_Band_Support_Detection_1", 0x3f },
++	{ "GPIO_FDD_Band_Support_Detection_2", 0x40 },
++	{ "GPIO_FDD_Band_Support_Detection_3", 0x41 },
++	{ "GPIO_FDD_Band_Support_Detection_4", 0x42 },
++};
++
++/* NUM, debounce milliseconds, polarity, sensitivity, socket, dedicated, src. */
++static const struct ccci_rpc_eint_fact denniz_eint[] = {
++	{ "MD1_SIM1_HOT_PLUG_EINT", { 0, 10, 0, 0, 0, 0, 1 } },
++	{ "MD1_SIM2_HOT_PLUG_EINT", { 1, 10, 1, 0, 0, 0, 2 } },
++};
++
++static const struct ccci_rpc_named_fact denniz_dtsi[] = {
++	{ "mediatek,md_product_name_model_id", 0x515f },
++	{ "mediatek,md_drdi_rf_set_idx",       1 },
++	/* Vendor u32 lookup also accepts the compatible string's first BE cell. */
++	{ "compatible", 0x6d656469 },
++};
++
++static const struct ccci_rpc_provider denniz_provider = {
++	.gpio = denniz_gpio,
++	.dtsi = denniz_dtsi,
++	.eint = denniz_eint,
++	.gpio_count = ARRAY_SIZE(denniz_gpio),
++	.dtsi_count = ARRAY_SIZE(denniz_dtsi),
++	.eint_count = ARRAY_SIZE(denniz_eint),
++	.gpio_present = true,
++	.dtsi_present = true,
++	.eint_present = true,
++};
++
++const struct ccci_rpc_provider *ccci_rpc_denniz_provider(void)
++{
++	return &denniz_provider;
++}
+diff --git b/drivers/misc/mediatek/ccci/ccci-rpc-denniz.h b/drivers/misc/mediatek/ccci/ccci-rpc-denniz.h
+new file mode 100644
+index 0000000..112ac22
+--- /dev/null
++++ b/drivers/misc/mediatek/ccci/ccci-rpc-denniz.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __CCCI_RPC_DENNIZ_H
++#define __CCCI_RPC_DENNIZ_H
++
++struct ccci_rpc_provider;
++
++const struct ccci_rpc_provider *ccci_rpc_denniz_provider(void);
++
++#endif /* __CCCI_RPC_DENNIZ_H */
+diff --git a/drivers/misc/mediatek/ccci/ccci-runtime-profile.c b/drivers/misc/mediatek/ccci/ccci-runtime-profile.c
+index fb3b6c2..b90b7ab 100644
+--- a/drivers/misc/mediatek/ccci/ccci-runtime-profile.c
++++ b/drivers/misc/mediatek/ccci/ccci-runtime-profile.c
+@@ -8,6 +8,8 @@
+ #include <linux/timekeeping.h>
+ #include <linux/unaligned.h>
+ 
++#include "ccci-ccb.h"
++#include "ccci-ccif-ring.h"
+ #include "ccci-runtime.h"
+ #include "ccci-smem.h"
+ 
+@@ -161,7 +163,7 @@ static int profile_aux(const struct ccci_smem_layout *smem,
+ 			words[0] = ctrl->md;
+ 			words[1] = ctrl->size;
+ 			words[2] = data->md;
+-			words[3] = total;
++			words[3] = ccci_ccb_total_bytes();
+ 			profile_words(&offers[15], 16, words, 4);
+ 		}
+ 	}
+@@ -184,6 +186,7 @@ int ccci_runtime_bootstrap(const struct ccci_smem_layout *smem,
+ 	static const u32 features[] = { 1, 2, 14, 28, 36 };
+ 	const struct ccci_smem_region *region, *other;
+ 	struct ccci_runtime_plan plan;
++	struct ccci_ccif_layout ccif_layout;
+ 	int ret;
+ 	u32 i, j;
+ 
+@@ -196,6 +199,9 @@ int ccci_runtime_bootstrap(const struct ccci_smem_layout *smem,
+ 	    boot->crystal != CCCI_RUNTIME_CRYSTAL_ABSENT)
+ 		return -ENODATA;
+ 	ret = ccci_runtime_plan(smem, &plan);
++	if (ret)
++		return ret;
++	ret = ccci_ccif_plan(smem, &ccif_layout);
+ 	if (ret)
+ 		return ret;
+ 	/* Validate all sources before emitting even the first capability. */
+@@ -226,9 +232,18 @@ int ccci_runtime_bootstrap(const struct ccci_smem_layout *smem,
+ 	}
+ 	profile_offer(&offers[0], 16, 0, boot->booting_start_id);
+ 	for (i = 0; i < ARRAY_SIZE(users); i++) {
++		u32 size;
++
+ 		region = &smem->users[users[i]];
+-		profile_offer(&offers[features[i]], 8, region->md,
+-			      i ? region->size : EXCEPTION_BYTES);
++		/* Vendor replaces the two CCIF ring regions' size with the
++		 * formatted ring span before publishing runtime features 2/28. */
++		if (i == 1)
++			size = ccif_layout.used[CCCI_CCIF_NORMAL];
++		else if (i == 3)
++			size = ccif_layout.used[CCCI_CCIF_EXCEPTION];
++		else
++			size = i ? region->size : EXCEPTION_BYTES;
++		profile_offer(&offers[features[i]], 8, region->md, size);
+ 	}
+ 	/* ENABLE_32K_CLK_LESS: support means no external 32 kHz crystal. */
+ 	if (boot->crystal == CCCI_RUNTIME_CRYSTAL_ABSENT)
+diff --git a/drivers/misc/mediatek/ccci/ccci-scp-inspect.c b/drivers/misc/mediatek/ccci/ccci-scp-inspect.c
+index c2b4d12..2658e25 100644
+--- a/drivers/misc/mediatek/ccci/ccci-scp-inspect.c
++++ b/drivers/misc/mediatek/ccci/ccci-scp-inspect.c
+@@ -121,7 +121,8 @@ static int ccci_scp_inspect_copy(struct ccci_scp_inspect *inspect, u8 *buffer,
+ 	inspect->header_reads++;
+ 	if (bytes != CCCI_SCP_REGION_LEGACY_BYTES &&
+ 	    bytes != CCCI_SCP_REGION_BYTES &&
+-	    bytes != CCCI_SCP_REGION_X6710_BYTES) {
++	    bytes != CCCI_SCP_REGION_X6710_BYTES &&
++	    bytes != CCCI_SCP_REGION_OP11_BYTES) {
+ 		pr_info("ccci scp: unexpected region header size %u\n", bytes);
+ 		return -EPROTONOSUPPORT;
+ 	}
+@@ -418,14 +419,30 @@ free:
+ }
+ #endif
+ 
+-static int ccci_scp_inspect_reservation(struct device_node *np, unsigned int index,
++static int ccci_scp_inspect_reservation(struct device_node *np,
++					const char *name, unsigned int index,
+ 					struct ccci_scp_span *span)
+ {
+ 	struct device_node *node, *parent;
++	const char *compat = NULL;
+ 	struct reserved_mem *rmem;
+-	int ret = -EINVAL;
++	int idx, ret = -EINVAL;
+ 
+-	node = of_parse_phandle(np, "memory-region", index);
++	idx = of_property_match_string(np, "memory-region-names", name);
++	if (idx >= 0) {
++		node = of_parse_phandle(np, "memory-region", idx);
++	} else {
++		/* OnePlus LK provides the SCP firmware reservation; find it by
++		 * compatible rather than duplicating a fixed fixed-address mblock. */
++		if (!strcmp(name, "firmware")) {
++			compat = "mediatek,SCP-reserved";
++		} else if (!strcmp(name, "share")) {
++			compat = "mediatek,reserve-memory-scp_share";
++		} else {
++			return -EINVAL;
++		}
++		node = of_find_compatible_node(NULL, NULL, compat);
++	}
+ 	if (!node)
+ 		return -EINVAL;
+ 	parent = of_get_parent(node);
+@@ -461,16 +478,13 @@ int ccci_scp_inspect_create(struct platform_device *pdev, void __iomem * const m
+ 	if (!pdev || !maps || !maps[0] || !maps[1] || !maps[2] || !lock || !check)
+ 		return -EINVAL;
+ 	np = pdev->dev.of_node;
+-	if (of_property_match_string(np, "memory-region-names", "firmware") != 0 ||
+-	    of_property_match_string(np, "memory-region-names", "share") != 1)
+-		return -EINVAL;
+ 	inspect = devm_kzalloc(&pdev->dev, sizeof(*inspect), GFP_KERNEL);
+ 	if (!inspect)
+ 		return -ENOMEM;
+-	ret = ccci_scp_inspect_reservation(np, 0, &inspect->firmware);
++	ret = ccci_scp_inspect_reservation(np, "firmware", 0, &inspect->firmware);
+ 	if (ret)
+ 		return ret;
+-	ret = ccci_scp_inspect_reservation(np, 1, &inspect->share);
++	ret = ccci_scp_inspect_reservation(np, "share", 1, &inspect->share);
+ 	if (ret)
+ 		return ret;
+ 	if ((inspect->firmware.base < inspect->share.base + inspect->share.size &&
+diff --git a/drivers/misc/mediatek/ccci/ccci-scp-memory.c b/drivers/misc/mediatek/ccci/ccci-scp-memory.c
+index cceead9..3bbdd7d 100644
+--- a/drivers/misc/mediatek/ccci/ccci-scp-memory.c
++++ b/drivers/misc/mediatek/ccci/ccci-scp-memory.c
+@@ -28,7 +28,8 @@ int ccci_scp_decode_region(const void *buffer, size_t length,
+ 	memset(region, 0, sizeof(*region));
+ 	if (!buffer || (length != CCCI_SCP_REGION_LEGACY_BYTES &&
+ 			length != CCCI_SCP_REGION_BYTES &&
+-			length != CCCI_SCP_REGION_X6710_BYTES))
++			length != CCCI_SCP_REGION_X6710_BYTES &&
++			length != CCCI_SCP_REGION_OP11_BYTES))
+ 		return -EMSGSIZE;
+ 	/* struct_size is the eighth u32, not the first member. */
+ 	if (get_unaligned_le32(raw + 28) != length)
+@@ -40,8 +41,10 @@ int ccci_scp_decode_region(const void *buffer, size_t length,
+ 	value.dram.base = get_unaligned_le32(raw + 16);
+ 	value.dram.size = get_unaligned_le32(raw + 20);
+ 	value.backup_start = get_unaligned_le32(raw + 24);
+-	value.regdump.base = get_unaligned_le32(raw + 44);
+-	value.regdump.size = get_unaligned_le32(raw + 48);
++	if (length >= 52) {
++		value.regdump.base = get_unaligned_le32(raw + 44);
++		value.regdump.size = get_unaligned_le32(raw + 48);
++	}
+ 	if (!ccci_scp_pair_valid(&value.loader) ||
+ 	    !ccci_scp_pair_valid(&value.firmware) ||
+ 	    !ccci_scp_pair_valid(&value.dram) ||
+diff --git a/drivers/misc/mediatek/ccci/ccci-scp-memory.h b/drivers/misc/mediatek/ccci/ccci-scp-memory.h
+index 8daee2e..130ad5c 100644
+--- a/drivers/misc/mediatek/ccci/ccci-scp-memory.h
++++ b/drivers/misc/mediatek/ccci/ccci-scp-memory.h
+@@ -10,6 +10,9 @@
+ /* Infinix X6710 LK writes a shorter SCP region header; the fields this
+  * decoder consumes (through offset 52) are all present. */
+ #define CCCI_SCP_REGION_X6710_BYTES	56
++/* OnePlus LK (Android 11 base) stops at regdump_start; regdump_size is
++ * absent and treated as zero. */
++#define CCCI_SCP_REGION_OP11_BYTES	48
+ 
+ struct ccci_scp_span {
+ 	u64 base;
+diff --git a/drivers/misc/mediatek/ccci/ccci-scp-observe.c b/drivers/misc/mediatek/ccci/ccci-scp-observe.c
+index a0f4df9..f3200fb 100644
+--- a/drivers/misc/mediatek/ccci/ccci-scp-observe.c
++++ b/drivers/misc/mediatek/ccci/ccci-scp-observe.c
+@@ -176,7 +176,8 @@ static int ccci_scp_header_copy(void __iomem *header, u8 *buffer, size_t *length
+ 	bytes = readl(header + 28);
+ 	if (bytes != CCCI_SCP_REGION_LEGACY_BYTES &&
+ 	    bytes != CCCI_SCP_REGION_BYTES &&
+-	    bytes != CCCI_SCP_REGION_X6710_BYTES)
++	    bytes != CCCI_SCP_REGION_X6710_BYTES &&
++	    bytes != CCCI_SCP_REGION_OP11_BYTES)
+ 		return -EPROTONOSUPPORT;
+ 	for (offset = 0; offset < bytes; offset += sizeof(u32))
+ 		put_unaligned_le32(readl(header + offset), first + offset);
+diff --git a/drivers/misc/mediatek/ccci/ccci-scp-queue.c b/drivers/misc/mediatek/ccci/ccci-scp-queue.c
+index 5219f74..9058584 100644
+--- a/drivers/misc/mediatek/ccci/ccci-scp-queue.c
++++ b/drivers/misc/mediatek/ccci/ccci-scp-queue.c
+@@ -2,6 +2,7 @@
+ /* Bounded CPU queue adapter: reserve full batch before completion and ACK. */
+ #include <linux/bitops.h>
+ #include <linux/errno.h>
++#include <linux/printk.h>
+ #include <linux/string.h>
+ 
+ #include "ccci-scp-queue.h"
+@@ -44,8 +45,11 @@ static int ccci_scp_queue_pending(void *context, u32 *mask)
+ 	ret = port->hardware->pending(port->context, &port->pending);
+ 	if (ret)
+ 		return ccci_scp_queue_error(queue, ret);
+-	if (port->pending & ~queue->rx[port->mbox].supported_mask)
++	if (port->pending & ~queue->rx[port->mbox].supported_mask) {
++		pr_info("ccci-scp: unexpected mbox%u pending=%#x supported=%#x\n",
++			port->mbox, port->pending, queue->rx[port->mbox].supported_mask);
+ 		return ccci_scp_queue_error(queue, -EOPNOTSUPP);
++	}
+ 	*mask = port->pending;
+ 	return 0;
+ }
+diff --git a/drivers/misc/mediatek/ccci/ccci-scp-resource-hold.c b/drivers/misc/mediatek/ccci/ccci-scp-resource-hold.c
+index 92079dd..5dc5756 100644
+--- a/drivers/misc/mediatek/ccci/ccci-scp-resource-hold.c
++++ b/drivers/misc/mediatek/ccci/ccci-scp-resource-hold.c
+@@ -362,24 +362,24 @@ static int ccci_scp_initial_asserted(void *context)
+ 
+ static int ccci_scp_initial_layout(struct device *dev, struct ccci_scp_layout *layout)
+ {
+-	u32 tx[42], rx[68];
+-	int ret;
+-
+-	/* This experiment implements the complete same-board 14 TX / 17 RX table. */
+-	if (of_property_count_u32_elems(dev->of_node, "mediatek,send-table") !=
+-	    ARRAY_SIZE(tx) ||
+-	    of_property_count_u32_elems(dev->of_node, "mediatek,recv-table") !=
+-	    ARRAY_SIZE(rx))
++	u32 tx[3 * CCCI_SCP_MAX_CHANNELS], rx[4 * CCCI_SCP_MAX_CHANNELS];
++	int tx_count, rx_count, ret;
++
++	tx_count = of_property_count_u32_elems(dev->of_node, "mediatek,send-table");
++	rx_count = of_property_count_u32_elems(dev->of_node, "mediatek,recv-table");
++	if (tx_count <= 0 || tx_count % 3 ||
++	    tx_count > ARRAY_SIZE(tx) || rx_count <= 0 || rx_count % 4 ||
++	    rx_count > ARRAY_SIZE(rx))
+ 		return -EINVAL;
+ 	ret = of_property_read_u32_array(dev->of_node, "mediatek,send-table",
+-					 tx, ARRAY_SIZE(tx));
++					 tx, tx_count);
+ 	if (ret)
+ 		return ret;
+ 	ret = of_property_read_u32_array(dev->of_node, "mediatek,recv-table",
+-					 rx, ARRAY_SIZE(rx));
++					 rx, rx_count);
+ 	if (ret)
+ 		return ret;
+-	return ccci_scp_build_layout(tx, ARRAY_SIZE(tx), rx, ARRAY_SIZE(rx),
++	return ccci_scp_build_layout(tx, tx_count, rx, rx_count,
+ 				     CCCI_SCP_MAX_MBOXES, layout);
+ }
+ 
+@@ -467,7 +467,7 @@ static ssize_t initial_boot_store(struct device *dev, struct device_attribute *a
+ 		mutex_lock(&owner->lock);
+ 		owner->boot_events++;
+ 		mutex_unlock(&owner->lock);
+-		if (event.pin.channel == 9 || event.pin.channel == 22) {
++		if (event.pin.channel == 9 || event.pin.channel == 26) {
+ 			ret = event.generation == 1 ?
+ 				ccci_scp_decode_ready(&event.pin, event.data, event.bytes,
+ 						      0x180000) : -ESTALE;
+@@ -569,7 +569,8 @@ static int ccci_scp_resource_probe(struct platform_device *pdev)
+ 	int ret;
+ 
+ 	if (!of_machine_is_compatible("realme,op6893") &&
+-	    !of_machine_is_compatible("infinix,x6710"))
++	    !of_machine_is_compatible("infinix,x6710") &&
++	    !of_machine_is_compatible("oneplus,denniz"))
+ 		return -ENODEV;
+ 	owner = devm_kzalloc(dev, sizeof(*owner), GFP_KERNEL);
+ 	if (!owner)
+diff --git a/drivers/misc/mediatek/ccci/ccci-scp-runtime.c b/drivers/misc/mediatek/ccci/ccci-scp-runtime.c
+index 4f1930e..37985bc 100644
+--- a/drivers/misc/mediatek/ccci/ccci-scp-runtime.c
++++ b/drivers/misc/mediatek/ccci/ccci-scp-runtime.c
+@@ -97,7 +97,7 @@ static int ccci_scp_runtime_consume(void *context, const struct ccci_scp_event *
+ 	owner->boot_events++;
+ 	switch (event->pin.channel) {
+ 	case 9:
+-	case 22:
++	case 26:
+ 		ret = ccci_scp_decode_ready(&event->pin, event->data, event->bytes, 0x180000);
+ 		if (ret)
+ 			goto fault;
+@@ -115,7 +115,8 @@ static int ccci_scp_runtime_consume(void *context, const struct ccci_scp_event *
+ 		runtime->apccci_state = state;
+ 		ccci_scp_runtime_notify(owner, state, 0);
+ 		break;
+-	case 21:
++	case 24:
++	case 25:
+ 		runtime->logger_events++;
+ 		break;
+ 	default:
+diff --git a/drivers/misc/mediatek/ccci/ccci-scp-rx.c b/drivers/misc/mediatek/ccci/ccci-scp-rx.c
+index a615e29..7d4f434 100644
+--- a/drivers/misc/mediatek/ccci/ccci-scp-rx.c
++++ b/drivers/misc/mediatek/ccci/ccci-scp-rx.c
+@@ -126,8 +126,8 @@ fault:
+ int ccci_scp_decode_ready(const struct ccci_scp_pin *pin, const void *buffer,
+ 			  size_t length, u32 expected_tcm_bytes)
+ {
+-	/* A/V register the same READY handler for channels 9 and 22. */
+-	if (!pin || (pin->channel != 9 && pin->channel != 22) ||
++	/* Core0/core1 READY channels in the stock denniz mailbox table. */
++	if (!pin || (pin->channel != 9 && pin->channel != 26) ||
+ 	    pin->words != 1 || pin->response)
+ 		return -EPROTONOSUPPORT;
+ 	if (!buffer || length != sizeof(u32))
+diff --git a/drivers/misc/mediatek/ccci/ccci-smem.h b/drivers/misc/mediatek/ccci/ccci-smem.h
+index b3c3618..c894a38 100644
+--- a/drivers/misc/mediatek/ccci/ccci-smem.h
++++ b/drivers/misc/mediatek/ccci/ccci-smem.h
+@@ -8,6 +8,7 @@
+ #define CCCI_SMEM_USERS		42
+ #define CCCI_SMEM_DBM		0
+ #define CCCI_SMEM_CCB		1
++#define CCCI_SMEM_RAW_CCB_CTRL	4
+ #define CCCI_SMEM_DFD		10
+ #define CCCI_SMEM_RUNTIME		14
+ #define CCCI_SMEM_MDSS_DBG	13
+diff --git a/drivers/of/of_reserved_mem.c b/drivers/of/of_reserved_mem.c
+index 8c9d639..e64263d 100644
+--- a/drivers/of/of_reserved_mem.c
++++ b/drivers/of/of_reserved_mem.c
+@@ -158,6 +158,16 @@ static int __init __reserved_mem_reserve_reg(unsigned long node,
+ 			uname, len);
+ 
+ 	nomap = of_get_flat_dt_prop(node, "no-map", NULL) != NULL;
++	/*
++	 * OnePlus LK adds its modem SCP shared-memory carveouts without the
++	 * no-map property even though the AP never uses them as normal RAM.
++	 * Map them as no-map like every other MT6893 board so the CCCI driver
++	 * can map them noncached and reserve the CCIF/CCISM windows.
++	 */
++	if (!nomap && of_flat_dt_is_compatible(0, "oneplus,denniz") &&
++	    (of_flat_dt_is_compatible(node, "mediatek,ccci_tag_mem") ||
++	     of_flat_dt_is_compatible(node, "mediatek,ap_md_nc_smem")))
++		nomap = true;
+ 
+ 	err = fdt_validate_reserved_mem_node(node, NULL);
+ 	if (err && err != -ENODEV)
+diff --git a/sound/soc/codecs/mt6359.c b/sound/soc/codecs/mt6359.c
+index b15bdb1..f0d3a51 100644
+--- a/sound/soc/codecs/mt6359.c
++++ b/sound/soc/codecs/mt6359.c
+@@ -18,6 +18,36 @@
+ 
+ #include "mt6359.h"
+ 
++static void mt6359_dbg_regs(struct mt6359_priv *priv, const char *tag)
++{
++	unsigned int gpio2 = 0, gpio3 = 0, gpio4 = 0, audtop = 0;
++	unsigned int uldl = 0, dlsrc = 0, sdm0 = 0, sdma2 = 0;
++	unsigned int mtkaif = 0, pad = 0, mtkmux = 0;
++	unsigned int a0 = 0, a6 = 0, a9 = 0, a13 = 0, a14 = 0, zcd3 = 0;
++
++	regmap_read(priv->regmap, MT6359_GPIO_MODE2, &gpio2);
++	regmap_read(priv->regmap, MT6359_GPIO_MODE3, &gpio3);
++	regmap_read(priv->regmap, MT6359_GPIO_MODE4, &gpio4);
++	regmap_read(priv->regmap, MT6359_AUDIO_TOP_CON0, &audtop);
++	regmap_read(priv->regmap, MT6359_AFE_UL_DL_CON0, &uldl);
++	regmap_read(priv->regmap, MT6359_AFE_DL_SRC2_CON0_L, &dlsrc);
++	regmap_read(priv->regmap, MT6359_AFUNC_AUD_CON0, &sdm0);
++	regmap_read(priv->regmap, MT6359_AFUNC_AUD_CON2, &sdma2);
++	regmap_read(priv->regmap, MT6359_AFE_ADDA_MTKAIF_CFG0, &mtkaif);
++	regmap_read(priv->regmap, MT6359_AFE_AUD_PAD_TOP, &pad);
++	regmap_read(priv->regmap, MT6359_AFE_MTKAIF_MUX_CFG, &mtkmux);
++	regmap_read(priv->regmap, MT6359_AUDDEC_ANA_CON0, &a0);
++	regmap_read(priv->regmap, MT6359_AUDDEC_ANA_CON6, &a6);
++	regmap_read(priv->regmap, MT6359_AUDDEC_ANA_CON9, &a9);
++	regmap_read(priv->regmap, MT6359_AUDDEC_ANA_CON13, &a13);
++	regmap_read(priv->regmap, MT6359_AUDDEC_ANA_CON14, &a14);
++	regmap_read(priv->regmap, MT6359_ZCD_CON3, &zcd3);
++	dev_info(priv->dev,
++		 "codec_dbg[%s] gpio2=%04x gpio3=%04x gpio4=%04x top=%04x uldl=%04x dlsrc=%04x sdm0=%04x sdma2=%04x mtkaif=%04x pad=%04x mux=%04x ana0=%04x ana6=%04x ana9=%04x ana13=%04x ana14=%04x zcd3=%04x\n",
++		 tag, gpio2, gpio3, gpio4, audtop, uldl, dlsrc, sdm0, sdma2,
++		 mtkaif, pad, mtkmux, a0, a6, a9, a13, a14, zcd3);
++}
++
+ static void mt6359_set_gpio_smt(struct mt6359_priv *priv)
+ {
+ 	/* set gpio SMT mode */
+@@ -41,6 +71,7 @@ static void mt6359_set_playback_gpio(struct mt6359_priv *priv)
+ 	/* sync mosi */
+ 	regmap_write(priv->regmap, MT6359_GPIO_MODE3_CLR, 0x6);
+ 	regmap_write(priv->regmap, MT6359_GPIO_MODE3_SET, 0x1);
++	mt6359_dbg_regs(priv, "set_playback_gpio");
+ }
+ 
+ static void mt6359_reset_playback_gpio(struct mt6359_priv *priv)
+@@ -1074,8 +1105,10 @@ static int mt_rcv_event(struct snd_soc_dapm_widget *w,
+ 	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
+ 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+ 
+-	dev_dbg(priv->dev, "%s(), event 0x%x, mux %u\n",
++	dev_info(priv->dev, "%s(), event 0x%x, mux %u\n",
+ 		__func__, event, snd_soc_dapm_kcontrol_get_value(w->kcontrols[0]));
++	if (event == SND_SOC_DAPM_PRE_PMU)
++		mt6359_dbg_regs(priv, "rcv_pre");
+ 
+ 	switch (event) {
+ 	case SND_SOC_DAPM_PRE_PMU:
+@@ -1119,6 +1152,7 @@ static int mt_rcv_event(struct snd_soc_dapm_widget *w,
+ 		regmap_write(priv->regmap, MT6359_AUDDEC_ANA_CON9, 0x0001);
+ 		/* Switch HS MUX to audio DAC */
+ 		regmap_write(priv->regmap, MT6359_AUDDEC_ANA_CON6, 0x009b);
++		mt6359_dbg_regs(priv, "rcv_post");
+ 		break;
+ 	case SND_SOC_DAPM_PRE_PMD:
+ 		/* HS mux to open */
+@@ -1987,6 +2021,7 @@ static int mt_sdm_event(struct snd_soc_dapm_widget *w,
+ 		/* sdm fifo enable */
+ 		regmap_update_bits(priv->regmap, MT6359_AFUNC_AUD_CON2,
+ 				   0xfffd, 0x000B);
++		mt6359_dbg_regs(priv, "sdm_pre_post");
+ 		break;
+ 	case SND_SOC_DAPM_POST_PMD:
+ 		/* DL scrambler disabling sequence */
+@@ -2648,8 +2683,9 @@ static int mt6359_codec_dai_hw_params(struct snd_pcm_substream *substream,
+ 	unsigned int rate = params_rate(params);
+ 	int id = dai->id;
+ 
+-	dev_dbg(priv->dev, "%s(), id %d, substream->stream %d, rate %d, number %d\n",
++	dev_info(priv->dev, "%s(), id %d, substream->stream %d, rate %d, number %d\n",
+ 		__func__, id, substream->stream, rate, substream->number);
++	mt6359_dbg_regs(priv, "dai_hw_params");
+ 
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+ 		priv->dl_rate[id] = rate;
+@@ -2665,7 +2701,7 @@ static int mt6359_codec_dai_startup(struct snd_pcm_substream *substream,
+ 	struct snd_soc_component *cmpnt = dai->component;
+ 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+ 
+-	dev_dbg(priv->dev, "%s stream %d\n", __func__, substream->stream);
++	dev_info(priv->dev, "%s stream %d\n", __func__, substream->stream);
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+ 		mt6359_set_playback_gpio(priv);
+ 	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+@@ -2680,7 +2716,7 @@ static void mt6359_codec_dai_shutdown(struct snd_pcm_substream *substream,
+ 	struct snd_soc_component *cmpnt = dai->component;
+ 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(cmpnt);
+ 
+-	dev_dbg(priv->dev, "%s stream %d\n", __func__, substream->stream);
++	dev_info(priv->dev, "%s stream %d\n", __func__, substream->stream);
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+ 		mt6359_reset_playback_gpio(priv);
+ 	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+diff --git a/sound/soc/mediatek/mt8192/mt6893-mt6359.c b/sound/soc/mediatek/mt8192/mt6893-mt6359.c
+index d64f24a..ed00796 100644
+--- a/sound/soc/mediatek/mt8192/mt6893-mt6359.c
++++ b/sound/soc/mediatek/mt8192/mt6893-mt6359.c
+@@ -24,6 +24,8 @@
+ #include <sound/pcm_params.h>
+ #include <sound/soc.h>
+ 
++#include "../../codecs/mt6359.h"
++
+ #include "../common/mtk-soc-card.h"
+ #include "../common/mtk-afe-platform-driver.h"
+ #include "../common/mtk-base-afe.h"
+@@ -47,6 +49,25 @@ SND_SOC_DAILINK_DEFS(i2s3,
+ 		     DAILINK_COMP_ARRAY(COMP_DUMMY()),
+ 		     DAILINK_COMP_ARRAY(COMP_EMPTY()));
+ 
++/* FE: AFE UL1 capture from the MT6359 codec */
++SND_SOC_DAILINK_DEFS(capture1,
++		     DAILINK_COMP_ARRAY(COMP_CPU("UL1")),
++		     DAILINK_COMP_ARRAY(COMP_DUMMY()),
++		     DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++/* BE: AFE ADDA <-> MT6359 PMIC codec AIF1 (MTKAIF) */
++SND_SOC_DAILINK_DEFS(primary_codec,
++		     DAILINK_COMP_ARRAY(COMP_CPU("ADDA")),
++		     DAILINK_COMP_ARRAY(COMP_CODEC("mt6359-sound",
++						   "mt6359-snd-codec-aif1")),
++		     DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++/* BE: internal modem voice PCM interface (AFE PCM 2) */
++SND_SOC_DAILINK_DEFS(pcm2,
++		     DAILINK_COMP_ARRAY(COMP_CPU("PCM 2")),
++		     DAILINK_COMP_ARRAY(COMP_DUMMY()),
++		     DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
+ /* OnePlus Nord 2: AFE I2S3 -> two TFA9874 speaker amplifiers */
+ static struct snd_soc_dai_link_component i2s3_tfa_codecs[] = {
+ 	COMP_CODEC("tfa987x.8-0034", "tfa987x-hifi"),
+@@ -130,6 +151,184 @@ static int mt6893_i2s_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 	return 0;
+ }
+ 
++static int mt6893_mt6359_mtkaif_calibration(struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_component *cmpnt_afe =
++		snd_soc_rtdcom_lookup(rtd, AFE_PCM_NAME);
++	struct snd_soc_component *cmpnt_codec =
++		snd_soc_rtd_to_codec(rtd, 0)->component;
++	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(cmpnt_afe);
++	struct mt8192_afe_private *afe_priv = afe->platform_priv;
++	int phase;
++	unsigned int monitor;
++	int test_done_1, test_done_2, test_done_3;
++	int cycle_1, cycle_2, cycle_3;
++	int prev_cycle_1, prev_cycle_2, prev_cycle_3;
++	int chosen_phase_1, chosen_phase_2, chosen_phase_3;
++	int counter;
++	int mtkaif_calib_ok;
++
++	pm_runtime_get_sync(afe->dev);
++	mt8192_afe_gpio_request(afe->dev, true, MT8192_DAI_ADDA, 1);
++	mt8192_afe_gpio_request(afe->dev, true, MT8192_DAI_ADDA, 0);
++	mt8192_afe_gpio_request(afe->dev, true, MT8192_DAI_ADDA_CH34, 1);
++	mt8192_afe_gpio_request(afe->dev, true, MT8192_DAI_ADDA_CH34, 0);
++
++	mt6359_mtkaif_calibration_enable(cmpnt_codec);
++
++	/* set clock protocol 2 */
++	regmap_update_bits(afe->regmap, AFE_AUD_PAD_TOP, 0xff, 0x38);
++	regmap_update_bits(afe->regmap, AFE_AUD_PAD_TOP, 0xff, 0x39);
++
++	/* set test type to synchronizer pulse */
++	regmap_update_bits(afe_priv->topckgen,
++			   CKSYS_AUD_TOP_CFG, 0xffff, 0x4);
++
++	mtkaif_calib_ok = true;
++	afe_priv->mtkaif_calibration_num_phase = 42;	/* mt6359: 0 ~ 42 */
++	afe_priv->mtkaif_chosen_phase[0] = -1;
++	afe_priv->mtkaif_chosen_phase[1] = -1;
++	afe_priv->mtkaif_chosen_phase[2] = -1;
++
++	for (phase = 0;
++	     phase <= afe_priv->mtkaif_calibration_num_phase &&
++	     mtkaif_calib_ok;
++	     phase++) {
++		mt6359_set_mtkaif_calibration_phase(cmpnt_codec,
++						    phase, phase, phase);
++
++		regmap_update_bits(afe_priv->topckgen,
++				   CKSYS_AUD_TOP_CFG, 0x1, 0x1);
++
++		test_done_1 = 0;
++		test_done_2 = 0;
++		test_done_3 = 0;
++		cycle_1 = -1;
++		cycle_2 = -1;
++		cycle_3 = -1;
++		counter = 0;
++		while (test_done_1 == 0 ||
++		       test_done_2 == 0 ||
++		       test_done_3 == 0) {
++			regmap_read(afe_priv->topckgen,
++				    CKSYS_AUD_TOP_MON, &monitor);
++
++			test_done_1 = (monitor >> 28) & 0x1;
++			test_done_2 = (monitor >> 29) & 0x1;
++			test_done_3 = (monitor >> 30) & 0x1;
++			if (test_done_1 == 1)
++				cycle_1 = monitor & 0xf;
++
++			if (test_done_2 == 1)
++				cycle_2 = (monitor >> 4) & 0xf;
++
++			if (test_done_3 == 1)
++				cycle_3 = (monitor >> 8) & 0xf;
++
++			/* handle if never test done */
++			if (++counter > 10000) {
++				dev_err(afe->dev, "%s(), test fail, cycle_1 %d, cycle_2 %d, cycle_3 %d, monitor 0x%x\n",
++					__func__,
++					cycle_1, cycle_2, cycle_3, monitor);
++				mtkaif_calib_ok = false;
++				break;
++			}
++		}
++
++		if (phase == 0) {
++			prev_cycle_1 = cycle_1;
++			prev_cycle_2 = cycle_2;
++			prev_cycle_3 = cycle_3;
++		}
++
++		if (cycle_1 != prev_cycle_1 &&
++		    afe_priv->mtkaif_chosen_phase[0] < 0) {
++			afe_priv->mtkaif_chosen_phase[0] = phase - 1;
++			afe_priv->mtkaif_phase_cycle[0] = prev_cycle_1;
++		}
++
++		if (cycle_2 != prev_cycle_2 &&
++		    afe_priv->mtkaif_chosen_phase[1] < 0) {
++			afe_priv->mtkaif_chosen_phase[1] = phase - 1;
++			afe_priv->mtkaif_phase_cycle[1] = prev_cycle_2;
++		}
++
++		if (cycle_3 != prev_cycle_3 &&
++		    afe_priv->mtkaif_chosen_phase[2] < 0) {
++			afe_priv->mtkaif_chosen_phase[2] = phase - 1;
++			afe_priv->mtkaif_phase_cycle[2] = prev_cycle_3;
++		}
++
++		regmap_update_bits(afe_priv->topckgen,
++				   CKSYS_AUD_TOP_CFG, 0x1, 0x0);
++
++		if (afe_priv->mtkaif_chosen_phase[0] >= 0 &&
++		    afe_priv->mtkaif_chosen_phase[1] >= 0 &&
++		    afe_priv->mtkaif_chosen_phase[2] >= 0)
++			break;
++	}
++
++	if (afe_priv->mtkaif_chosen_phase[0] < 0)
++		chosen_phase_1 = 0;
++	else
++		chosen_phase_1 = afe_priv->mtkaif_chosen_phase[0];
++
++	if (afe_priv->mtkaif_chosen_phase[1] < 0)
++		chosen_phase_2 = 0;
++	else
++		chosen_phase_2 = afe_priv->mtkaif_chosen_phase[1];
++
++	if (afe_priv->mtkaif_chosen_phase[2] < 0)
++		chosen_phase_3 = 0;
++	else
++		chosen_phase_3 = afe_priv->mtkaif_chosen_phase[2];
++
++	mt6359_set_mtkaif_calibration_phase(cmpnt_codec,
++					    chosen_phase_1,
++					    chosen_phase_2,
++					    chosen_phase_3);
++
++	/* disable rx fifo */
++	regmap_update_bits(afe->regmap, AFE_AUD_PAD_TOP, 0xff, 0x38);
++
++	mt6359_mtkaif_calibration_disable(cmpnt_codec);
++
++	mt8192_afe_gpio_request(afe->dev, false, MT8192_DAI_ADDA, 1);
++	mt8192_afe_gpio_request(afe->dev, false, MT8192_DAI_ADDA, 0);
++	mt8192_afe_gpio_request(afe->dev, false, MT8192_DAI_ADDA_CH34, 1);
++	mt8192_afe_gpio_request(afe->dev, false, MT8192_DAI_ADDA_CH34, 0);
++	pm_runtime_put(afe->dev);
++
++	dev_dbg(afe->dev, "%s(), mtkaif_chosen_phase[0/1/2]:%d/%d/%d\n",
++		__func__,
++		afe_priv->mtkaif_chosen_phase[0],
++		afe_priv->mtkaif_chosen_phase[1],
++		afe_priv->mtkaif_chosen_phase[2]);
++
++	return 0;
++}
++
++static int mt6893_mt6359_init(struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_component *cmpnt_afe =
++		snd_soc_rtdcom_lookup(rtd, AFE_PCM_NAME);
++	struct snd_soc_component *cmpnt_codec =
++		snd_soc_rtd_to_codec(rtd, 0)->component;
++	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(cmpnt_afe);
++	struct mt8192_afe_private *afe_priv = afe->platform_priv;
++
++	/* set mtkaif protocol */
++	mt6359_set_mtkaif_protocol(cmpnt_codec,
++				   MT6359_MTKAIF_PROTOCOL_2_CLK_P2);
++	afe_priv->mtkaif_protocol = MTKAIF_PROTOCOL_2_CLK_P2;
++
++	/* mtkaif calibration */
++	mt6893_mt6359_mtkaif_calibration(rtd);
++
++	return 0;
++}
++
++
+ static struct snd_soc_dai_link mt6893_mt6359_dai_links[] = {
+ 	{
+ 		.name = "Playback_1",
+@@ -151,6 +350,29 @@ static struct snd_soc_dai_link mt6893_mt6359_dai_links[] = {
+ 		.ignore_suspend = 1,
+ 		SND_SOC_DAILINK_REG(i2s3),
+ 	},
++	{
++		.name = "Capture_1",
++		.stream_name = "Capture_1",
++		.trigger = { SND_SOC_DPCM_TRIGGER_PRE,
++			     SND_SOC_DPCM_TRIGGER_PRE },
++		.dynamic = 1,
++		.capture_only = 1,
++		.ops = &mtk_soundcard_common_capture_ops,
++		SND_SOC_DAILINK_REG(capture1),
++	},
++	{
++		.name = "Primary Codec",
++		.no_pcm = 1,
++		.ignore_suspend = 1,
++		.init = mt6893_mt6359_init,
++		SND_SOC_DAILINK_REG(primary_codec),
++	},
++	{
++		.name = "PCM 2",
++		.no_pcm = 1,
++		.ignore_suspend = 1,
++		SND_SOC_DAILINK_REG(pcm2),
++	},
+ };
+ 
+ /*
+@@ -209,11 +431,19 @@ static const struct snd_soc_dapm_route mt6893_dapm_routes[] = {
+ 
+ static const struct snd_soc_dapm_widget mt6893_tfa_widgets[] = {
+ 	SND_SOC_DAPM_SPK("Speakers", NULL),
++	SND_SOC_DAPM_SPK("Earpiece", NULL),
++	SND_SOC_DAPM_MIC("Main Mic", NULL),
++	SND_SOC_DAPM_MIC("Headset Mic", NULL),
++	SND_SOC_DAPM_MIC("Ref Mic", NULL),
+ };
+ 
+ static const struct snd_soc_dapm_route mt6893_tfa_routes[] = {
+ 	{ "Speakers", NULL, "Left Speaker" },
+ 	{ "Speakers", NULL, "Right Speaker" },
++	{ "Earpiece", NULL, "Receiver" },
++	{ "AIN0", NULL, "Main Mic" },
++	{ "AIN1", NULL, "Headset Mic" },
++	{ "AIN2", NULL, "Ref Mic" },
+ };
+ 
+ static struct snd_soc_codec_conf mt6893_tfa_conf[] = {
+@@ -243,6 +473,36 @@ static int mt6893_mt6359_late_probe(struct snd_soc_card *card)
+ 		kctl->put(kctl, &ucontrol);
+ 	}
+ 
++	/* Default analogue capture path: main microphone on AIN0 -> ADC_L. */
++	{
++		static const struct {
++			const char *name;
++			unsigned int value;
++		} capture_controls[] = {
++			{ "UL_SRC_MUX", 0 },          /* AMIC */
++			{ "ADDA_UL_Mux", 0 },         /* MTKAIF */
++			{ "MISO0_MUX", 0 },           /* UL1_CH1 */
++			{ "MISO1_MUX", 0 },           /* UL1_CH1 */
++			{ "ADC_L_Mux", 2 },           /* Left Preamplifier */
++			{ "PGA_L_Mux", 1 },           /* AIN0 */
++			{ "AIF Out Mux", 0 },         /* Normal Path */
++			{ "UL1_CH1 ADDA_UL_CH1", 1 },
++			{ "UL1_CH2 ADDA_UL_CH2", 1 },
++			{ "PGA1 Volume", 3 },         /* 18 dB */
++		};
++		unsigned int i;
++
++		for (i = 0; i < ARRAY_SIZE(capture_controls); i++) {
++			kctl = snd_soc_card_get_kcontrol(card,
++							 capture_controls[i].name);
++			if (!kctl)
++				continue;
++			memset(&ucontrol, 0, sizeof(ucontrol));
++			ucontrol.value.integer.value[0] = capture_controls[i].value;
++			kctl->put(kctl, &ucontrol);
++		}
++	}
++
+ 	return 0;
+ }
+ 
+@@ -275,6 +535,9 @@ static int mt6893_mt6359_soc_card_probe(struct mtk_soc_card_data *soc_card_data,
+ 		card->num_dapm_widgets = ARRAY_SIZE(mt6893_tfa_widgets);
+ 		card->dapm_routes = mt6893_tfa_routes;
+ 		card->num_dapm_routes = ARRAY_SIZE(mt6893_tfa_routes);
++		if (mt8192_afe_gpio_init(card->dev))
++			dev_warn(card->dev,
++				 "audio pin setup unavailable; continuing without pinmux\n");
+ 		return 0;
+ 	}
+ 
+@@ -283,9 +546,15 @@ static int mt6893_mt6359_soc_card_probe(struct mtk_soc_card_data *soc_card_data,
+ }
+ 
+ static const unsigned int mt6893_pcm_playback_channels[] = { 1, 2 };
+-static const unsigned int mt6893_pcm_playback_rates[] = { 44100, 48000 };
++static const unsigned int mt6893_pcm_playback_rates[] = {
++	8000, 16000, 32000, 44100, 48000
++};
++static const unsigned int mt6893_pcm_capture_channels[] = { 1, 2 };
++static const unsigned int mt6893_pcm_capture_rates[] = {
++	8000, 16000, 32000, 48000, 96000, 192000
++};
+ 
+-static const struct mtk_pcm_constraints_data mt6893_pcm_constraints[] = {
++static const struct mtk_pcm_constraints_data mt6893_pcm_constraints[MTK_CONSTRAINT_CAPTURE + 1] = {
+ 	[MTK_CONSTRAINT_PLAYBACK] = {
+ 		.channels = &(const struct snd_pcm_hw_constraint_list) {
+ 			.list = mt6893_pcm_playback_channels,
+@@ -296,6 +565,16 @@ static const struct mtk_pcm_constraints_data mt6893_pcm_constraints[] = {
+ 			.count = ARRAY_SIZE(mt6893_pcm_playback_rates),
+ 		},
+ 	},
++	[MTK_CONSTRAINT_CAPTURE] = {
++		.channels = &(const struct snd_pcm_hw_constraint_list) {
++			.list = mt6893_pcm_capture_channels,
++			.count = ARRAY_SIZE(mt6893_pcm_capture_channels),
++		},
++		.rates = &(const struct snd_pcm_hw_constraint_list) {
++			.list = mt6893_pcm_capture_rates,
++			.count = ARRAY_SIZE(mt6893_pcm_capture_rates),
++		},
++	},
+ };
+ 
+ static const struct mtk_soundcard_pdata mt6893_mt6359_pdata = {
+diff --git a/sound/soc/mediatek/mt8192/mt8192-dai-adda.c b/sound/soc/mediatek/mt8192/mt8192-dai-adda.c
+index f8cb846..e2a5ea5 100644
+--- a/sound/soc/mediatek/mt8192/mt8192-dai-adda.c
++++ b/sound/soc/mediatek/mt8192/mt8192-dai-adda.c
+@@ -968,11 +968,17 @@ static const struct snd_soc_dapm_route mtk_dai_adda_routes[] = {
+ 	{"ADDA_DL_CH1", "DL5_CH1", "DL5"},
+ 	{"ADDA_DL_CH2", "DL5_CH2", "DL5"},
+ 
++	{"ADDA_DL_CH1", "PCM_2_CAP_CH1", "PCM 2 Capture"},
++	{"ADDA_DL_CH2", "PCM_2_CAP_CH1", "PCM 2 Capture"},
++	{"ADDA_DL_CH2", "PCM_2_CAP_CH2", "PCM 2 Capture"},
++
+ 	{"ADDA Playback", NULL, "ADDA_DL_CH1"},
+ 	{"ADDA Playback", NULL, "ADDA_DL_CH2"},
+ 
+ 	{"ADDA Playback", NULL, "ADDA Enable"},
+ 	{"ADDA Playback", NULL, "ADDA Playback Enable"},
++	{"ADDA Playback", NULL, "AUD_PAD_TOP"},
++	{"ADDA Playback", NULL, "ADDA_MTKAIF_CFG"},
+ 
+ 	{"ADDA_DL_CH3", "DL1_CH1", "DL1"},
+ 	{"ADDA_DL_CH4", "DL1_CH1", "DL1"},
+@@ -1098,8 +1104,10 @@ static int mtk_dai_adda_hw_params(struct snd_pcm_substream *substream,
+ 			regmap_write(afe->regmap, AFE_ADDA_PREDIS_CON0, 0);
+ 			regmap_write(afe->regmap, AFE_ADDA_PREDIS_CON1, 0);
+ 
+-			regmap_write(afe->regmap,
+-				     AFE_ADDA_DL_SRC2_CON0, dl_src2_con0);
++			/* Preserve SRC_ON (bit0) set by the DAPM supply. */
++			regmap_update_bits(afe->regmap,
++					   AFE_ADDA_DL_SRC2_CON0, 0xfffffffe,
++					   dl_src2_con0 & 0xfffffffe);
+ 			regmap_write(afe->regmap,
+ 				     AFE_ADDA_DL_SRC2_CON1, dl_src2_con1);
+ 
+@@ -1187,8 +1195,10 @@ static int mtk_dai_adda_hw_params(struct snd_pcm_substream *substream,
+ 			regmap_write(afe->regmap,
+ 				     AFE_ADDA_IIR_COEF_10_09, 0x0000C048);
+ 
+-			regmap_write(afe->regmap,
+-				     AFE_ADDA_UL_SRC_CON0, ul_src_con0);
++			/* Preserve UL_SRC_ON (bit0) set by the DAPM supply. */
++			regmap_update_bits(afe->regmap,
++					   AFE_ADDA_UL_SRC_CON0, 0xfffffffe,
++					   ul_src_con0 & 0xfffffffe);
+ 
+ 			/* Using Internal ADC */
+ 			regmap_update_bits(afe->regmap,
+@@ -1246,6 +1256,23 @@ static int mtk_dai_adda_hw_params(struct snd_pcm_substream *substream,
+ 		}
+ 	}
+ 
++	{
++		unsigned int dl0 = 0, dl1 = 0, ul0 = 0, uldl = 0, aux = 0, pad = 0, cfg0 = 0, rx0 = 0;
++
++		regmap_read(afe->regmap, AFE_ADDA_DL_SRC2_CON0, &dl0);
++		regmap_read(afe->regmap, AFE_ADDA_DL_SRC2_CON1, &dl1);
++		regmap_read(afe->regmap, AFE_ADDA_UL_SRC_CON0, &ul0);
++		regmap_read(afe->regmap, AFE_ADDA_UL_DL_CON0, &uldl);
++		regmap_read(afe->regmap, 0x0120, &aux);
++		regmap_read(afe->regmap, AFE_AUD_PAD_TOP, &pad);
++		regmap_read(afe->regmap, AFE_ADDA_MTKAIF_CFG0, &cfg0);
++		regmap_read(afe->regmap, AFE_ADDA_MTKAIF_RX_CFG0, &rx0);
++		dev_info(afe->dev,
++			 "adda_hw_params id %d stream %d rate %d: DL0=%08x DL1=%08x UL0=%08x ULDL=%08x TOP=%08x PAD=%08x MTKAIF=%08x RX0=%08x\n",
++			 id, substream->stream, rate, dl0, dl1, ul0, uldl,
++			 aux, pad, cfg0, rx0);
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/sound/soc/mediatek/mt8192/mt8192-dai-i2s.c b/sound/soc/mediatek/mt8192/mt8192-dai-i2s.c
+index 1632fc9..80a84c7 100644
+--- a/sound/soc/mediatek/mt8192/mt8192-dai-i2s.c
++++ b/sound/soc/mediatek/mt8192/mt8192-dai-i2s.c
+@@ -1191,6 +1191,11 @@ static const struct snd_soc_dapm_route mtk_dai_i2s_routes[] = {
+ 	/* i2s3 */
+ 	{"I2S3_CH1", "DL1_CH1", "DL1"},
+ 	{"I2S3_CH2", "DL1_CH2", "DL1"},
++
++	/* Internal modem voice PCM downlink into the TFA speaker/earpiece. */
++	{"I2S3_CH1", "PCM_2_CAP_CH1", "PCM 2 Capture"},
++	{"I2S3_CH2", "PCM_2_CAP_CH1", "PCM 2 Capture"},
++	{"I2S3_CH2", "PCM_2_CAP_CH2", "PCM 2 Capture"},
+ 	{"I2S3_TINYCONN_CH1_MUX", "DL1_CH1", "DL1"},
+ 	{"I2S3_TINYCONN_CH2_MUX", "DL1_CH2", "DL1"},
+ 
+diff --git a/sound/soc/mediatek/mt8192/mt8192-dai-pcm.c b/sound/soc/mediatek/mt8192/mt8192-dai-pcm.c
+index 2847a2e..b4bac76 100644
+--- a/sound/soc/mediatek/mt8192/mt8192-dai-pcm.c
++++ b/sound/soc/mediatek/mt8192/mt8192-dai-pcm.c
+@@ -180,6 +180,16 @@ static int mtk_pcm_en_event(struct snd_soc_dapm_widget *w,
+ 
+ 	dev_info(afe->dev, "%s(), name %s, event 0x%x\n",
+ 		 __func__, w->name, event);
++
++	if (event == SND_SOC_DAPM_PRE_PMU && !strcmp(w->name, "PCM_2_EN")) {
++		unsigned int pcm_con;
++
++		/* Internal modem voice interface: PCM mode B, AFIFO, 8 kHz. */
++		pcm_con = (AUD_PCM_AFIFO_AFIFO << PCM2_AFIFO_SFT) |
++			  (AUD_PCM_FMT_PCM_MODE_B << PCM2_FMT_SFT);
++		regmap_update_bits(afe->regmap, PCM2_INTF_CON, 0xfffffffe,
++				   pcm_con);
++	}
+ 	return 0;
+ }
+ 
+@@ -236,6 +246,10 @@ static const struct snd_soc_dapm_route mtk_dai_pcm_routes[] = {
+ 	{"PCM 2 Playback", NULL, "PCM_2_PB_CH4"},
+ 	{"PCM 2 Playback", NULL, "PCM_2_PB_CH5"},
+ 
++	/* Internal codec uplink (ADDA UL) into the modem voice uplink. */
++	{"PCM_2_PB_CH1", "ADDA_UL_CH1", "ADDA_UL_Mux"},
++	{"PCM_2_PB_CH2", "ADDA_UL_CH2", "ADDA_UL_Mux"},
++
+ 	{"PCM 1 Playback", NULL, "PCM_1_EN"},
+ 	{"PCM 2 Playback", NULL, "PCM_2_EN"},
+ 	{"PCM 1 Capture", NULL, "PCM_1_EN"},
+diff --git a/tools/modem-bringup/modem_fs_wire.py b/tools/modem-bringup/modem_fs_wire.py
+index 589a16f..616ee0e 100644
+--- a/tools/modem-bringup/modem_fs_wire.py
++++ b/tools/modem-bringup/modem_fs_wire.py
+@@ -282,8 +282,10 @@ def _reply_args(op, result):
+                 len(result[3]) > MAX_IO):
+             raise ValueError('invalid backend CMPT_Read response')
+         completed, error = struct.unpack('<Ii', result[0])
+-        if ((error == 0 and completed != 0x1f) or error > 0 or
+-                (error < 0 and completed not in (0, 1, 3, 7, 15))):
++        # The MD may request any independent subset of the five CMPT stages
++        # (observed masks 0x1f and 0x13); success therefore reports the
++        # requested subset, not always all five bits.
++        if error > 0 or completed & ~0x1f:
+             raise ValueError('invalid backend CMPT_Read stage/error')
+         return result[0], _word(result[1]), _word(result[2]), result[3]
+     raise UnsupportedOperation('operation reply schema unresolved')

@@ -1,0 +1,299 @@
+From df41179f9ed4d0a1110bb785b66ba58989255499 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 15:11:11 +0100
+Subject: [PATCH 46/46] ARM: dts: qcom: mondrianwifi: add GPU SMMU table,
+ ramoops and audio
+
+- GPU SMMU BFB table from Samsung's msm8974-v2-iommu.dtsi
+- ramoops at 0x3e8e0000 like other Samsung msm8974 devices
+- ADSP/APR, SLIMbus NGD with WCD9320, PM8941 DIV_CLK1 as MCLK,
+  speaker amplifier on gpio82 (untested; wiring from Samsung sources)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../qcom-apq8074-samsung-mondrianwifi.dts     | 251 +++++++++++++++++-
+ 1 file changed, 250 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index bd4f93a87..f45312b17 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -11,7 +11,7 @@
+  *  - Backlight: TI LP8556 on i2c-gpio (gpio10/11), enable on PM8941 GPIO 19.
+  *    Left alone so the bootloader configuration stays active.
+  *  - Charger / MUIC: MAX77888 (no mainline driver).
+- *  - Audio (WCD9320 over SLIMbus), cameras, light/proximity sensor (GP2A030A),
++ *  - Cameras, light/proximity sensor (GP2A030A),
+  *    SX9500 grip sensor, IR blaster (ICE40), MHL (SiI8240).
+  */
+ 
+@@ -22,6 +22,9 @@
+ #include "pm8941.dtsi"
+ #include <dt-bindings/input/input.h>
+ #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
++#include <dt-bindings/soc/qcom,apr.h>
++#include <dt-bindings/sound/qcom,q6afe.h>
++#include <dt-bindings/sound/qcom,q6asm.h>
+ 
+ / {
+ 	model = "Samsung Galaxy Tab Pro 8.4 Wi-Fi";
+@@ -53,6 +56,17 @@ sec_hole2: memory@ff00000 {
+ 			reg = <0x0ff00000 0x300000>;
+ 			no-map;
+ 		};
++
++		/* Same location as on other Samsung msm8974 devices (klte). */
++		ramoops@3e8e0000 {
++			compatible = "ramoops";
++			reg = <0x3e8e0000 0x200000>;
++
++			console-size = <0x100000>;
++			record-size = <0x10000>;
++			ftrace-size = <0x10000>;
++			pmsg-size = <0x80000>;
++		};
+ 	};
+ 
+ 	gpio-keys {
+@@ -555,3 +569,238 @@ vibrator_pin: vibrator-state {
+ 		bias-disable;
+ 	};
+ };
++
++/*
++ * GPU SMMU implementation-defined settings, from the kgsl_iommu node of
++ * Samsung's msm8974-v2-iommu.dtsi (identical to Sony's amami values).
++ */
++&gpu_smmu {
++	qcom,iommu-bfb-regs = <0x204c 0x2050 0x2514 0x2540 0x256c 0x20ac
++			       0x215c 0x220c 0x2314 0x2394 0x2414 0x2008>;
++	qcom,iommu-bfb-data = <0x3 0x0 0x4 0x10 0x0 0x0
++			       0x0 0x20 0x0 0x1 0x81 0x0>;
++};
++
++/*
++ * Audio (work in progress, untested on this device):
++ * ADSP + APR, WCD9320 (Taiko) on the LPASS SLIMbus NGD. Follows the
++ * Galaxy S5 port (maskelog/postmarketos-samsung-kltekor 0030/0035) with the
++ * mondrian wiring from Samsung's sources:
++ *  - SYS_RST_N: tlmm gpio78 (board-8974-sec-mondrian-gpiomux.c)
++ *  - MCLK 9.6 MHz: PM8941 GPIO15 = DIV_CLK1 (msm8974-sec.dtsi)
++ *  - supplies: buck S2 (2.15 V), tx/rx/io S3 (1.8 V)
++ *  - SPK_EN: tlmm gpio82 enables the external speaker amplifier on the
++ *    codec line outputs.
++ */
++&remoteproc_adsp {
++	status = "okay";
++
++	smd-edge {
++		apr: apr {
++			compatible = "qcom,apr-v2";
++			qcom,smd-channels = "apr_audio_svc";
++			qcom,domain = <APR_DOMAIN_ADSP>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			q6core: service@3 {
++				compatible = "qcom,q6core";
++				reg = <APR_SVC_ADSP_CORE>;
++			};
++
++			q6afe: service@4 {
++				compatible = "qcom,q6afe";
++				reg = <APR_SVC_AFE>;
++
++				q6afedai: dais {
++					compatible = "qcom,q6afe-dais";
++					#address-cells = <1>;
++					#size-cells = <0>;
++					#sound-dai-cells = <1>;
++				};
++			};
++
++			q6asm: service@7 {
++				compatible = "qcom,q6asm";
++				reg = <APR_SVC_ASM>;
++
++				q6asmdai: dais {
++					compatible = "qcom,q6asm-dais";
++					#address-cells = <1>;
++					#size-cells = <0>;
++					#sound-dai-cells = <1>;
++
++					dai@0 {
++						reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
++					};
++
++					dai@1 {
++						reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
++					};
++				};
++			};
++
++			q6adm: service@8 {
++				compatible = "qcom,q6adm";
++				reg = <APR_SVC_ADM>;
++
++				q6routing: routing {
++					compatible = "qcom,q6adm-routing";
++					#sound-dai-cells = <0>;
++				};
++			};
++		};
++	};
++};
++
++&{/soc} {
++	slimbam: dma-controller@fe104000 {
++		compatible = "qcom,bam-v1.4.0";
++		reg = <0xfe104000 0x20000>;
++		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
++		#dma-cells = <1>;
++		qcom,ee = <1>;
++		qcom,num-ees = <2>;
++		num-channels = <31>;
++		qcom,controlled-remotely;
++	};
++
++	slim_msm: slim@fe12f000 {
++		compatible = "qcom,slim-ngd-v1.5.0";
++		reg = <0xfe12f000 0x35000>;
++		interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
++		dmas = <&slimbam 3>, <&slimbam 4>;
++		dma-names = "rx", "tx";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		ngd@1 {
++			reg = <1>;
++			#address-cells = <2>;
++			#size-cells = <0>;
++
++			/* interface device: manufacturer 0x217, product 0xa0 */
++			wcd_ifd: ifd@0,0 {
++				compatible = "slim217,a0";
++				reg = <0 0>;
++			};
++
++			wcd9320: codec@1,0 {
++				compatible = "slim217,a0";
++				reg = <1 0>;
++
++				slim-ifc-dev = <&wcd_ifd>;
++
++				reset-gpios = <&tlmm 78 GPIO_ACTIVE_HIGH>;
++
++				clocks = <&pm8941_clk_divs 1>, <&xo_board>;
++				clock-names = "mclk", "slimbus";
++
++				pinctrl-0 = <&wcd_mclk_default>;
++				pinctrl-names = "default";
++
++				vdd-buck-supply = <&pm8941_s2>;
++				vdd-buck-sido-supply = <&pm8941_s2>;
++				vdd-tx-supply = <&pm8941_s3>;
++				vdd-rx-supply = <&pm8941_s3>;
++				vdd-io-supply = <&pm8941_s3>;
++
++				#sound-dai-cells = <1>;
++			};
++		};
++	};
++};
++
++/*
++ * PM8941 clock dividers; divider 1 feeds the codec MCLK. Names are spelled
++ * out because the RPM clock controller already owns "div_clk1".."div_clk3".
++ */
++&pm8941_0 {
++	pm8941_clk_divs: clock-controller@5b00 {
++		compatible = "qcom,spmi-clkdiv";
++		reg = <0x5b00>;
++		#clock-cells = <1>;
++		qcom,num-clkdivs = <3>;
++		clocks = <&xo_board>;
++		clock-names = "xo";
++		clock-output-names = "pm8941_div_clk1", "pm8941_div_clk2",
++				     "pm8941_div_clk3";
++	};
++};
++
++/ {
++	speaker_amp: audio-amplifier {
++		compatible = "simple-audio-amplifier";
++		enable-gpios = <&tlmm 82 GPIO_ACTIVE_HIGH>;
++		sound-name-prefix = "Speaker Amp";
++
++		pinctrl-0 = <&spk_en_pin>;
++		pinctrl-names = "default";
++	};
++
++	sound {
++		compatible = "qcom,msm8974-sndcard";
++		model = "Samsung Galaxy Tab Pro 8.4";
++
++		aux-devs = <&speaker_amp>;
++
++		audio-routing =
++			"Speaker Amp INL", "LINEOUT1",
++			"Speaker Amp INR", "LINEOUT2";
++
++		mm1-dai-link {
++			link-name = "MultiMedia1";
++
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
++			};
++		};
++
++		mm2-dai-link {
++			link-name = "MultiMedia2";
++
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
++			};
++		};
++
++		slim-playback-dai-link {
++			link-name = "Slimbus Playback";
++
++			cpu {
++				sound-dai = <&q6afedai SLIMBUS_0_RX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++
++			codec {
++				/* DAI 0 is wcd9320_rx1, stream "AIF1 Playback" */
++				sound-dai = <&wcd9320 0>;
++			};
++		};
++	};
++};
++
++&pm8941_gpios {
++	/* GPIO15 function 1 = DIV_CLK1, wired to the WCD9320 MCLK pin */
++	wcd_mclk_default: wcd-mclk-state {
++		pins = "gpio15";
++		function = "func1";
++		power-source = <PM8941_GPIO_S3>;
++		drive-push-pull;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
++		bias-disable;
++		output-high;
++	};
++};
++
++&tlmm {
++	spk_en_pin: spk-en-state {
++		pins = "gpio82";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++};
+-- 
+2.56.1
+

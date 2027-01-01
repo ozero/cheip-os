@@ -1,0 +1,793 @@
+From d6ae1585b0a5a51ef0af842a1ab494516dde2e74 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:38:51 +0000
+Subject: [PATCH 78/81] WIP: media: i2c: s5k2l2: full resolution mode
+ (4032x3024@30)
+
+Add sensor mode 0 / 73C3 config 0 next to mode 7 (2016x1512, binned):
+the sensor sends 8064x3024 (both photodiodes of each pixel) at
+2034.5 Mbps/lane, the companion merges them and sends 4032x3024 RAW10 on
+4 lanes at 1368 Mbps (its OIF PLL, read from the firmware data). PAF
+statistics are enabled for this config as Samsung does.
+
+- mode table: sensor table, 73C3 config, pixel clock, FLL/LLP, exposure
+  margin (4 lines, as Samsung), link frequency (684 MHz = the 73C3
+  output); the global sensor table is now separate from the mode tables
+  (same writes in the same order as before for mode 7)
+- set_fmt picks the nearest mode; LINK_FREQ, PIXEL_RATE, HBLANK, VBLANK
+  and the exposure range follow it; -EBUSY while streaming
+- enum_frame_size lists the modes; crop/native size = the full
+  4032x3024 array (both modes have the full field of view)
+- only modes whose link frequency the DT lists are offered; the module
+  parameter ignore_dt_link_freq offers all of them (testing)
+- mode 7 stays the default
+---
+ drivers/media/i2c/s5k2l2.c        | 289 +++++++++++++++++++++++++-----
+ drivers/media/i2c/s5k2l2_tables.h | 245 ++++++++++++++++++++++++-
+ 2 files changed, 483 insertions(+), 51 deletions(-)
+
+diff --git a/drivers/media/i2c/s5k2l2.c b/drivers/media/i2c/s5k2l2.c
+index bf149e65f..41b545c97 100644
+--- a/drivers/media/i2c/s5k2l2.c
++++ b/drivers/media/i2c/s5k2l2.c
+@@ -34,7 +34,15 @@
+ //     comp-vddnoret-supply  LDO1  0.95 V  VDDD_NORET_0.9V_COMP
+ //   (voltages come from the regulator constraints; the driver sets none)
+ //   orientation, rotation: optional
+-//   port/endpoint: data-lanes = <1 2 3 4>, link-frequencies = <546000000>
++//   port/endpoint: data-lanes = <1 2 3 4>,
++//                  link-frequencies = <546000000 684000000>
++//   (a mode whose link frequency the DT does not list is not offered)
++//
++// Modes (sensor mode / 73C3 config, as Samsung's fimc-is-device-module-2l2.c):
++//   mode 7: 2016x1512@30, sensor 2x2 binned, 4 lanes x 1092 Mbps out
++//   mode 0: 4032x3024@30, full resolution; the sensor sends 8064x3024 (both
++//           photodiodes of each pixel) at 2034.5 Mbps/lane, the 73C3 merges
++//           them and sends 4032x3024 at 1368 Mbps/lane (its OIF PLL)
+ 
+ #include <linux/clk.h>
+ #include <linux/crc32.h>
+@@ -91,10 +99,62 @@
+ 
+ #define to_s5k2l2(_sd)			container_of(_sd, struct s5k2l2, sd)
+ 
++enum {
++	S5K2L2_LINK_FREQ_546MHZ,
++	S5K2L2_LINK_FREQ_684MHZ,
++};
++
+ static const s64 s5k2l2_link_freq_menu[] = {
+-	S5K2L2_MODE7_LINK_FREQ,
++	[S5K2L2_LINK_FREQ_546MHZ] = S5K2L2_MODE7_LINK_FREQ,
++	[S5K2L2_LINK_FREQ_684MHZ] = S5K2L2_MODE0_LINK_FREQ,
++};
++
++struct s5k2l2_mode {
++	u32 width;
++	u32 height;
++	const struct s5k2l2_reg *regs;		/* after s5k2l2_global */
++	unsigned int num_regs;
++	const struct s5k2l2_reg *c3_regs;	/* 73C3 mode change */
++	unsigned int num_c3_regs;
++	u64 pclk;
++	u32 fll;				/* 30 fps */
++	u32 llp;
++	u32 exposure_margin;
++	unsigned int link_freq_index;
++};
++
++#define S5K2L2_MODE(n, freq)						\
++	{								\
++		.width = S5K2L2_MODE##n##_WIDTH,			\
++		.height = S5K2L2_MODE##n##_HEIGHT,			\
++		.regs = s5k2l2_mode##n,					\
++		.num_regs = ARRAY_SIZE(s5k2l2_mode##n),			\
++		.c3_regs = s5k2l2_c3_mode##n,				\
++		.num_c3_regs = ARRAY_SIZE(s5k2l2_c3_mode##n),		\
++		.pclk = S5K2L2_MODE##n##_PCLK,				\
++		.fll = S5K2L2_MODE##n##_FLL,				\
++		.llp = S5K2L2_MODE##n##_LLP,				\
++		.exposure_margin = S5K2L2_MODE##n##_EXPOSURE_MARGIN,	\
++		.link_freq_index = (freq),				\
++	}
++
++static const struct s5k2l2_mode s5k2l2_modes[] = {
++	S5K2L2_MODE(0, S5K2L2_LINK_FREQ_684MHZ),
++	S5K2L2_MODE(7, S5K2L2_LINK_FREQ_546MHZ),
+ };
+ 
++/* 2016x1512: what libcamera's viewfinder needs, the least memory */
++#define S5K2L2_DEFAULT_MODE		(&s5k2l2_modes[1])
++
++/* the whole pixel array; mode 7 bins it 2x2 */
++#define S5K2L2_NATIVE_WIDTH		S5K2L2_MODE0_WIDTH
++#define S5K2L2_NATIVE_HEIGHT		S5K2L2_MODE0_HEIGHT
++
++static bool ignore_dt_link_freq;
++module_param(ignore_dt_link_freq, bool, 0444);
++MODULE_PARM_DESC(ignore_dt_link_freq,
++		 "Offer modes whose link frequency the DT does not list (testing)");
++
+ static const char * const s5k2l2_test_pattern_menu[] = {
+ 	"Disabled",
+ 	"Colour bars",
+@@ -144,11 +204,20 @@ struct s5k2l2 {
+ 	struct media_pad pad;
+ 
+ 	struct v4l2_ctrl_handler ctrl_handler;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *pixel_rate;
++	struct v4l2_ctrl *hblank;
+ 	struct v4l2_ctrl *exposure;
+ 	struct v4l2_ctrl *vblank;
+ 
++	/* modes allowed by the DT link frequencies, bit = index in s5k2l2_modes */
++	unsigned long mode_mask;
++	/* the active mode; protected by the state (= control handler) lock */
++	const struct s5k2l2_mode *mode;
++
+ 	/* pre_streamon took a PM reference and configured the chips */
+ 	bool prepared;
++	bool streaming;
+ };
+ 
+ /* ------------------------------------------------------------ sensor I2C */
+@@ -512,16 +581,22 @@ static int s5k2l2_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct s5k2l2 *s = container_of(ctrl->handler, struct s5k2l2,
+ 					ctrl_handler);
++	const struct s5k2l2_mode *mode = s->mode;
+ 	s64 exposure_max;
+ 	int ret = 0;
+ 
+-	if (ctrl->id == V4L2_CID_VBLANK) {
+-		exposure_max = S5K2L2_MODE7_HEIGHT + ctrl->val -
+-			       S5K2L2_MODE7_EXPOSURE_MARGIN;
++	switch (ctrl->id) {
++	case V4L2_CID_LINK_FREQ:
++	case V4L2_CID_PIXEL_RATE:
++	case V4L2_CID_HBLANK:
++		return 0;	/* follow the mode, set with it */
++	case V4L2_CID_VBLANK:
++		exposure_max = mode->height + ctrl->val - mode->exposure_margin;
+ 		__v4l2_ctrl_modify_range(s->exposure, s->exposure->minimum,
+ 					 exposure_max, s->exposure->step,
+ 					 min_t(s64, S5K2L2_EXPOSURE_DEFAULT,
+ 					       exposure_max));
++		break;
+ 	}
+ 
+ 	/* Applied when the sensor is powered up for streaming */
+@@ -543,8 +618,8 @@ static int s5k2l2_set_ctrl(struct v4l2_ctrl *ctrl)
+ 		cci_write(s->regmap, S5K2L2_REG_DGAIN, ctrl->val, &ret);
+ 		break;
+ 	case V4L2_CID_VBLANK:
+-		cci_write(s->regmap, S5K2L2_REG_FLL,
+-			  S5K2L2_MODE7_HEIGHT + ctrl->val, &ret);
++		cci_write(s->regmap, S5K2L2_REG_FLL, mode->height + ctrl->val,
++			  &ret);
+ 		break;
+ 	case V4L2_CID_TEST_PATTERN:
+ 		ret = ctrl->val ?
+@@ -566,43 +641,85 @@ static const struct v4l2_ctrl_ops s5k2l2_ctrl_ops = {
+ 	.s_ctrl = s5k2l2_set_ctrl,
+ };
+ 
++/*
++ * The mode-dependent controls for s->mode. Called with the control handler
++ * lock held, while not streaming.
++ */
++static int s5k2l2_update_controls(struct s5k2l2 *s)
++{
++	const struct s5k2l2_mode *mode = s->mode;
++	const s64 hblank = mode->llp - mode->width;
++	const s64 vblank = mode->fll - mode->height;
++	s64 exposure_max = mode->fll - mode->exposure_margin;
++	int ret;
++
++	ret = __v4l2_ctrl_s_ctrl(s->link_freq, mode->link_freq_index);
++	if (!ret)
++		ret = __v4l2_ctrl_modify_range(s->pixel_rate, mode->pclk,
++					       mode->pclk, 1, mode->pclk);
++	if (!ret)
++		ret = __v4l2_ctrl_modify_range(s->hblank, hblank, hblank, 1,
++					       hblank);
++	if (!ret)
++		ret = __v4l2_ctrl_modify_range(s->vblank, vblank,
++					       S5K2L2_FLL_MAX - mode->height, 1,
++					       vblank);
++	if (!ret)
++		ret = __v4l2_ctrl_s_ctrl(s->vblank, vblank);
++	if (!ret)
++		ret = __v4l2_ctrl_modify_range(s->exposure,
++					       S5K2L2_EXPOSURE_MIN,
++					       exposure_max, 1,
++					       min_t(s64, S5K2L2_EXPOSURE_DEFAULT,
++						     exposure_max));
++
++	return ret;
++}
++
+ static int s5k2l2_init_controls(struct s5k2l2 *s)
+ {
+ 	struct v4l2_ctrl_handler *hdl = &s->ctrl_handler;
+-	const s64 hblank = S5K2L2_MODE7_LLP - S5K2L2_MODE7_WIDTH;
+-	const s64 vblank = S5K2L2_MODE7_FLL - S5K2L2_MODE7_HEIGHT;
++	const struct s5k2l2_mode *mode = s->mode;
++	const s64 hblank = mode->llp - mode->width;
++	const s64 vblank = mode->fll - mode->height;
+ 	struct v4l2_fwnode_device_properties props;
+-	struct v4l2_ctrl *ctrl;
++	unsigned long freq_mask = 0;
++	unsigned int i;
+ 	int ret;
+ 
+ 	v4l2_ctrl_handler_init(hdl, 11);
+ 
+-	ctrl = v4l2_ctrl_new_int_menu(hdl, &s5k2l2_ctrl_ops, V4L2_CID_LINK_FREQ,
+-				      ARRAY_SIZE(s5k2l2_link_freq_menu) - 1, 0,
+-				      s5k2l2_link_freq_menu);
+-	if (ctrl)
+-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	s->link_freq = v4l2_ctrl_new_int_menu(hdl, &s5k2l2_ctrl_ops,
++					      V4L2_CID_LINK_FREQ,
++					      ARRAY_SIZE(s5k2l2_link_freq_menu) - 1,
++					      mode->link_freq_index,
++					      s5k2l2_link_freq_menu);
++	if (s->link_freq) {
++		/* only the frequencies of the modes on offer */
++		for_each_set_bit(i, &s->mode_mask, ARRAY_SIZE(s5k2l2_modes))
++			freq_mask |= BIT(s5k2l2_modes[i].link_freq_index);
++		s->link_freq->menu_skip_mask = ~freq_mask;
++		s->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	}
+ 
+-	/* sensor pixel clock: line time = LLP / pclk = 21.07 us */
+-	v4l2_ctrl_new_std(hdl, &s5k2l2_ctrl_ops, V4L2_CID_PIXEL_RATE,
+-			  S5K2L2_MODE7_PCLK, S5K2L2_MODE7_PCLK, 1,
+-			  S5K2L2_MODE7_PCLK);
++	/* sensor pixel clock: line time = LLP / pclk (21.07 us in mode 7) */
++	s->pixel_rate = v4l2_ctrl_new_std(hdl, &s5k2l2_ctrl_ops,
++					  V4L2_CID_PIXEL_RATE, mode->pclk,
++					  mode->pclk, 1, mode->pclk);
+ 
+-	ctrl = v4l2_ctrl_new_std(hdl, &s5k2l2_ctrl_ops, V4L2_CID_HBLANK,
+-				 hblank, hblank, 1, hblank);
+-	if (ctrl)
+-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	s->hblank = v4l2_ctrl_new_std(hdl, &s5k2l2_ctrl_ops, V4L2_CID_HBLANK,
++				      hblank, hblank, 1, hblank);
++	if (s->hblank)
++		s->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+ 
+-	/* frames only longer than the 30 fps the 73C3 config 7 expects */
++	/* frames only longer than the 30 fps the 73C3 config expects */
+ 	s->vblank = v4l2_ctrl_new_std(hdl, &s5k2l2_ctrl_ops, V4L2_CID_VBLANK,
+-				      vblank,
+-				      S5K2L2_FLL_MAX - S5K2L2_MODE7_HEIGHT, 1,
++				      vblank, S5K2L2_FLL_MAX - mode->height, 1,
+ 				      vblank);
+ 
+ 	s->exposure = v4l2_ctrl_new_std(hdl, &s5k2l2_ctrl_ops,
+ 					V4L2_CID_EXPOSURE, S5K2L2_EXPOSURE_MIN,
+-					S5K2L2_MODE7_FLL -
+-					S5K2L2_MODE7_EXPOSURE_MARGIN, 1,
++					mode->fll - mode->exposure_margin, 1,
+ 					S5K2L2_EXPOSURE_DEFAULT);
+ 
+ 	v4l2_ctrl_new_std(hdl, &s5k2l2_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+@@ -643,18 +760,21 @@ static int s5k2l2_init_controls(struct s5k2l2 *s)
+ 
+ /* --------------------------------------------------------------- stream */
+ 
+-/* Sensor tables (global + mode 7), then 73C3 mode change to config 7 */
++/* Sensor tables (global + mode), then the 73C3 mode change to its config */
+ static int s5k2l2_configure(struct s5k2l2 *s)
+ {
++	const struct s5k2l2_mode *mode = s->mode;
+ 	int ret;
+ 
+-	ret = s5k2l2_play_table(s->regmap, s5k2l2_mode7_init);
++	ret = s5k2l2_play_table(s->regmap, s5k2l2_global);
++	if (!ret)
++		ret = s5k2l2_play(s->regmap, mode->regs, mode->num_regs);
+ 	if (ret) {
+ 		dev_err(s->dev, "sensor tables: %d\n", ret);
+ 		return ret;
+ 	}
+ 
+-	ret = s5k2l2_play_table(s->c3_regmap, s5k2l2_c3_mode7);
++	ret = s5k2l2_play(s->c3_regmap, mode->c3_regs, mode->num_c3_regs);
+ 	if (ret) {
+ 		dev_err(s->dev, "companion mode change: %d\n", ret);
+ 		return ret;
+@@ -752,6 +872,7 @@ static int s5k2l2_enable_streams(struct v4l2_subdev *sd,
+ 		goto error_sensor;
+ 
+ 	s5k2l2_ois_start(s);
++	s->streaming = true;
+ 
+ 	return 0;
+ 
+@@ -774,6 +895,8 @@ static int s5k2l2_disable_streams(struct v4l2_subdev *sd,
+ 	struct s5k2l2 *s = to_s5k2l2(sd);
+ 	int ret;
+ 
++	s->streaming = false;
++
+ 	/* the 73C3 refuses to stop while the sensor still streams */
+ 	ret = s5k2l2_play_table(s->regmap, s5k2l2_stream_off);
+ 	if (ret)
+@@ -790,12 +913,13 @@ static int s5k2l2_disable_streams(struct v4l2_subdev *sd,
+ 
+ /* --------------------------------------------------------------- format */
+ 
+-static void s5k2l2_fill_format(struct v4l2_mbus_framefmt *fmt)
++static void s5k2l2_fill_format(struct v4l2_mbus_framefmt *fmt,
++			       const struct s5k2l2_mode *mode)
+ {
+ 	/* GRBG on hardware (Samsung declares BGGR) */
+ 	fmt->code = MEDIA_BUS_FMT_SGRBG10_1X10;
+-	fmt->width = S5K2L2_MODE7_WIDTH;
+-	fmt->height = S5K2L2_MODE7_HEIGHT;
++	fmt->width = mode->width;
++	fmt->height = mode->height;
+ 	fmt->field = V4L2_FIELD_NONE;
+ 	fmt->colorspace = V4L2_COLORSPACE_RAW;
+ 	fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
+@@ -803,11 +927,49 @@ static void s5k2l2_fill_format(struct v4l2_mbus_framefmt *fmt)
+ 	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
+ }
+ 
++/* The mode on offer nearest to width x height */
++static const struct s5k2l2_mode *s5k2l2_find_mode(struct s5k2l2 *s, u32 width,
++						  u32 height)
++{
++	const struct s5k2l2_mode *best = NULL;
++	unsigned int i, dist, best_dist = UINT_MAX;
++
++	for_each_set_bit(i, &s->mode_mask, ARRAY_SIZE(s5k2l2_modes)) {
++		const struct s5k2l2_mode *mode = &s5k2l2_modes[i];
++
++		dist = abs((int)mode->width - (int)width) +
++		       abs((int)mode->height - (int)height);
++		if (dist < best_dist) {
++			best = mode;
++			best_dist = dist;
++		}
++	}
++
++	return best;
++}
++
+ static int s5k2l2_set_pad_format(struct v4l2_subdev *sd,
+ 				 struct v4l2_subdev_state *state,
+ 				 struct v4l2_subdev_format *fmt)
+ {
+-	s5k2l2_fill_format(&fmt->format);
++	struct s5k2l2 *s = to_s5k2l2(sd);
++	const struct s5k2l2_mode *mode;
++	int ret;
++
++	mode = s5k2l2_find_mode(s, fmt->format.width, fmt->format.height);
++	s5k2l2_fill_format(&fmt->format, mode);
++
++	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE && mode != s->mode) {
++		/* the chips are configured for the mode at power-up */
++		if (s->streaming || s->prepared)
++			return -EBUSY;
++
++		s->mode = mode;
++		ret = s5k2l2_update_controls(s);
++		if (ret)
++			return ret;
++	}
++
+ 	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
+ 
+ 	return 0;
+@@ -829,15 +991,23 @@ static int s5k2l2_enum_frame_size(struct v4l2_subdev *sd,
+ 				  struct v4l2_subdev_state *state,
+ 				  struct v4l2_subdev_frame_size_enum *fse)
+ {
+-	if (fse->index > 0 || fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
++	struct s5k2l2 *s = to_s5k2l2(sd);
++	unsigned int i, n = 0;
++
++	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
+ 		return -EINVAL;
+ 
+-	fse->min_width = S5K2L2_MODE7_WIDTH;
+-	fse->max_width = S5K2L2_MODE7_WIDTH;
+-	fse->min_height = S5K2L2_MODE7_HEIGHT;
+-	fse->max_height = S5K2L2_MODE7_HEIGHT;
++	for_each_set_bit(i, &s->mode_mask, ARRAY_SIZE(s5k2l2_modes)) {
++		if (n++ != fse->index)
++			continue;
++		fse->min_width = s5k2l2_modes[i].width;
++		fse->max_width = s5k2l2_modes[i].width;
++		fse->min_height = s5k2l2_modes[i].height;
++		fse->max_height = s5k2l2_modes[i].height;
++		return 0;
++	}
+ 
+-	return 0;
++	return -EINVAL;
+ }
+ 
+ static int s5k2l2_get_selection(struct v4l2_subdev *sd,
+@@ -849,11 +1019,11 @@ static int s5k2l2_get_selection(struct v4l2_subdev *sd,
+ 	case V4L2_SEL_TGT_CROP_DEFAULT:
+ 	case V4L2_SEL_TGT_CROP_BOUNDS:
+ 	case V4L2_SEL_TGT_NATIVE_SIZE:
+-		/* full field of view, binned by the sensor */
++		/* every mode has the full field of view (mode 7 binned 2x2) */
+ 		sel->r.left = 0;
+ 		sel->r.top = 0;
+-		sel->r.width = S5K2L2_MODE7_WIDTH;
+-		sel->r.height = S5K2L2_MODE7_HEIGHT;
++		sel->r.width = S5K2L2_NATIVE_WIDTH;
++		sel->r.height = S5K2L2_NATIVE_HEIGHT;
+ 		return 0;
+ 	default:
+ 		return -EINVAL;
+@@ -863,7 +1033,8 @@ static int s5k2l2_get_selection(struct v4l2_subdev *sd,
+ static int s5k2l2_init_state(struct v4l2_subdev *sd,
+ 			     struct v4l2_subdev_state *state)
+ {
+-	s5k2l2_fill_format(v4l2_subdev_state_get_format(state, 0));
++	s5k2l2_fill_format(v4l2_subdev_state_get_format(state, 0),
++			   to_s5k2l2(sd)->mode);
+ 
+ 	return 0;
+ }
+@@ -1016,7 +1187,8 @@ static int s5k2l2_check_hwcfg(struct s5k2l2 *s)
+ 	struct v4l2_fwnode_endpoint bus_cfg = {
+ 		.bus_type = V4L2_MBUS_CSI2_DPHY,
+ 	};
+-	unsigned long freq_bitmap;
++	unsigned long freq_bitmap = 0;
++	unsigned int i;
+ 	int ret;
+ 
+ 	if (!fwnode)
+@@ -1031,7 +1203,7 @@ static int s5k2l2_check_hwcfg(struct s5k2l2 *s)
+ 	if (ret)
+ 		return ret;
+ 
+-	if (bus_cfg.bus.mipi_csi2.num_data_lanes != S5K2L2_MODE7_LANES) {
++	if (bus_cfg.bus.mipi_csi2.num_data_lanes != S5K2L2_LANES) {
+ 		dev_err(s->dev, "invalid number of data lanes: %u\n",
+ 			bus_cfg.bus.mipi_csi2.num_data_lanes);
+ 		ret = -EINVAL;
+@@ -1043,6 +1215,29 @@ static int s5k2l2_check_hwcfg(struct s5k2l2 *s)
+ 				       s5k2l2_link_freq_menu,
+ 				       ARRAY_SIZE(s5k2l2_link_freq_menu),
+ 				       &freq_bitmap);
++	if (ignore_dt_link_freq) {
++		dev_warn(s->dev, "ignoring the DT link frequencies\n");
++		freq_bitmap = BIT(ARRAY_SIZE(s5k2l2_link_freq_menu)) - 1;
++		ret = 0;
++	}
++	if (ret)
++		goto out;
++
++	/* a subset of the modes may be on offer: those the DT allows */
++	s->mode_mask = 0;
++	for (i = 0; i < ARRAY_SIZE(s5k2l2_modes); i++) {
++		if (freq_bitmap & BIT(s5k2l2_modes[i].link_freq_index))
++			s->mode_mask |= BIT(i);
++		else
++			dev_info(s->dev,
++				 "%ux%u: link frequency %lld not in the DT, mode disabled\n",
++				 s5k2l2_modes[i].width, s5k2l2_modes[i].height,
++				 s5k2l2_link_freq_menu[s5k2l2_modes[i].link_freq_index]);
++	}
++
++	s->mode = S5K2L2_DEFAULT_MODE;
++	if (!(s->mode_mask & BIT(s->mode - s5k2l2_modes)))
++		s->mode = &s5k2l2_modes[__ffs(s->mode_mask)];
+ 
+ out:
+ 	v4l2_fwnode_endpoint_free(&bus_cfg);
+diff --git a/drivers/media/i2c/s5k2l2_tables.h b/drivers/media/i2c/s5k2l2_tables.h
+index 8881df56d..a80a34d90 100644
+--- a/drivers/media/i2c/s5k2l2_tables.h
++++ b/drivers/media/i2c/s5k2l2_tables.h
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
+ /*
+- * S5K2L2 + 73C3 companion register tables, mode 7 (2016x1512@30).
++ * S5K2L2 + 73C3 companion register tables: mode 7 (2016x1512@30) and
++ * mode 0 (4032x3024@30).
+  * Generated by camera/gen_s5k2l2_tables.py from s5k2l2_tables.py
+  * (Samsung fimc-is2: fimc-is-cis-2l2-setB.h, fimc-is-companion_c3.c,
+  * fimc-is-preprocessor-c3.c). Do not edit.
+@@ -33,16 +34,26 @@ struct s5k2l2_reg {
+ #define S5K2L2_BURST(a, w)	{ .op = S5K2L2_OP_BURST, .addr = (a), \
+ 				  .len = ARRAY_SIZE(w), .words = (w) }
+ 
+-/* mode 7: sensor mode 7, 73C3 config 7 */
++#define S5K2L2_LANES			4
++
++/* mode 7: sensor mode 7, 73C3 config 7, 2016x1512@30 */
+ #define S5K2L2_MODE7_WIDTH		2016
+ #define S5K2L2_MODE7_HEIGHT		1512
+-#define S5K2L2_MODE7_LANES		4
+ #define S5K2L2_MODE7_LINK_FREQ		546000000ULL
+ #define S5K2L2_MODE7_PCLK		959832000ULL
+ #define S5K2L2_MODE7_FLL		1579
+ #define S5K2L2_MODE7_LLP		20224
+ #define S5K2L2_MODE7_EXPOSURE_MARGIN	8
+ 
++/* mode 0: sensor mode 0, 73C3 config 0, 4032x3024@30 */
++#define S5K2L2_MODE0_WIDTH		4032
++#define S5K2L2_MODE0_HEIGHT		3024
++#define S5K2L2_MODE0_LINK_FREQ		684000000ULL
++#define S5K2L2_MODE0_PCLK		959832000ULL
++#define S5K2L2_MODE0_FLL		3149
++#define S5K2L2_MODE0_LLP		10160
++#define S5K2L2_MODE0_EXPOSURE_MARGIN	4
++
+ /* 73C3 */
+ #define S5K2L2_C3_FW			"s8/companion_fw_2l2_3h1.bin"
+ #define S5K2L2_C3_MASTER_SETFILE	"s8/companion_2l2_master_setfile.bin"
+@@ -196,7 +207,7 @@ static const u16 s5k2l2_burst7[] = {
+ 	0x0120, 0x0214, 0x0214, 0x0166, 0x0134, 0x0228, 0x0228,
+ };
+ 
+-static const struct s5k2l2_reg s5k2l2_mode7_init[] = {
++static const struct s5k2l2_reg s5k2l2_global[] = {
+ 	S5K2L2_DELAY(3000),
+ 	S5K2L2_W16(0x6028, 0x2000),
+ 	S5K2L2_W16(0x602a, 0xbbf8),
+@@ -931,6 +942,9 @@ static const struct s5k2l2_reg s5k2l2_mode7_init[] = {
+ 	S5K2L2_W16(0x6f12, 0x0003),
+ 	S5K2L2_W16(0x6214, 0x79f0),
+ 	S5K2L2_W16(0x6218, 0x79f0),
++};
++
++static const struct s5k2l2_reg s5k2l2_mode7[] = {
+ 	S5K2L2_DELAY(3000),
+ 	S5K2L2_W16(0xfcfc, 0x4000),
+ 	S5K2L2_W16(0x6028, 0x2000),
+@@ -1139,6 +1153,215 @@ static const struct s5k2l2_reg s5k2l2_mode7_init[] = {
+ 	S5K2L2_W16(0x020e, 0x0100),
+ };
+ 
++static const struct s5k2l2_reg s5k2l2_mode0[] = {
++	S5K2L2_DELAY(3000),
++	S5K2L2_W16(0xfcfc, 0x4000),
++	S5K2L2_W16(0x6028, 0x2000),
++	S5K2L2_W16(0x602a, 0x0aa0),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0x6214, 0x7970),
++	S5K2L2_W16(0x6218, 0x7150),
++	S5K2L2_W16(0x602a, 0x2a98),
++	S5K2L2_W16(0x6f12, 0x0001),
++	S5K2L2_W16(0x602a, 0x0b02),
++	S5K2L2_W16(0x6f12, 0x0100),
++	S5K2L2_W16(0x602a, 0x09a2),
++	S5K2L2_W16(0x6f12, 0x007f),
++	S5K2L2_W16(0x602a, 0x09a6),
++	S5K2L2_W16(0x6f12, 0x007f),
++	S5K2L2_W16(0x602a, 0x09aa),
++	S5K2L2_W16(0x6f12, 0x1e7f),
++	S5K2L2_W16(0x6f12, 0x1e7f),
++	S5K2L2_W16(0x602a, 0x09b0),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0x602a, 0x8c7a),
++	S5K2L2_W16(0x6f12, 0x0001),
++	S5K2L2_W16(0x602a, 0x1666),
++	S5K2L2_W16(0x6f12, 0x054c),
++	S5K2L2_W16(0x602a, 0x16b6),
++	S5K2L2_W16(0x6f12, 0x122f),
++	S5K2L2_W16(0x6f12, 0x4328),
++	S5K2L2_W16(0x602a, 0x1688),
++	S5K2L2_W16(0x6f12, 0x00a2),
++	S5K2L2_W16(0x602a, 0x16aa),
++	S5K2L2_W16(0x6f12, 0x2608),
++	S5K2L2_W16(0x602a, 0x16ae),
++	S5K2L2_W16(0x6f12, 0x2608),
++	S5K2L2_W16(0x602a, 0x1620),
++	S5K2L2_W16(0x6f12, 0x0408),
++	S5K2L2_W16(0x602a, 0x1628),
++	S5K2L2_W16(0x6f12, 0x0408),
++	S5K2L2_W16(0x602a, 0x168c),
++	S5K2L2_W16(0x6f12, 0x0028),
++	S5K2L2_W16(0x602a, 0x1694),
++	S5K2L2_W16(0x6f12, 0x0c28),
++	S5K2L2_W16(0x6f12, 0x0c28),
++	S5K2L2_W16(0x6f12, 0x0c20),
++	S5K2L2_W16(0x6f12, 0x0c20),
++	S5K2L2_W16(0x602a, 0x15f4),
++	S5K2L2_W16(0x6f12, 0x0004),
++	S5K2L2_W16(0x602a, 0x0bc8),
++	S5K2L2_W16(0x6f12, 0x06e0),
++	S5K2L2_W16(0x602a, 0x16be),
++	S5K2L2_W16(0x6f12, 0x06c0),
++	S5K2L2_W16(0x6f12, 0x0101),
++	S5K2L2_W16(0x602a, 0x0a12),
++	S5K2L2_W16(0x6f12, 0x0690),
++	S5K2L2_W16(0x6f12, 0x06e0),
++	S5K2L2_W16(0x6f12, 0x06de),
++	S5K2L2_W16(0x602a, 0x0b16),
++	S5K2L2_W16(0x6f12, 0x0200),
++	S5K2L2_W16(0x602a, 0x15fe),
++	S5K2L2_W16(0x6f12, 0x0001),
++	S5K2L2_W16(0x602a, 0x0c12),
++	S5K2L2_W16(0x6f12, 0x028a),
++	S5K2L2_W16(0x6f12, 0x0267),
++	S5K2L2_W16(0x602a, 0x0d6a),
++	S5K2L2_W16(0x6f12, 0x028a),
++	S5K2L2_W16(0x6f12, 0x0267),
++	S5K2L2_W16(0x602a, 0x0d8a),
++	S5K2L2_W16(0x6f12, 0x028a),
++	S5K2L2_W16(0x6f12, 0x0267),
++	S5K2L2_W16(0x602a, 0x0d9a),
++	S5K2L2_W16(0x6f12, 0x028a),
++	S5K2L2_W16(0x6f12, 0x0267),
++	S5K2L2_W16(0x602a, 0x14ba),
++	S5K2L2_W16(0x6f12, 0x0096),
++	S5K2L2_W16(0x602a, 0x0c10),
++	S5K2L2_W16(0x6f12, 0x0361),
++	S5K2L2_W16(0x602a, 0x0cc8),
++	S5K2L2_W16(0x6f12, 0x0355),
++	S5K2L2_W16(0x602a, 0x0cd8),
++	S5K2L2_W16(0x6f12, 0x0353),
++	S5K2L2_W16(0x602a, 0x0d68),
++	S5K2L2_W16(0x6f12, 0x0361),
++	S5K2L2_W16(0x602a, 0x0d88),
++	S5K2L2_W16(0x6f12, 0x0361),
++	S5K2L2_W16(0x602a, 0x0d98),
++	S5K2L2_W16(0x6f12, 0x0361),
++	S5K2L2_W16(0x602a, 0x0da8),
++	S5K2L2_W16(0x6f12, 0x0355),
++	S5K2L2_W16(0x602a, 0x0db8),
++	S5K2L2_W16(0x6f12, 0x0355),
++	S5K2L2_W16(0x602a, 0x0dd8),
++	S5K2L2_W16(0x6f12, 0x0351),
++	S5K2L2_W16(0x602a, 0x0e78),
++	S5K2L2_W16(0x6f12, 0x0353),
++	S5K2L2_W16(0x602a, 0x0f10),
++	S5K2L2_W16(0x6f12, 0x030e),
++	S5K2L2_W16(0x602a, 0x0f18),
++	S5K2L2_W16(0x6f12, 0x0324),
++	S5K2L2_W16(0x602a, 0x0f20),
++	S5K2L2_W16(0x6f12, 0x0326),
++	S5K2L2_W16(0x602a, 0x0f28),
++	S5K2L2_W16(0x6f12, 0x033c),
++	S5K2L2_W16(0x602a, 0x0f30),
++	S5K2L2_W16(0x6f12, 0x033e),
++	S5K2L2_W16(0x602a, 0x0f38),
++	S5K2L2_W16(0x6f12, 0x0354),
++	S5K2L2_W16(0x602a, 0x0fe8),
++	S5K2L2_W16(0x6f12, 0x0357),
++	S5K2L2_W16(0x602a, 0x1020),
++	S5K2L2_W16(0x6f12, 0x0352),
++	S5K2L2_W16(0x602a, 0x1028),
++	S5K2L2_W16(0x6f12, 0x0355),
++	S5K2L2_W16(0x602a, 0x1060),
++	S5K2L2_W16(0x6f12, 0x0353),
++	S5K2L2_W16(0x602a, 0x1158),
++	S5K2L2_W16(0x6f12, 0x0352),
++	S5K2L2_W16(0x602a, 0x14e0),
++	S5K2L2_W16(0x6f12, 0x0362),
++	S5K2L2_W16(0x602a, 0x15dc),
++	S5K2L2_W16(0x6f12, 0x0001),
++	S5K2L2_W16(0x602a, 0x0aec),
++	S5K2L2_W16(0x6f12, 0x0207),
++	S5K2L2_W16(0x602a, 0x0a94),
++	S5K2L2_W16(0x6f12, 0x2000),
++	S5K2L2_W16(0x602a, 0x0ae4),
++	S5K2L2_W16(0x6f12, 0x0fe8),
++	S5K2L2_W16(0x602a, 0x29d6),
++	S5K2L2_W16(0x6f12, 0x0fe8),
++	S5K2L2_W16(0x602a, 0x29e0),
++	S5K2L2_W16(0x6f12, 0x0fe8),
++	S5K2L2_W16(0x602a, 0x2956),
++	S5K2L2_W16(0x6f12, 0x0fe8),
++	S5K2L2_W16(0x602a, 0x2996),
++	S5K2L2_W16(0x6f12, 0x0fe8),
++	S5K2L2_W16(0x602a, 0x2960),
++	S5K2L2_W16(0x6f12, 0x0fe8),
++	S5K2L2_W16(0x602a, 0x29a0),
++	S5K2L2_W16(0x6f12, 0x0fe8),
++	S5K2L2_W16(0x602a, 0x0ae6),
++	S5K2L2_W16(0x6f12, 0x0be8),
++	S5K2L2_W16(0x602a, 0x29d8),
++	S5K2L2_W16(0x6f12, 0x0be8),
++	S5K2L2_W16(0x602a, 0x29e2),
++	S5K2L2_W16(0x6f12, 0x0be8),
++	S5K2L2_W16(0x602a, 0x2958),
++	S5K2L2_W16(0x6f12, 0x0be8),
++	S5K2L2_W16(0x602a, 0x2998),
++	S5K2L2_W16(0x6f12, 0x0be8),
++	S5K2L2_W16(0x602a, 0x2962),
++	S5K2L2_W16(0x6f12, 0x0be8),
++	S5K2L2_W16(0x602a, 0x29a2),
++	S5K2L2_W16(0x6f12, 0x0be8),
++	S5K2L2_W16(0x0408, 0x0026),
++	S5K2L2_W16(0x040a, 0x0009),
++	S5K2L2_W16(0x0344, 0x0000),
++	S5K2L2_W16(0x0346, 0x0004),
++	S5K2L2_W16(0x0348, 0x1fc7),
++	S5K2L2_W16(0x034a, 0x0bdf),
++	S5K2L2_W16(0x034c, 0x1f80),
++	S5K2L2_W16(0x034e, 0x0bd0),
++	S5K2L2_W16(0x0382, 0x0001),
++	S5K2L2_W16(0x0386, 0x0001),
++	S5K2L2_W16(0x0900, 0x0011),
++	S5K2L2_W16(0x3060, 0x0100),
++	S5K2L2_W16(0x0304, 0x0006),
++	S5K2L2_W16(0x030c, 0x0001),
++	S5K2L2_W16(0x0306, 0x01bb),
++	S5K2L2_W16(0x0300, 0x0004),
++	S5K2L2_W16(0x0310, 0x0139),
++	S5K2L2_W16(0x0342, 0x27b0),
++	S5K2L2_W16(0x0340, 0x0c4d),
++	S5K2L2_W16(0x30a2, 0x0000),
++	S5K2L2_W16(0x30a4, 0x0000),
++	S5K2L2_W16(0x021e, 0x0100),
++	S5K2L2_W16(0x3098, 0x0400),
++	S5K2L2_W16(0x309a, 0x0002),
++	S5K2L2_W16(0x30bc, 0x0031),
++	S5K2L2_W16(0x6028, 0x2000),
++	S5K2L2_W16(0x602a, 0x0b62),
++	S5K2L2_W16(0x6f12, 0x0102),
++	S5K2L2_W16(0x30ac, 0x0000),
++	S5K2L2_W16(0x30aa, 0x0000),
++	S5K2L2_W16(0x6028, 0x2000),
++	S5K2L2_W16(0x602a, 0x5840),
++	S5K2L2_W16(0x6f12, 0x0008),
++	S5K2L2_W16(0x602a, 0x8c74),
++	S5K2L2_W16(0x6f12, 0x0000),
++	S5K2L2_W16(0xf466, 0x000e),
++	S5K2L2_W16(0xf468, 0x000f),
++	S5K2L2_W16(0xf41e, 0x0180),
++	S5K2L2_W16(0xf488, 0x0008),
++	S5K2L2_W16(0xf414, 0x0007),
++	S5K2L2_W16(0xf416, 0x0004),
++	S5K2L2_W16(0x6b36, 0x5200),
++	S5K2L2_W16(0x6b38, 0x0000),
++	S5K2L2_W16(0x6214, 0x79f0),
++	S5K2L2_W16(0x6218, 0x79f0),
++	S5K2L2_W16(0x021e, 0x0000),
++	S5K2L2_W16(0x0202, 0x05dc),
++	S5K2L2_W16(0x0204, 0x0080),
++	S5K2L2_W16(0x020e, 0x0100),
++};
++
+ static const struct s5k2l2_reg s5k2l2_stream_on[] = {
+ 	S5K2L2_DELAY(8000),
+ 	S5K2L2_W16(0x0100, 0x0103),
+@@ -1202,6 +1425,20 @@ static const struct s5k2l2_reg s5k2l2_c3_mode7[] = {
+ 	S5K2L2_W16(0x6802, 0x0001),
+ };
+ 
++static const struct s5k2l2_reg s5k2l2_c3_mode0[] = {
++	S5K2L2_W16(0x0042, 0x0000),
++	S5K2L2_W16(0x0bac, 0x0000),
++	S5K2L2_W16(0x0bae, 0x0000),
++	S5K2L2_W16(0x0bd0, 0x0100),
++	S5K2L2_W16(0x0326, 0x0002),
++	S5K2L2_W16(0x038e, 0x0002),
++	S5K2L2_W16(0x03f6, 0x0002),
++	S5K2L2_W16(0x1c88, 0x0000),
++	S5K2L2_W16(0x0be4, 0x0000),
++	S5K2L2_W16(0x0c2e, 0x0000),
++	S5K2L2_W16(0x6802, 0x0001),
++};
++
+ static const struct s5k2l2_reg s5k2l2_c3_stream_on[] = {
+ 	S5K2L2_W16(0x6800, 0x0001),
+ };
+-- 
+2.39.5
+

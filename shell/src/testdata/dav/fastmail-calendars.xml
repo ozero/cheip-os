@@ -1,0 +1,47 @@
+<!-- not recorded: written by hand from RFC 4791, RFC 3744 and RFC 6578 -->
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:A="http://apple.com/ns/ical/" xmlns:CS="http://calendarserver.org/ns/">
+  <D:response>
+    <D:href>/dav/calendars/user/test@example.test/</D:href>
+    <D:propstat>
+      <D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/calendars/user/test@example.test/Default/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+        <D:displayname>Calendar</D:displayname>
+        <A:calendar-color>#3a429c</A:calendar-color>
+        <CS:getctag>1702460000-1</CS:getctag>
+        <D:sync-token>https://example.test/ns/sync/1001</D:sync-token>
+        <C:supported-calendar-component-set><C:comp name="VEVENT"/><C:comp name="VTODO"/></C:supported-calendar-component-set>
+        <D:current-user-privilege-set>
+          <D:privilege><D:read/></D:privilege>
+          <D:privilege><D:write-content/></D:privilege>
+          <D:privilege><D:bind/></D:privilege>
+          <D:privilege><D:unbind/></D:privilege>
+        </D:current-user-privilege-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/calendars/user/test@example.test/a1b2c3d4-shared/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+        <D:displayname>Team holidays</D:displayname>
+        <A:calendar-color>#c8102e</A:calendar-color>
+        <CS:getctag>1702460000-7</CS:getctag>
+        <D:sync-token>https://example.test/ns/sync/1007</D:sync-token>
+        <D:current-user-privilege-set>
+          <D:privilege><D:read/></D:privilege>
+          <D:privilege><C:read-free-busy/></D:privilege>
+        </D:current-user-privilege-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>

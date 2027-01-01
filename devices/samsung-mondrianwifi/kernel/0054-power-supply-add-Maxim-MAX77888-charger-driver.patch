@@ -1,0 +1,658 @@
+From 3b686e03eba7db73b3c7f7f60e1b0149392dcb29 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 15:33:33 +0100
+Subject: [PATCH 54/55] power: supply: add Maxim MAX77888 charger driver
+
+The MAX77888 (Samsung Galaxy Tab Pro 8.4, SM-T320) has the MAX77693
+charger register map but different field encodings: CV is
+(mV - 3725) / 25, the charge current is in 40 mA steps and the input
+limit in 25 mA steps. The chip's power-on CV is 4.45 V, so the driver
+always programs the CV from DT (4.35 V on the T320).
+
+The input limit and charge current follow the charger type reported by
+the MUIC part (SDP 450/440 mA, DCP/CDP 1900 mA), polled for now.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/power/supply/Kconfig            |   8 +
+ drivers/power/supply/Makefile           |   1 +
+ drivers/power/supply/max77888_charger.c | 596 ++++++++++++++++++++++++
+ 3 files changed, 605 insertions(+)
+ create mode 100644 drivers/power/supply/max77888_charger.c
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index 79ddb006e..abeb65f26 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -599,6 +599,14 @@ config CHARGER_MAX77693
+ 	help
+ 	  Say Y to enable support for the Maxim MAX77693 battery charger.
+ 
++config CHARGER_MAX77888
++	tristate "Maxim MAX77888 battery charger driver"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Say Y to enable support for the charger in the Maxim MAX77888
++	  PMIC/MUIC, as used in the Samsung Galaxy Tab Pro 8.4.
++
+ config CHARGER_MAX77705
+ 	tristate "Maxim MAX77705 battery charger driver"
+ 	depends on MFD_MAX77705
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 4f5f8e350..815a175b3 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -81,6 +81,7 @@ obj-$(CONFIG_CHARGER_MAX14577)	+= max14577_charger.o
+ obj-$(CONFIG_CHARGER_DETECTOR_MAX14656)	+= max14656_charger_detector.o
+ obj-$(CONFIG_CHARGER_MAX77650)	+= max77650-charger.o
+ obj-$(CONFIG_CHARGER_MAX77693)	+= max77693_charger.o
++obj-$(CONFIG_CHARGER_MAX77888)	+= max77888_charger.o
+ obj-$(CONFIG_CHARGER_MAX77705)	+= max77705_charger.o
+ obj-$(CONFIG_CHARGER_MAX77976)	+= max77976_charger.o
+ obj-$(CONFIG_CHARGER_MAX8971)	+= max8971_charger.o
+diff --git a/drivers/power/supply/max77888_charger.c b/drivers/power/supply/max77888_charger.c
+new file mode 100644
+index 000000000..d5b0af242
+--- /dev/null
++++ b/drivers/power/supply/max77888_charger.c
+@@ -0,0 +1,596 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Maxim MAX77888 charger, as found in the Samsung Galaxy Tab Pro 8.4
++ * (SM-T320, "mondrianwifi").
++ *
++ * The MAX77888 is a MAX77693 derivative: the charger register map
++ * (0xB0..0xC6 on the PMIC address) is the same, but several fields are
++ * encoded differently (taken from Samsung's downstream driver and
++ * confirmed by measuring the charge current on the device):
++ *
++ *   CHG_CNFG_02 CHG_CC     40 mA per step        (MAX77693: 33.3 mA)
++ *   CHG_CNFG_04 CHG_CV_PRM 3.725 V + 25 mV/step  (MAX77693: 3.650 V)
++ *   CHG_CNFG_09 CHGIN_ILIM 25 mA per step        (MAX77693: 20 mA)
++ *
++ * The power-on default of CHG_CV_PRM (0x1d) therefore means 4.45 V on
++ * this chip, which is too high for the 4.35 V cell: this driver always
++ * programs the constant-charge voltage at probe time.
++ *
++ * Charger type detection is done by the MUIC (separate I2C address);
++ * only its CHGTYP status is read here, the MUIC switches are left alone.
++ * The interrupt line is not used yet: the state is polled.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/devm-helpers.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/power_supply.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++
++#define MAX77888_PMIC_REG_PMIC_ID1	0x20
++#define MAX77888_PMIC_ID1		0x09
++
++#define MAX77888_CHG_REG_DTLS_00	0xb3
++#define   DTLS_00_CHGIN_DTLS		GENMASK(6, 5)
++#define   CHGIN_DTLS_VALID		3
++#define MAX77888_CHG_REG_DTLS_01	0xb4
++#define   DTLS_01_BAT_DTLS		GENMASK(6, 4)
++#define   DTLS_01_CHG_DTLS		GENMASK(3, 0)
++#define MAX77888_CHG_REG_CNFG_00	0xb7
++#define   CNFG_00_CHG			BIT(0)
++#define   CNFG_00_BUCK			BIT(2)
++#define MAX77888_CHG_REG_CNFG_02	0xb9
++#define   CNFG_02_CHG_CC		GENMASK(5, 0)
++#define MAX77888_CHG_REG_CNFG_04	0xbb
++#define   CNFG_04_CHG_CV_PRM		GENMASK(4, 0)
++#define MAX77888_CHG_REG_CNFG_06	0xbd
++#define   CNFG_06_CHGPROT		GENMASK(3, 2)
++#define MAX77888_CHG_REG_CNFG_09	0xc0
++#define   CNFG_09_CHGIN_ILIM		GENMASK(6, 0)
++
++#define MAX77888_MUIC_ADDR		0x25
++#define MAX77888_MUIC_REG_STATUS2	0x05
++#define   STATUS2_CHGTYP		GENMASK(2, 0)
++#define   STATUS2_CHGDETRUN		BIT(3)
++
++#define CC_STEP_UA			40000
++#define CC_MAX_UA			(CNFG_02_CHG_CC * CC_STEP_UA)
++#define ILIM_STEP_UA			25000
++#define ILIM_MIN_UA			300000
++#define CV_BASE_UV			3725000
++#define CV_STEP_UV			25000
++#define CV_MAX_UV			4350000
++
++#define POLL_INTERVAL			(5 * HZ)
++
++enum max77888_chgtyp {
++	CHGTYP_NONE		= 0,
++	CHGTYP_USB		= 1,	/* SDP */
++	CHGTYP_DOWNSTREAM	= 2,	/* CDP */
++	CHGTYP_DEDICATED	= 3,	/* DCP, wall charger */
++	CHGTYP_SPECIAL_500MA	= 4,
++	CHGTYP_SPECIAL_1A	= 5,
++	CHGTYP_DEAD_BATTERY	= 7,
++};
++
++struct max77888_charger {
++	struct device *dev;
++	struct regmap *regmap;
++	struct regmap *muic;
++	struct power_supply *psy;
++	struct delayed_work work;
++	struct mutex lock;
++
++	u32 cv_uv;		/* constant-charge voltage */
++	u32 cc_max_ua;		/* cap for the fast-charge current */
++
++	bool online;
++	unsigned int chgtyp;
++	u32 ilim_ua;
++	u32 cc_ua;
++};
++
++static const struct regmap_config max77888_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0xc6,
++};
++
++static const struct regmap_config max77888_muic_regmap_config = {
++	.name = "muic",
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = 0x1f,
++};
++
++/* Input current limit and fast-charge current per charger type (downstream values) */
++static void max77888_limits(struct max77888_charger *chg, unsigned int chgtyp,
++			    u32 *ilim_ua, u32 *cc_ua)
++{
++	switch (chgtyp) {
++	case CHGTYP_DEDICATED:
++		*ilim_ua = 1900000;
++		*cc_ua = 2100000;
++		break;
++	case CHGTYP_DOWNSTREAM:
++		*ilim_ua = 1500000;
++		*cc_ua = 1500000;
++		break;
++	case CHGTYP_SPECIAL_1A:
++		*ilim_ua = 1000000;
++		*cc_ua = 1000000;
++		break;
++	case CHGTYP_USB:
++	case CHGTYP_SPECIAL_500MA:
++	default:
++		*ilim_ua = 450000;
++		*cc_ua = 440000;
++		break;
++	}
++
++	*cc_ua = min(*cc_ua, chg->cc_max_ua);
++}
++
++static int max77888_set_cc(struct max77888_charger *chg, u32 ua)
++{
++	ua = min_t(u32, ua, CC_MAX_UA);
++	return regmap_update_bits(chg->regmap, MAX77888_CHG_REG_CNFG_02,
++				  CNFG_02_CHG_CC, ua / CC_STEP_UA);
++}
++
++static int max77888_set_ilim(struct max77888_charger *chg, u32 ua)
++{
++	return regmap_update_bits(chg->regmap, MAX77888_CHG_REG_CNFG_09,
++				  CNFG_09_CHGIN_ILIM,
++				  min_t(u32, ua / ILIM_STEP_UA, CNFG_09_CHGIN_ILIM));
++}
++
++static bool max77888_chgin_valid(struct max77888_charger *chg)
++{
++	unsigned int val;
++
++	if (regmap_read(chg->regmap, MAX77888_CHG_REG_DTLS_00, &val))
++		return false;
++
++	return FIELD_GET(DTLS_00_CHGIN_DTLS, val) == CHGIN_DTLS_VALID;
++}
++
++/*
++ * Raise the input current limit in steps and back off when the input
++ * collapses (CHGIN under voltage), so that weak chargers and long cables
++ * keep working. Same idea as the downstream soft-start.
++ */
++static u32 max77888_ramp_ilim(struct max77888_charger *chg, u32 target_ua)
++{
++	u32 ua = 450000;
++
++	if (target_ua <= ua) {
++		max77888_set_ilim(chg, target_ua);
++		return target_ua;
++	}
++
++	while (ua < target_ua) {
++		ua = min(ua + 100000, target_ua);
++		max77888_set_ilim(chg, ua);
++		msleep(50);
++
++		if (!max77888_chgin_valid(chg)) {
++			ua = max_t(u32, ua - 300000, ILIM_MIN_UA);
++			max77888_set_ilim(chg, ua);
++			dev_info(chg->dev, "input sagged, limit %u mA\n", ua / 1000);
++			break;
++		}
++	}
++
++	return ua;
++}
++
++static void max77888_update(struct max77888_charger *chg)
++{
++	unsigned int status2 = 0;
++	unsigned int chgtyp;
++	bool online;
++	u32 ilim, cc;
++
++	online = max77888_chgin_valid(chg);
++
++	if (online) {
++		if (regmap_read(chg->muic, MAX77888_MUIC_REG_STATUS2, &status2))
++			status2 = 0;
++		/* detection still running: try again on the next poll */
++		if (status2 & STATUS2_CHGDETRUN)
++			return;
++		chgtyp = FIELD_GET(STATUS2_CHGTYP, status2);
++	} else {
++		chgtyp = CHGTYP_NONE;
++	}
++
++	mutex_lock(&chg->lock);
++
++	if (online == chg->online && chgtyp == chg->chgtyp) {
++		mutex_unlock(&chg->lock);
++		return;
++	}
++
++	if (online) {
++		max77888_limits(chg, chgtyp, &ilim, &cc);
++		max77888_set_cc(chg, cc);
++		chg->ilim_ua = max77888_ramp_ilim(chg, ilim);
++		chg->cc_ua = cc;
++		dev_info(chg->dev, "charger type %u: input %u mA, charge %u mA\n",
++			 chgtyp, chg->ilim_ua / 1000, cc / 1000);
++	} else {
++		/* back to USB-safe values before the next plug-in */
++		max77888_set_ilim(chg, 450000);
++		max77888_set_cc(chg, 440000);
++		chg->ilim_ua = 0;
++		chg->cc_ua = 0;
++		dev_info(chg->dev, "charger removed\n");
++	}
++
++	chg->online = online;
++	chg->chgtyp = chgtyp;
++	mutex_unlock(&chg->lock);
++
++	power_supply_changed(chg->psy);
++}
++
++static void max77888_work(struct work_struct *work)
++{
++	struct max77888_charger *chg =
++		container_of(work, struct max77888_charger, work.work);
++
++	max77888_update(chg);
++	schedule_delayed_work(&chg->work, POLL_INTERVAL);
++}
++
++static int max77888_get_status(struct max77888_charger *chg)
++{
++	unsigned int val;
++
++	if (!chg->online)
++		return POWER_SUPPLY_STATUS_DISCHARGING;
++
++	if (regmap_read(chg->regmap, MAX77888_CHG_REG_DTLS_01, &val))
++		return POWER_SUPPLY_STATUS_UNKNOWN;
++
++	switch (FIELD_GET(DTLS_01_CHG_DTLS, val)) {
++	case 0x0:	/* pre-charge */
++	case 0x1:	/* fast charge, constant current */
++	case 0x2:	/* fast charge, constant voltage */
++		return POWER_SUPPLY_STATUS_CHARGING;
++	case 0x3:	/* top-off */
++	case 0x4:	/* done */
++		return POWER_SUPPLY_STATUS_FULL;
++	case 0x8:	/* charger off */
++		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++	default:	/* timer fault, thermal shutdown, ... */
++		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++	}
++}
++
++static int max77888_get_charge_type(struct max77888_charger *chg)
++{
++	unsigned int val;
++
++	if (!chg->online)
++		return POWER_SUPPLY_CHARGE_TYPE_NONE;
++
++	if (regmap_read(chg->regmap, MAX77888_CHG_REG_DTLS_01, &val))
++		return POWER_SUPPLY_CHARGE_TYPE_UNKNOWN;
++
++	switch (FIELD_GET(DTLS_01_CHG_DTLS, val)) {
++	case 0x0:
++		return POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
++	case 0x1:
++	case 0x2:
++		return POWER_SUPPLY_CHARGE_TYPE_FAST;
++	case 0x3:
++		return POWER_SUPPLY_CHARGE_TYPE_STANDARD;
++	default:
++		return POWER_SUPPLY_CHARGE_TYPE_NONE;
++	}
++}
++
++static int max77888_get_health(struct max77888_charger *chg)
++{
++	unsigned int val;
++
++	if (regmap_read(chg->regmap, MAX77888_CHG_REG_DTLS_00, &val))
++		return POWER_SUPPLY_HEALTH_UNKNOWN;
++	if (FIELD_GET(DTLS_00_CHGIN_DTLS, val) == 2)
++		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++
++	if (regmap_read(chg->regmap, MAX77888_CHG_REG_DTLS_01, &val))
++		return POWER_SUPPLY_HEALTH_UNKNOWN;
++
++	switch (FIELD_GET(DTLS_01_BAT_DTLS, val)) {
++	case 0x0:
++		return POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;	/* no battery */
++	case 0x2:
++		return POWER_SUPPLY_HEALTH_DEAD;
++	case 0x5:
++		return POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++	default:
++		return POWER_SUPPLY_HEALTH_GOOD;
++	}
++}
++
++static enum power_supply_usb_type max77888_usb_type(unsigned int chgtyp)
++{
++	switch (chgtyp) {
++	case CHGTYP_USB:
++		return POWER_SUPPLY_USB_TYPE_SDP;
++	case CHGTYP_DOWNSTREAM:
++		return POWER_SUPPLY_USB_TYPE_CDP;
++	case CHGTYP_DEDICATED:
++	case CHGTYP_SPECIAL_500MA:
++	case CHGTYP_SPECIAL_1A:
++		return POWER_SUPPLY_USB_TYPE_DCP;
++	default:
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	}
++}
++
++static int max77888_get_property(struct power_supply *psy,
++				 enum power_supply_property psp,
++				 union power_supply_propval *val)
++{
++	struct max77888_charger *chg = power_supply_get_drvdata(psy);
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		val->intval = chg->online;
++		break;
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = max77888_get_status(chg);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_TYPE:
++		val->intval = max77888_get_charge_type(chg);
++		break;
++	case POWER_SUPPLY_PROP_HEALTH:
++		val->intval = max77888_get_health(chg);
++		break;
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		val->intval = max77888_usb_type(chg->chgtyp);
++		break;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		val->intval = chg->ilim_ua;
++		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		val->intval = chg->cc_ua;
++		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
++		val->intval = chg->cc_max_ua;
++		break;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++		val->intval = chg->cv_uv;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int max77888_set_property(struct power_supply *psy,
++				 enum power_supply_property psp,
++				 const union power_supply_propval *val)
++{
++	struct max77888_charger *chg = power_supply_get_drvdata(psy);
++	int ret = 0;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
++		if (val->intval < CC_STEP_UA || val->intval > CC_MAX_UA)
++			return -EINVAL;
++		mutex_lock(&chg->lock);
++		chg->cc_max_ua = val->intval;
++		/* re-evaluate the limits on the next poll */
++		chg->chgtyp = -1;
++		mutex_unlock(&chg->lock);
++		mod_delayed_work(system_wq, &chg->work, 0);
++		break;
++	default:
++		ret = -EINVAL;
++	}
++
++	return ret;
++}
++
++static int max77888_property_is_writeable(struct power_supply *psy,
++					  enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX;
++}
++
++static const enum power_supply_property max77888_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_CHARGE_TYPE,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_USB_TYPE,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
++};
++
++static char *max77888_supplied_to[] = {
++	"max170xx_battery",
++};
++
++static const struct power_supply_desc max77888_desc = {
++	.name = "max77888-charger",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
++		     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_DCP),
++	.properties = max77888_props,
++	.num_properties = ARRAY_SIZE(max77888_props),
++	.get_property = max77888_get_property,
++	.set_property = max77888_set_property,
++	.property_is_writeable = max77888_property_is_writeable,
++};
++
++static int max77888_hw_init(struct max77888_charger *chg)
++{
++	unsigned int cv;
++	int ret;
++
++	/* unlock the charger configuration registers */
++	ret = regmap_update_bits(chg->regmap, MAX77888_CHG_REG_CNFG_06,
++				 CNFG_06_CHGPROT, CNFG_06_CHGPROT);
++	if (ret)
++		return ret;
++
++	/* 4.224 V is the one value downstream rounds up (0x14) */
++	if (chg->cv_uv == 4224000)
++		cv = 0x14;
++	else
++		cv = (chg->cv_uv - CV_BASE_UV) / CV_STEP_UV;
++
++	ret = regmap_update_bits(chg->regmap, MAX77888_CHG_REG_CNFG_04,
++				 CNFG_04_CHG_CV_PRM, cv);
++	if (ret)
++		return ret;
++
++	/* USB-safe defaults until the charger type is known */
++	ret = max77888_set_ilim(chg, 450000);
++	if (ret)
++		return ret;
++	ret = max77888_set_cc(chg, 440000);
++	if (ret)
++		return ret;
++
++	/* charger and buck on */
++	return regmap_update_bits(chg->regmap, MAX77888_CHG_REG_CNFG_00,
++				  CNFG_00_CHG | CNFG_00_BUCK,
++				  CNFG_00_CHG | CNFG_00_BUCK);
++}
++
++static int max77888_charger_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct power_supply_config psy_cfg = {};
++	struct max77888_charger *chg;
++	struct i2c_client *muic;
++	unsigned int id;
++	int ret;
++
++	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
++	if (!chg)
++		return -ENOMEM;
++
++	chg->dev = dev;
++	chg->chgtyp = -1;
++	mutex_init(&chg->lock);
++	i2c_set_clientdata(client, chg);
++
++	chg->regmap = devm_regmap_init_i2c(client, &max77888_regmap_config);
++	if (IS_ERR(chg->regmap))
++		return PTR_ERR(chg->regmap);
++
++	ret = regmap_read(chg->regmap, MAX77888_PMIC_REG_PMIC_ID1, &id);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read PMIC ID\n");
++	if (id != MAX77888_PMIC_ID1)
++		dev_warn(dev, "unexpected PMIC ID 0x%02x\n", id);
++
++	muic = devm_i2c_new_dummy_device(dev, client->adapter, MAX77888_MUIC_ADDR);
++	if (IS_ERR(muic))
++		return dev_err_probe(dev, PTR_ERR(muic), "cannot add MUIC client\n");
++
++	chg->muic = devm_regmap_init_i2c(muic, &max77888_muic_regmap_config);
++	if (IS_ERR(chg->muic))
++		return PTR_ERR(chg->muic);
++
++	chg->cv_uv = 4350000;
++	device_property_read_u32(dev, "maxim,constant-microvolt", &chg->cv_uv);
++	if (chg->cv_uv < CV_BASE_UV || chg->cv_uv > CV_MAX_UV)
++		return dev_err_probe(dev, -EINVAL, "invalid constant voltage %u\n",
++				     chg->cv_uv);
++
++	chg->cc_max_ua = 2100000;
++	device_property_read_u32(dev, "constant-charge-current-max-microamp",
++				 &chg->cc_max_ua);
++	chg->cc_max_ua = clamp_t(u32, chg->cc_max_ua, CC_STEP_UA, CC_MAX_UA);
++
++	ret = max77888_hw_init(chg);
++	if (ret)
++		return dev_err_probe(dev, ret, "hardware init failed\n");
++
++	psy_cfg.drv_data = chg;
++	psy_cfg.fwnode = dev_fwnode(dev);
++	psy_cfg.supplied_to = max77888_supplied_to;
++	psy_cfg.num_supplicants = ARRAY_SIZE(max77888_supplied_to);
++
++	chg->psy = devm_power_supply_register(dev, &max77888_desc, &psy_cfg);
++	if (IS_ERR(chg->psy))
++		return dev_err_probe(dev, PTR_ERR(chg->psy),
++				     "cannot register power supply\n");
++
++	ret = devm_delayed_work_autocancel(dev, &chg->work, max77888_work);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "MAX77888 charger, CV %u mV, max charge %u mA\n",
++		 chg->cv_uv / 1000, chg->cc_max_ua / 1000);
++
++	schedule_delayed_work(&chg->work, 0);
++
++	return 0;
++}
++
++static void max77888_charger_shutdown(struct i2c_client *client)
++{
++	struct max77888_charger *chg = i2c_get_clientdata(client);
++
++	cancel_delayed_work_sync(&chg->work);
++	/* leave USB-safe values for the bootloader / next kernel */
++	max77888_set_ilim(chg, 450000);
++	max77888_set_cc(chg, 440000);
++}
++
++static int max77888_charger_resume(struct device *dev)
++{
++	struct max77888_charger *chg = dev_get_drvdata(dev);
++
++	mod_delayed_work(system_wq, &chg->work, 0);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(max77888_pm_ops, NULL, max77888_charger_resume);
++
++static const struct of_device_id max77888_of_match[] = {
++	{ .compatible = "maxim,max77888-charger" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, max77888_of_match);
++
++static const struct i2c_device_id max77888_id[] = {
++	{ "max77888-charger" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, max77888_id);
++
++static struct i2c_driver max77888_charger_driver = {
++	.driver = {
++		.name = "max77888-charger",
++		.of_match_table = max77888_of_match,
++		.pm = pm_sleep_ptr(&max77888_pm_ops),
++	},
++	.probe = max77888_charger_probe,
++	.shutdown = max77888_charger_shutdown,
++	.id_table = max77888_id,
++};
++module_i2c_driver(max77888_charger_driver);
++
++MODULE_DESCRIPTION("Maxim MAX77888 charger driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.1
+

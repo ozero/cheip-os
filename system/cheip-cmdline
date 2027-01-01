@@ -14,10 +14,14 @@ else
 fi
 cur=$(sed -n 's/^[[:space:]]*append //p' "$E" | head -n 1)
 [ -n "$cur" ] || exit 0
+# A device whose kernel has msm built in can only be told there: its package
+# puts this file (Lumia 930)
+[ -e /usr/share/cheip/keep-msm-vram ] && keep=1 || keep=0
 rest=""
 for a in $cur; do
 	case "$a" in
-	quiet|splash|loglevel=*|console=tty0|clk_ignore_unused|pd_ignore_unused|cma=128M|vt.global_cursor_default=*|plymouth.*|msm.vram=*) ;;
+	msm.vram=*) [ $keep = 1 ] && rest="$rest $a" ;;
+	quiet|splash|loglevel=*|console=tty0|clk_ignore_unused|pd_ignore_unused|cma=128M|vt.global_cursor_default=*|plymouth.*) ;;
 	*) rest="$rest $a" ;;
 	esac
 done

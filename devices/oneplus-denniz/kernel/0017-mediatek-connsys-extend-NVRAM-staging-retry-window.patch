@@ -1,0 +1,78 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] mediatek: connsys: extend NVRAM staging retry window past initramfs setup
+
+The MT6893 NVRAM blobs are staged from the nvdata partition by the
+initramfs hook, which runs after udev and the 10 second framebuffer wait on
+the OnePlus Nord 2 5G. That is roughly 14.6 s into boot, but the built-in
+WiFi NVRAM deferred worker, the BT BT_Addr loader and the WiFi pre-cal wait
+all gave up after about 10-11 s. As a result WiFi never powered on and BT
+never received its address on a normal boot.
+
+Extend all three wait windows to 30 s and log the pre-cal wait every 5 s so
+it is visible during the wait. The blob is then loaded at ~15.6 s and WiFi
+powers on with the downloaded firmware.
+
+Tested on OnePlus Nord 2 5G (oneplus-denniz) with the stock signed dtbo:
+wlan0/wlan1/ap0 appear, NetworkManager scans access points on 2.4 and 5 GHz,
+BT gets hci0.
+---
+diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
+index 2f0c98fc3..158cb8ff4 100644
+--- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
++++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
+@@ -4216,9 +4216,11 @@ static void bt_schedule_bdaddr_reapply(void)
+ INIT_DELAYED_WORK(&bt_bdaddr_apply_work, bt_bdaddr_reapply);
+ schedule_delayed_work(&bt_bdaddr_apply_work, msecs_to_jiffies(1500));
+ }
+-/* Keep 10 retries, but space them 1s apart to cover a late nvdata mount. */
++/* nvdata is staged by the initramfs hook only after initramfs setup, which
++ * can take 15s or more.  Keep retrying for 30s to cover the late mount.
++ */
+ #define BT_ADDR_RETRY_MS 1000
+-#define BT_ADDR_MAX_RETRIES 10 /* ~10s at 1s */
++#define BT_ADDR_MAX_RETRIES 30 /* ~30s at 1s */
+ 
+ static struct delayed_work bt_bdaddr_defer_work;
+ 
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
+index f66f92349..51d4f3c92 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
+@@ -826,7 +826,7 @@ int wlanPreCalPwrOn(void)
+  * never calibrated - the firmware scans but hears nothing.  Wait long
+  * enough for the shell, and say so periodically instead of looking hung.
+  */
+-#define MAX_NVRAM_READY_COUNT_PREON 10 /* ~10s at 1s */
++#define MAX_NVRAM_READY_COUNT_PREON 30 /* ~30s at 1s */
+ 
+ 	int retryCount = 0;
+ 	void *pvData = NULL;
+@@ -853,7 +853,7 @@ int wlanPreCalPwrOn(void)
+ 	while (g_NvramFsm != NVRAM_STATE_READY) {
+ 		kalMsleep(1000);
+ 		retryCount++;
+-		if ((retryCount % 50) == 0)
++		if ((retryCount % 5) == 0)
+ 			pr_info("MT6893-CAL: waiting for NVRAM (%d/%d)\n",
+ 				retryCount, MAX_NVRAM_READY_COUNT_PREON);
+ 
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
+index 32363ae86..34632c1b4 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
+@@ -2554,11 +2554,12 @@ extern int mtk_wcn_wlan_func_ctrl(enum xaga_wlan_opid opId);
+ 
+ static struct delayed_work wlan_nvram_defer_work;
+ static struct device *wlan_nvram_dev;
+-/* nvdata can be mounted late on a systemd rootfs; keep 10 retries but give
+- * each one a full second so the total window covers a slow UFS scan.
++/* nvdata is mounted by the initramfs hook only after udev/framebuffer setup,
++ * which can take 15s or more on this device.  Keep retrying for 30s so the
++ * deferred worker sees the staged WIFI blob after switch_root.
+  */
+ #define CHOPIN_NVRAM_RETRY_MS 1000
+-#define CHOPIN_NVRAM_MAX_RETRIES 10 /* ~10s at 1s */
++#define CHOPIN_NVRAM_MAX_RETRIES 30 /* ~30s at 1s */
+ #define CHOPIN_PWRON_RETRY_MS 3000
+ #define CHOPIN_PWRON_MAX_RETRIES 3
+ 

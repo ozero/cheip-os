@@ -1,0 +1,21 @@
+#!/bin/sh
+# Enable OpenRC services that replace systemd units from device-samsung-gts3lwifi.
+# gts3-firmware (boot) and gts3-bdaddr (default) are already added by
+# device-samsung-gts3lwifi-openrc.post-install.
+
+rc-update -q add gts3-battery-scale default 2>/dev/null || true
+rc-update -q add gts3-cpu-governor boot 2>/dev/null || true
+rc-update -q add gts3-audio-user default 2>/dev/null || true
+
+# Optional: only enable gts3-clock / gts3-recovery-done if dual-booting with Android/LineageOS
+if [ -f /boot/extlinux/extlinux.conf ]; then
+	rc-update -q add gts3-clock boot 2>/dev/null || true
+fi
+
+if [ -x /usr/libexec/gts3-recovery-done ]; then
+	rc-update -q add gts3-recovery-done boot 2>/dev/null || true
+fi
+
+# Note for offline charging mode (lk2nd.mode=charger):
+# Wire gts3-charger only after confirming lk2nd patch 0007 and panel splash behavior on SM-T825.
+exit 0

@@ -1,0 +1,66 @@
+--- a/drivers/leds/leds-lumia-flash.c
++++ b/drivers/leds/leds-lumia-flash.c
+@@ -4,8 +4,9 @@
+  * 1520 "bandit").
+  *
+  * The flash driver IC sits on CCI master 0 at 0x30 (7-bit) and is powered
+- * by PM8941 L23 (2.8 V analog), L12 (1.8 V I/O) and TLMM GPIO 83 (camera
+- * platform enable).  Register 0x00 reads 0x64 (0x34 on some units) and
++ * by PM8941 L23 (2.8 V analog), L12 (1.8 V I/O) and the camera platform
++ * enable on TLMM GPIO 83, described as the "enable" fixed regulator so the
++ * rear sensor can share it.  Register 0x00 reads 0x64 (0x34 on some units) and
+  * 0x01 is the revision.  Torch is programmed with one burst of registers
+  * 0x02..0x07 = 00 00 00 ff 01 0a; writing 0x07 = 0x03 puts the IC back
+  * into standby.  Register 0x08 holds the fault flags.
+@@ -17,7 +18,6 @@
+  */
+ 
+ #include <linux/delay.h>
+-#include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/leds.h>
+ #include <linux/module.h>
+@@ -34,8 +34,7 @@
+ struct lumia_flash {
+ 	struct i2c_client *client;
+ 	struct led_classdev led;
+-	struct regulator_bulk_data supplies[2];
+-	struct gpio_desc *enable;
++	struct regulator_bulk_data supplies[3];
+ 	struct mutex lock;
+ 	bool powered;
+ 	u8 id;
+@@ -96,7 +95,6 @@
+ 	ret = regulator_bulk_enable(ARRAY_SIZE(lf->supplies), lf->supplies);
+ 	if (ret)
+ 		return ret;
+-	gpiod_set_value_cansleep(lf->enable, 1);
+ 	msleep(5);
+ 	lf->powered = true;
+ 	return 0;
+@@ -106,7 +104,6 @@
+ {
+ 	if (!lf->powered)
+ 		return;
+-	gpiod_set_value_cansleep(lf->enable, 0);
+ 	regulator_bulk_disable(ARRAY_SIZE(lf->supplies), lf->supplies);
+ 	lf->powered = false;
+ }
+@@ -191,16 +188,12 @@
+ 
+ 	lf->supplies[0].supply = "vdd";
+ 	lf->supplies[1].supply = "vio";
++	lf->supplies[2].supply = "enable";
+ 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(lf->supplies),
+ 				      lf->supplies);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to get regulators\n");
+ 
+-	lf->enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
+-	if (IS_ERR(lf->enable))
+-		return dev_err_probe(dev, PTR_ERR(lf->enable),
+-				     "failed to get enable GPIO\n");
+-
+ 	ret = lumia_flash_power_up(lf);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to power up\n");

@@ -1,0 +1,46 @@
+{
+  "_": "Install steps for the OnePlus Nord 2 5G (oneplus-denniz, DN2101/DN2103, MT6893). The single boot partition is written with the mainline kernel; the stock signed dtbo stays flashed and the Cheip OS rootfs goes to userdata. Android is replaced.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Install to the internal memory (fastboot)"
+      },
+      "summary": {
+        "en": "Replaces Android. Mainline Linux in boot starts Cheip OS from userdata; the stock signed dtbo must stay flashed."
+      },
+      "requirements": {
+        "en": [
+          "OnePlus Nord 2 5G (DN2101 or DN2103, codename denniz), bootloader unlocked",
+          "A USB data cable and fastboot on the computer",
+          "A backup of anything you need: userdata is overwritten",
+          "Do not erase or overwrite dtbo, persist, modem, nvram, nvcfg, nvdata, super, lk or seccfg"
+        ]
+      },
+      "steps": [
+        {
+          "title": { "en": "Back up the stock boot image" },
+          "body": { "en": "With the phone in fastboot (Volume Up + Power), save the stock boot partition if you may want to restore OxygenOS later. Keep the stock dtbo: the OnePlus LK applies its signed overlay over the mainline DTB, and erasing dtbo prevents the phone from booting." }
+        },
+        {
+          "title": { "en": "Unpack the image" },
+          "body": { "en": "`xz -dk oneplus-denniz.img.xz`, or use the image file as downloaded." }
+        },
+        {
+          "title": { "en": "Write the mainline boot image" },
+          "body": { "en": "`fastboot flash boot oneplus-denniz-boot.img`. This only writes the 32 MB boot partition; the stock dtbo stays in place." }
+        },
+        {
+          "title": { "en": "Write the Cheip OS rootfs to userdata" },
+          "body": { "en": "`fastboot flash userdata oneplus-denniz.img`. This erases the nested postmarketOS GPT and root filesystem in userdata and creates a fresh one." }
+        },
+        {
+          "title": { "en": "Start Cheip OS" },
+          "body": { "en": "`fastboot reboot`. The first start takes a little longer while the filesystem grows to fill userdata. Without the stock vendor firmware package Wi-Fi and Bluetooth will not have firmware; keep the stock super partition intact for the bring-up firmware extraction." }
+        }
+      ],
+      "revert": {
+        "en": "Flash the stock OxygenOS boot image back to boot (and restore userdata from your backup or flash a stock ROM). Never overwrite persist, modem, nvram, nvcfg or nvdata: they hold the IMEI and radio calibration."
+      }
+    }
+  }
+}

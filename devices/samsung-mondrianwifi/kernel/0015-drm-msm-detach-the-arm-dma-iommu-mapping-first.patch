@@ -1,0 +1,48 @@
+From 0e901ba00a9abd4d0778cb3025500ddd1048718e Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:05 +0100
+Subject: [PATCH 15/46] drm msm detach the arm dma iommu mapping first
+
+Taken from MahanHD/postmarketos-amami patches/0026-drm-msm-detach-the-arm-dma-iommu-mapping-first.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/gpu/drm/msm/msm_iommu.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/msm_iommu.c b/drivers/gpu/drm/msm/msm_iommu.c
+index 739ce2c28..2fa72536f 100644
+--- a/drivers/gpu/drm/msm/msm_iommu.c
++++ b/drivers/gpu/drm/msm/msm_iommu.c
+@@ -4,6 +4,10 @@
+  * Author: Rob Clark <robdclark@gmail.com>
+  */
+ 
++#ifdef CONFIG_ARM_DMA_USE_IOMMU
++#include <asm/dma-iommu.h>
++#endif
++
+ #include <linux/adreno-smmu-priv.h>
+ #include <linux/io-pgtable.h>
+ #include "msm_drv.h"
+@@ -439,6 +443,19 @@ struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
+ 	if (!device_iommu_mapped(dev))
+ 		return NULL;
+ 
++#ifdef CONFIG_ARM_DMA_USE_IOMMU
++	/*
++	 * On 32-bit ARM the DMA layer gets here first: arch_setup_dma_ops()
++	 * calls arm_setup_iommu_dma_ops(), which creates its own mapping and
++	 * attaches a domain to this device's IOMMU group. The group is then no
++	 * longer sitting on its default domain, so the attach below is refused
++	 * with -EBUSY and the GPU falls back to the VRAM carveout. Give the
++	 * device back before claiming it for ourselves.
++	 */
++	if (to_dma_iommu_mapping(dev))
++		arm_iommu_detach_device(dev);
++#endif
++
+ 	domain = iommu_paging_domain_alloc(dev);
+ 	if (IS_ERR(domain))
+ 		return ERR_CAST(domain);
+-- 
+2.56.1
+

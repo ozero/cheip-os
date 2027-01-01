@@ -1,0 +1,27 @@
+From ac701c1c88cb335e5f45f13eb2c87ae40d53becb Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:41:48 +0000
+Subject: [PATCH 80/81] WIP: arm64: dts: exynos8895-dreamlte: rear camera 12 MP
+ mode link frequency
+
+The 73C3 sends the 4032x3024 mode at 1368 Mbps per lane (684 MHz).
+---
+ arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 5206df7dd..88fc69223 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -1159,7 +1159,7 @@ rear_camera: camera@2d {
+ 		port {
+ 			rear_camera_out: endpoint {
+ 				data-lanes = <1 2 3 4>;
+-				link-frequencies = /bits/ 64 <546000000>;
++				link-frequencies = /bits/ 64 <546000000 684000000>;
+ 				remote-endpoint = <&csis0_in>;
+ 			};
+ 		};
+-- 
+2.39.5
+

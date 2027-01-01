@@ -1,0 +1,321 @@
+From: Lumia 930 port <none@localhost>
+Subject: [PATCH] leds: add driver for the Nokia Lumia (MSM8974) rear camera flash/torch
+
+The Lumia 930 (martini) and 1520 (bandit) rear flash/torch driver IC sits
+on CCI master 0 at address 0x30 and is powered by PM8941 L23/L12 and TLMM
+GPIO 83.  Register 0x00 identifies the part (0x64 or 0x34) and one burst
+to registers 0x02..0x07 turns the torch on; 0x07=0x03 returns to standby.
+
+Expose the torch as the LED "white:flash" (max_brightness 1), which is what
+Cheip OS's flashlight tile controls.  The register protocol is taken from
+the LineageOS Lumia msm_led_lumia.c driver; flash/strobe current control
+for the camera daemon is left for later.
+---
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -64,6 +64,15 @@
+ 
+ comment "LED drivers"
+ 
++config LEDS_LUMIA_FLASH
++	tristate "Nokia Lumia MSM8974 rear camera flash/torch LED"
++	depends on I2C && OF
++	help
++	  Say Y here to enable the flash/torch LED driver IC found on the
++	  Nokia Lumia 930 (martini) and 1520 (bandit) on the camera control
++	  interface (CCI master 0 at 0x30).  It exposes the torch as the LED
++	  "white:flash".
++
+ config LEDS_88PM860X
+ 	tristate "LED Support for Marvell 88PM860x PMIC"
+ 	depends on LEDS_CLASS
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -9,6 +9,7 @@
+ obj-$(CONFIG_LEDS_KUNIT_TEST)		+= led-test.o
+ 
+ # LED Platform Drivers (keep this sorted, M-| sort)
++obj-$(CONFIG_LEDS_LUMIA_FLASH)		+= leds-lumia-flash.o
+ obj-$(CONFIG_LEDS_88PM860X)		+= leds-88pm860x.o
+ obj-$(CONFIG_LEDS_ACER_A500)		+= leds-acer-a500.o
+ obj-$(CONFIG_LEDS_ADP5520)		+= leds-adp5520.o
+--- /dev/null
++++ b/drivers/leds/leds-lumia-flash.c
+@@ -0,0 +1,277 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Rear camera flash/torch LED of the MSM8974 Lumia phones (930 "martini",
++ * 1520 "bandit").
++ *
++ * The flash driver IC sits on CCI master 0 at 0x30 (7-bit) and is powered
++ * by PM8941 L23 (2.8 V analog), L12 (1.8 V I/O) and TLMM GPIO 83 (camera
++ * platform enable).  Register 0x00 reads 0x64 (0x34 on some units) and
++ * 0x01 is the revision.  Torch is programmed with one burst of registers
++ * 0x02..0x07 = 00 00 00 ff 01 0a; writing 0x07 = 0x03 puts the IC back
++ * into standby.  Register 0x08 holds the fault flags.
++ *
++ * The protocol comes from the LineageOS Lumia kernel driver
++ * (msm_led_lumia.c); the camera daemon there also uses a flash mode with
++ * different currents, which is not exposed here yet.  Cheip OS only needs
++ * the torch LED ("white:flash") for the flashlight tile.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/leds.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++
++#define LUMIA_FLASH_REG_ID		0x00
++#define LUMIA_FLASH_REG_REV		0x01
++#define LUMIA_FLASH_REG_CFG		0x02
++#define LUMIA_FLASH_REG_CTRL		0x07
++#define LUMIA_FLASH_REG_FAULT		0x08
++
++struct lumia_flash {
++	struct i2c_client *client;
++	struct led_classdev led;
++	struct regulator_bulk_data supplies[2];
++	struct gpio_desc *enable;
++	struct mutex lock;
++	bool powered;
++	u8 id;
++	u8 rev;
++};
++
++static const u8 lumia_flash_torch_cfg[6] = {
++	0x00, 0x00, 0x00, 0xff, 0x01, 0x0a,
++};
++
++static int lumia_flash_read(struct lumia_flash *lf, u8 reg, u8 *val)
++{
++	int ret = i2c_smbus_read_byte_data(lf->client, reg);
++
++	if (ret < 0)
++		return ret;
++	*val = ret & 0xff;
++	return 0;
++}
++
++static int lumia_flash_write(struct lumia_flash *lf, u8 reg, u8 val)
++{
++	int ret = i2c_smbus_write_byte_data(lf->client, reg, val);
++
++	return ret < 0 ? ret : 0;
++}
++
++static int lumia_flash_burst(struct lumia_flash *lf, u8 reg,
++			     const u8 *data, int len)
++{
++	u8 buf[12];
++	struct i2c_msg msg = {
++		.addr = lf->client->addr,
++		.flags = 0,
++		.len = len + 1,
++		.buf = buf,
++	};
++	int ret;
++
++	if (len + 1 > sizeof(buf))
++		return -EINVAL;
++	buf[0] = reg;
++	memcpy(buf + 1, data, len);
++
++	ret = i2c_transfer(lf->client->adapter, &msg, 1);
++	if (ret < 0)
++		return ret;
++	return ret == 1 ? 0 : -EIO;
++}
++
++static int lumia_flash_power_up(struct lumia_flash *lf)
++{
++	int ret;
++
++	if (lf->powered)
++		return 0;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(lf->supplies), lf->supplies);
++	if (ret)
++		return ret;
++	gpiod_set_value_cansleep(lf->enable, 1);
++	msleep(5);
++	lf->powered = true;
++	return 0;
++}
++
++static void lumia_flash_power_down(struct lumia_flash *lf)
++{
++	if (!lf->powered)
++		return;
++	gpiod_set_value_cansleep(lf->enable, 0);
++	regulator_bulk_disable(ARRAY_SIZE(lf->supplies), lf->supplies);
++	lf->powered = false;
++}
++
++static int lumia_flash_off(struct lumia_flash *lf)
++{
++	u8 faults = 0;
++	int ret;
++
++	ret = lumia_flash_write(lf, LUMIA_FLASH_REG_CTRL, 0x03);
++	if (lumia_flash_read(lf, LUMIA_FLASH_REG_FAULT, &faults) == 0 &&
++	    faults)
++		dev_warn(&lf->client->dev, "flash faults: 0x%02x\n", faults);
++	return ret;
++}
++
++static int lumia_flash_torch(struct lumia_flash *lf, bool on)
++{
++	int ret;
++
++	if (!on) {
++		if (!lf->powered)
++			return 0;
++		lumia_flash_off(lf);
++		lumia_flash_power_down(lf);
++		return 0;
++	}
++
++	ret = lumia_flash_power_up(lf);
++	if (ret)
++		return ret;
++
++	/* 0x6x chips need the standby -> active write before the burst. */
++	if ((lf->id & 0xf0) == 0x60) {
++		ret = lumia_flash_write(lf, LUMIA_FLASH_REG_CTRL, 0x02);
++		if (ret)
++			goto err;
++	}
++	ret = lumia_flash_burst(lf, LUMIA_FLASH_REG_CFG,
++				lumia_flash_torch_cfg,
++				sizeof(lumia_flash_torch_cfg));
++	if (!ret)
++		return 0;
++
++err:
++	lumia_flash_off(lf);
++	lumia_flash_power_down(lf);
++	return ret;
++}
++
++static int lumia_flash_brightness_set(struct led_classdev *led,
++				      enum led_brightness value)
++{
++	struct lumia_flash *lf =
++		container_of(led, struct lumia_flash, led);
++	int ret;
++
++	mutex_lock(&lf->lock);
++	ret = lumia_flash_torch(lf, value != LED_OFF);
++	if (ret)
++		dev_err(&lf->client->dev,
++			"failed to turn %s the flash: %d\n",
++			value ? "on" : "off", ret);
++	mutex_unlock(&lf->lock);
++	return ret;
++}
++
++static int lumia_flash_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct lumia_flash *lf;
++	u8 faults = 0;
++	int ret;
++
++	lf = devm_kzalloc(dev, sizeof(*lf), GFP_KERNEL);
++	if (!lf)
++		return -ENOMEM;
++
++	lf->client = client;
++	i2c_set_clientdata(client, lf);
++	mutex_init(&lf->lock);
++
++	lf->supplies[0].supply = "vdd";
++	lf->supplies[1].supply = "vio";
++	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(lf->supplies),
++				      lf->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get regulators\n");
++
++	lf->enable = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(lf->enable))
++		return dev_err_probe(dev, PTR_ERR(lf->enable),
++				     "failed to get enable GPIO\n");
++
++	ret = lumia_flash_power_up(lf);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to power up\n");
++
++	ret = lumia_flash_read(lf, LUMIA_FLASH_REG_ID, &lf->id);
++	if (ret < 0) {
++		dev_err(dev, "cannot read flash ID: %d\n", ret);
++		goto err_power;
++	}
++	if (lf->id != 0x64 && lf->id != 0x34) {
++		dev_err(dev, "unknown flash IC id 0x%02x\n", lf->id);
++		ret = -ENODEV;
++		goto err_power;
++	}
++	ret = lumia_flash_read(lf, LUMIA_FLASH_REG_REV, &lf->rev);
++	if (ret < 0)
++		lf->rev = 0;
++	if (lumia_flash_read(lf, LUMIA_FLASH_REG_FAULT, &faults) == 0 &&
++	    faults)
++		dev_info(dev, "faults at probe: 0x%02x\n", faults);
++	lumia_flash_off(lf);
++	lumia_flash_power_down(lf);
++
++	dev_info(dev, "flash IC 0x%02x rev 0x%02x detected\n", lf->id,
++		 lf->rev);
++
++	lf->led.name = "white:flash";
++	lf->led.max_brightness = 1;
++	lf->led.brightness_set_blocking = lumia_flash_brightness_set;
++	ret = devm_led_classdev_register(dev, &lf->led);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to register LED\n");
++
++	return 0;
++
++err_power:
++	lumia_flash_power_down(lf);
++	return ret;
++}
++
++static void lumia_flash_remove(struct i2c_client *client)
++{
++	struct lumia_flash *lf = i2c_get_clientdata(client);
++
++	mutex_lock(&lf->lock);
++	lumia_flash_torch(lf, false);
++	mutex_unlock(&lf->lock);
++}
++
++static const struct of_device_id lumia_flash_of_match[] = {
++	{ .compatible = "nokia,lumia-flash" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, lumia_flash_of_match);
++
++static const struct i2c_device_id lumia_flash_id[] = {
++	{ "lumia-flash", 0 },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, lumia_flash_id);
++
++static struct i2c_driver lumia_flash_driver = {
++	.driver = {
++		.name = "lumia-flash",
++		.of_match_table = lumia_flash_of_match,
++	},
++	.probe = lumia_flash_probe,
++	.remove = lumia_flash_remove,
++	.id_table = lumia_flash_id,
++};
++module_i2c_driver(lumia_flash_driver);
++
++MODULE_DESCRIPTION("Nokia Lumia rear camera flash/torch LED");
++MODULE_LICENSE("GPL v2");

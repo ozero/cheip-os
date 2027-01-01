@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# Set big and little cores to performance governor with a sensible minimum
+# frequency. The Snapdragon 820 (MSM8996) defaults to schedutil on the big
+# cores, which ramps up too slowly for touch-driven workloads and makes the
+# UI feel laggy. Re-applied on every boot because cheip-helper resets the
+# governor to schedutil.
+description="Set CPU governor to performance on all cores"
+
+depend() {
+	need localmount
+	after bootmisc
+}
+
+start() {
+	ebegin "Setting CPU governor to performance"
+	for n in 0 1 2 3; do
+		gov="/sys/devices/system/cpu/cpu$n/cpufreq/scaling_governor"
+		minf="/sys/devices/system/cpu/cpu$n/cpufreq/scaling_min_freq"
+		if [ -w "$gov" ]; then
+			echo "performance" > "$gov" 2>/dev/null || true
+		fi
+		if [ -w "$minf" ]; then
+			echo 1228800 > "$minf" 2>/dev/null || true
+		fi
+	done
+	eend 0
+}

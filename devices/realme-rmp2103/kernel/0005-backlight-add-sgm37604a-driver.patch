@@ -1,0 +1,170 @@
+diff --git a/drivers/video/backlight/Kconfig b/drivers/video/backlight/Kconfig
+index 1df216576..f0a83c86d 100644
+--- a/drivers/video/backlight/Kconfig
++++ b/drivers/video/backlight/Kconfig
+@@ -477,6 +477,12 @@ config BACKLIGHT_PANDORA
+ 	  If you have a Pandora console, say Y to enable the
+ 	  backlight driver.
+ 
++config BACKLIGHT_SGM37604A
++	tristate "SGMICRO SGM37604A WLED backlight driver"
++	depends on I2C && BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y here to enable the SGM37604A I2C backlight driver.
++
+ config BACKLIGHT_SKY81452
+ 	tristate "Backlight driver for SKY81452"
+ 	depends on MFD_SKY81452
+diff --git a/drivers/video/backlight/Makefile b/drivers/video/backlight/Makefile
+index b2d3b69e9..97fb70822 100644
+--- a/drivers/video/backlight/Makefile
++++ b/drivers/video/backlight/Makefile
+@@ -59,6 +59,7 @@ obj-$(CONFIG_BACKLIGHT_QCOM_WLED)	+= qcom-wled.o
+ obj-$(CONFIG_BACKLIGHT_RT4831)		+= rt4831-backlight.o
+ obj-$(CONFIG_BACKLIGHT_SAHARA)		+= kb3886_bl.o
+ obj-$(CONFIG_BACKLIGHT_SY7758)		+= sy7758.o
++obj-$(CONFIG_BACKLIGHT_SGM37604A)	+= sgm37604a.o
+ obj-$(CONFIG_BACKLIGHT_SKY81452)	+= sky81452-backlight.o
+ obj-$(CONFIG_BACKLIGHT_TPS65217)	+= tps65217_bl.o
+ obj-$(CONFIG_BACKLIGHT_WM831X)		+= wm831x_bl.o
+diff --git a/drivers/video/backlight/sgm37604a.c b/drivers/video/backlight/sgm37604a.c
+new file mode 100644
+index 000000000..c538d12c3
+--- /dev/null
++++ b/drivers/video/backlight/sgm37604a.c
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Backlight driver for the SGMICRO SGM37604A WLED driver.
++ *
++ * The realme Pad RMP2103 uses it on i2c7 (0x36) with HWEN on GPIO34.
++ * I2C-only mode (LED_MOD = 00) controls the 12-bit brightness code.
++ */
++
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++
++#define SGM37604A_REG_ENABLE		0x10
++#define SGM37604A_REG_CTRL		0x11
++#define SGM37604A_REG_BRT_LSB		0x1a
++#define SGM37604A_REG_BRT_MSB		0x19
++
++#define SGM37604A_ENABLE_ALL		0x1f
++#define SGM37604A_CTRL_I2C_ONLY		0x05
++#define SGM37604A_MAX_BRIGHTNESS	4095
++#define SGM37604A_DEFAULT_BRIGHTNESS	2048
++
++struct sgm37604a {
++	struct i2c_client *client;
++	struct gpio_desc *enable_gpio;
++	bool enabled;
++};
++
++static int sgm37604a_write(struct sgm37604a *sgm, u8 reg, u8 val)
++{
++	int ret;
++
++	ret = i2c_smbus_write_byte_data(sgm->client, reg, val);
++	if (ret < 0)
++		dev_err(&sgm->client->dev,
++			"i2c write 0x%02x = 0x%02x failed: %d\n",
++			reg, val, ret);
++	return ret;
++}
++
++static int sgm37604a_update_status(struct backlight_device *bl)
++{
++	struct sgm37604a *sgm = bl_get_data(bl);
++	unsigned int brightness = backlight_get_brightness(bl);
++	int ret;
++
++	if (!brightness) {
++		if (sgm->enabled) {
++			gpiod_set_value_cansleep(sgm->enable_gpio, 0);
++			sgm->enabled = false;
++		}
++		return 0;
++	}
++
++	if (!sgm->enabled) {
++		gpiod_set_value_cansleep(sgm->enable_gpio, 1);
++		usleep_range(50000, 60000);
++
++		ret = sgm37604a_write(sgm, SGM37604A_REG_ENABLE,
++				      SGM37604A_ENABLE_ALL);
++		if (ret)
++			return ret;
++
++		ret = sgm37604a_write(sgm, SGM37604A_REG_CTRL,
++				      SGM37604A_CTRL_I2C_ONLY);
++		if (ret)
++			return ret;
++
++		sgm->enabled = true;
++	}
++
++	ret = sgm37604a_write(sgm, SGM37604A_REG_BRT_MSB,
++			      brightness >> 4);
++	if (ret)
++		return ret;
++
++	return sgm37604a_write(sgm, SGM37604A_REG_BRT_LSB,
++			       brightness & 0x0f);
++}
++
++static const struct backlight_ops sgm37604a_bl_ops = {
++	.update_status = sgm37604a_update_status,
++};
++
++static int sgm37604a_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct backlight_device *bl;
++	struct sgm37604a *sgm;
++	const struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.brightness = SGM37604A_DEFAULT_BRIGHTNESS,
++		.max_brightness = SGM37604A_MAX_BRIGHTNESS,
++	};
++
++	sgm = devm_kzalloc(dev, sizeof(*sgm), GFP_KERNEL);
++	if (!sgm)
++		return -ENOMEM;
++
++	sgm->client = client;
++	sgm->enable_gpio = devm_gpiod_get(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(sgm->enable_gpio))
++		return dev_err_probe(dev, PTR_ERR(sgm->enable_gpio),
++				     "cannot get enable GPIO\n");
++
++	bl = devm_backlight_device_register(dev, "sgm37604a", dev, sgm,
++					    &sgm37604a_bl_ops, &props);
++	if (IS_ERR(bl))
++		return dev_err_probe(dev, PTR_ERR(bl),
++				     "cannot register backlight\n");
++
++	return 0;
++}
++
++static const struct of_device_id sgm37604a_of_match[] = {
++	{ .compatible = "sgmicro,sgm37604a" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sgm37604a_of_match);
++
++static struct i2c_driver sgm37604a_driver = {
++	.driver = {
++		.name = "sgm37604a",
++		.of_match_table = sgm37604a_of_match,
++	},
++	.probe = sgm37604a_probe,
++};
++module_i2c_driver(sgm37604a_driver);
++
++MODULE_DESCRIPTION("SGMICRO SGM37604A WLED backlight driver");
++MODULE_LICENSE("GPL");

@@ -10,8 +10,7 @@ vibration, the flashlight, Wi-Fi, both speakers, wired headphones, the
 microphone and hardware video decoding (Venus, used by the browser) work.
 Recordings start with a short click (a setting the kernel's device tree
 lacks). Both
-cameras give pictures, but upside down (a Camera app bug,
-[#265](https://github.com/cheipstudio-cmyk/cheip-os/issues/265)) and only
+cameras give pictures, but only
 for a while (see Known problems). Sleep works when started by hand; the shell
 has not yet put the phone to sleep through the helper below. Calls, SMS and
 mobile data (4G) work with a SIM card. Android apps (Waydroid) open and
@@ -100,9 +99,9 @@ gives the postmarketOS debug shell over USB (`telnet 172.16.42.1`).
   motor (LC898219XI) answers, libcamera has no focus for it. The white
   balance needs about two seconds after each start of a camera, so a photo
   taken at once is greenish. The Camera app turns the picture clockwise by the
-  sensor's `rotation`, which the kernel defines counter-clockwise: both
-  cameras show it upside down until
-  [#265](https://github.com/cheipstudio-cmyk/cheip-os/issues/265) is fixed.
+  sensor's `rotation`, which the kernel defines counter-clockwise:
+  `CHEIP_CAMERA_TURN=180` in [`pkg/shell.env`](pkg/shell.env) adds the missing
+  half turn for both cameras.
 - [`pkg/cheip-sleep`](pkg/cheip-sleep): the automatic sleep (suspend-to-idle)
   the shell asks for after 30 s with the screen off. The alarm clock chip
   wakes the phone; the power button and the cable are wake-up sources too,

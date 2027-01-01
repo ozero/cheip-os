@@ -1,0 +1,121 @@
+From: Lumia 930 port <none@localhost>
+Subject: [PATCH] iio: qcom_smgr: keep a working default sample rate
+
+On the MSM8974 ADSP the LIS2DH accelerometer advertises a 400 Hz maximum
+sample rate, but sends no buffering reports at 400 Hz (10, 100 and user
+selected rates work).  The old driver also always starts a stream at the
+maximum rate, ignoring the sampling_frequency userspace wrote, and zeroes
+cur_sample_rate on stop.
+
+Cap the default sample rate at 100 Hz, use the current rate when starting
+a buffer (falling back to the capped default), and only update
+cur_sample_rate when enabling.  This makes accelerometer, gyroscope and
+magnetometer all deliver reports through the iio buffer:
+  qcom-smgr-accel (max 400 Hz, default 100 Hz)
+  qcom-smgr-mag   (max 100 Hz, default 100 Hz)
+  qcom-smgr-gyro  (max 250 Hz, default 100 Hz)
+---
+--- a/drivers/iio/common/qcom_smgr/qcom_smgr.c
++++ b/drivers/iio/common/qcom_smgr/qcom_smgr.c
+@@ -51,6 +51,27 @@
+ 	platform_device_unregister(pdev);
+ }
+ 
++/*
++ * The SMGR service advertises a maximum sample rate per sensor, but on the
++ * MSM8974 ADSP the LIS2DH accelerometer never sends buffering reports at
++ * its advertised 400 Hz, while 100 Hz works.  Cap the default at 100 Hz
++ * (multiple reports are not needed for orientation) and keep userspace
++ * free to lower it further through sampling_frequency.
++ */
++static u16 qcom_smgr_default_sample_rate(const struct qcom_smgr_data_type_item *dt)
++{
++	u16 rate = dt->max_sample_rate;
++
++	if (!rate && dt->native_sample_rates && dt->native_sample_rate_count)
++		rate = dt->native_sample_rates[dt->native_sample_rate_count - 1];
++	if (!rate)
++		rate = 100;
++	if (rate > 100)
++		rate = 100;
++
++	return rate;
++}
++
+ static int qcom_smgr_register_sensor(struct qcom_smgr *smgr,
+ 				     struct qcom_smgr_sensor *sensor)
+ {
+@@ -221,30 +242,13 @@
+ 		req.action = SNS_SMGR_BUFFERING_ACTION_ADD;
+ 
+ 		/*
+-		 * Report rate and sample rate can be configured separately.
+-		 * The former is the rate at which buffering report indications
+-		 * are sent, while the latter is the actual sample rate of the
+-		 * sensor. If report rate is set lower than sample rate,
+-		 * multiple samples can be bundled and sent in one report.
+-		 * A report cannot have 0 samples, therefore report rate cannot
+-		 * be higher than sample rate.
+-		 *
+-		 * Fow now we default to the maximum sample rate and set the
+-		 * report rate such that every report contains only 1 sample.
+-		 * This gives us the lowest latency.
++		 * Use the rate selected for this data type (capped at a
++		 * moderate default unless userspace changed it).
+ 		 */
+-		if (sensor->data_types[0].native_sample_rates)
+-			sample_rate = sensor->data_types[0].native_sample_rates
+-					[sensor->data_types[0]
+-						 .native_sample_rate_count - 1];
+-
+-		/*
+-		 * SMGR may support a lower maximum sample rate than natively
+-		 * supported by the sensor.
+-		 */
+-		if (sample_rate == 0 ||
+-		    sample_rate > sensor->data_types[0].max_sample_rate)
+-			sample_rate = sensor->data_types[0].max_sample_rate;
++		sample_rate = sensor->data_types[0].cur_sample_rate;
++		if (!sample_rate)
++			sample_rate = qcom_smgr_default_sample_rate(
++				&sensor->data_types[0]);
+ 
+ 		req.report_rate = sample_rate * SMGR_REPORT_RATE_HZ;
+ 
+@@ -293,8 +297,9 @@
+ 		return -EREMOTEIO;
+ 	}
+ 
+-	/* Keep track of requested sample rate */
+-	sensor->data_types[0].cur_sample_rate = sample_rate;
++	/* Keep track of requested sample rate (only when starting) */
++	if (enable)
++		sensor->data_types[0].cur_sample_rate = sample_rate;
+ 
+ 	return 0;
+ }
+@@ -542,13 +547,17 @@
+ 
+ 		for (j = 0; j < smgr->sensors[i].data_type_count; j++) {
+ 			/* Default to maximum sample rate */
+-			smgr->sensors[i].data_types->cur_sample_rate =
+-				smgr->sensors[i].data_types->max_sample_rate;
+-
+-			dev_info(smgr->dev, "0x%02x,%d: %s %s\n",
+-				smgr->sensors[i].id, j,
+-				smgr->sensors[i].data_types[j].vendor,
+-				smgr->sensors[i].data_types[j].name);
++			smgr->sensors[i].data_types[j].cur_sample_rate =
++				qcom_smgr_default_sample_rate(
++					&smgr->sensors[i].data_types[j]);
++
++			dev_info(smgr->dev,
++				 "0x%02x,%d: %s %s (max %u Hz, default %u Hz)\n",
++				 smgr->sensors[i].id, j,
++				 smgr->sensors[i].data_types[j].vendor,
++				 smgr->sensors[i].data_types[j].name,
++				 smgr->sensors[i].data_types[j].max_sample_rate,
++				 smgr->sensors[i].data_types[j].cur_sample_rate);
+ 		}
+ 
+ 		qcom_smgr_register_sensor(smgr, &smgr->sensors[i]);

@@ -1,0 +1,40 @@
+From 50d2b668550e61f0341acbabc86f32f6431f30a9 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 09:37:52 +0100
+Subject: [PATCH] ARM: dts: qcom: mondrianwifi: route the speaker amp from
+ LINEOUT3/4
+
+The stock (ColtOS) speaker path, read back with tinymix during playback,
+drives the external amplifier from LINEOUT4 (left, RX6/RDAC7) and
+LINEOUT3 (right, RX4/RDAC5), not LINEOUT1/2 as guessed from kltekor.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts     | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 8f49d10a1..c26464bf3 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -953,9 +953,15 @@ sound {
+ 
+ 		aux-devs = <&speaker_amp>;
+ 
++		/*
++		 * ColtOS speaker path (mixer_paths.xml "spk", verified with
++		 * tinymix during playback): RX1 (left) -> RX6 MIX1 -> RDAC7
++		 * DEM6 -> LINEOUT4, RX2 (right) -> RX4 MIX1 -> RDAC5 DEM4 ->
++		 * LINEOUT3; LINEOUT3/4 Volume 19, RX4/RX6 Digital Volume 95.
++		 */
+ 		audio-routing =
+-			"Speaker Amp INL", "LINEOUT1",
+-			"Speaker Amp INR", "LINEOUT2";
++			"Speaker Amp INL", "LINEOUT4",
++			"Speaker Amp INR", "LINEOUT3";
+ 
+ 		mm1-dai-link {
+ 			link-name = "MultiMedia1";
+-- 
+2.56.1
+

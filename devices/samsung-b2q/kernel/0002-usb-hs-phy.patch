@@ -1,0 +1,46 @@
+From a1e7ef3cd3ccd490fe588b880b21f36c7b8c3527 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 08:04:09 +0000
+Subject: [PATCH 4/8] arm64: dts: b2q: stock USB HS PHY tuning
+
+Stock sets qcom,param-override-seq = <0xe6 0x6c 0x0b 0x70 0x17 0x74>
+on hsphy@88e3000 (OVERRIDE_X0..X2). Without it the PHY runs at its
+defaults (X0 0x61, X1 0x83, X2 0x2e: HS amplitude 3 against stock 11),
+and a phone-to-phone link failed most transfers with -EPROTO: no string
+descriptors, cdc_ncm bind failures, 1163 rx errors against 196 packets.
+The lines run through the hinge flex. The same values, in the driver's
+units; with them NCM binds at once and runs without errors in both
+directions (Flip gadget to a phone host, phone gadget to the Flip).
+---
+ arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts b/arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts
+index 654296424..f7d94c825 100644
+--- a/arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts
++++ b/arch/arm64/boot/dts/qcom/sm8350-samsung-b2q.dts
+@@ -2780,6 +2780,21 @@ &usb_1_hsphy {
+ 	vdda-pll-supply = <&vreg_l5b_0p88>;
+ 	vdda18-supply = <&vreg_l1c_1p8>;
+ 	vdda33-supply = <&vreg_l2b_3p07>;
++
++	/*
++	 * Stock tuning (qcom,param-override-seq = <0xe6 0x6c 0x0b 0x70 0x17 0x74>:
++	 * OVERRIDE_X0 0xe6, X1 0x0b, X2 0x17), in this driver's units. The USB
++	 * lines run through the hinge flex; without it (X0 0x61, X1 0x83, X2 0x2e)
++	 * a phone-to-phone link saw -EPROTO on most transfers.
++	 */
++	qcom,hs-disconnect-bp = <1743>;
++	qcom,squelch-detector-bp = <(-2090)>;
++	qcom,hs-amplitude-bp = <1780>;
++	qcom,pre-emphasis-duration-bp = <20000>;
++	qcom,pre-emphasis-amplitude-bp = <40000>;
++	qcom,hs-rise-fall-time-bp = <(-4100)>;
++	qcom,hs-crossover-voltage-microvolt = <(-31000)>;
++	qcom,hs-output-impedance-micro-ohms = <2600000>;
+ };
+ 
+ &usb_1_qmpphy {
+-- 
+2.39.5
+

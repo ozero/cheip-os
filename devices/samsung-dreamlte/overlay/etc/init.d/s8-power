@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="Galaxy S8: memory/bus speed, CPU caps, battery care"
+supervisor=supervise-daemon
+command=/usr/libexec/s8/s8-power
+output_log=/var/log/s8-power.log
+error_log=/var/log/s8-power.log
+respawn_delay=5
+
+depend() {
+	need localmount
+	after udev udev-settle modules
+}
+

@@ -1,0 +1,17 @@
+<!-- not recorded: written by hand from RFC 5397, RFC 4791 and Apple's CalDAV docs -->
+<multistatus xmlns="DAV:">
+  <response>
+    <href>/</href>
+    <propstat>
+      <prop>
+        <current-user-principal>
+          <href>https://p42-caldav.icloud.com/1234567890/principal/</href>
+        </current-user-principal>
+        <calendar-home-set xmlns="urn:ietf:params:xml:ns:caldav">
+          <href xmlns="DAV:">https://p42-caldav.icloud.com:443/1234567890/calendars/</href>
+        </calendar-home-set>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>
+</multistatus>

@@ -1,0 +1,59 @@
+diff --git a/drivers/soc/mediatek/mtk-dvfsrc.c b/drivers/soc/mediatek/mtk-dvfsrc.c
+index 3cca66ba8..70b7c26fa 100644
+--- a/drivers/soc/mediatek/mtk-dvfsrc.c
++++ b/drivers/soc/mediatek/mtk-dvfsrc.c
+@@ -727,6 +727,7 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
+ {
+ 	struct arm_smccc_res ares;
+ 	struct mtk_dvfsrc *dvfsrc;
++	bool fw_ok;
+ 	int ret;
+ 
+ 	dvfsrc = devm_kzalloc_obj(&pdev->dev, *dvfsrc);
+@@ -747,10 +748,24 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
+ 
+ 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
+ 		      0, 0, 0, 0, 0, 0, &ares);
+-	if (ares.a0)
+-		return dev_err_probe(&pdev->dev, -EINVAL, "DVFSRC init failed: %lu\n", ares.a0);
+-
+-	dvfsrc->dram_type = ares.a1;
++	if (ares.a0) {
++		/*
++		 * Some ATF versions (realme Pad RMP2103) return
++		 * SIP_SVC_E_NOT_SUPPORTED (-1). Keep probing so that the
++		 * children still appear: the EMI interconnect provider that
++		 * ovl/ovl_2l need, and the DVFSRC regulators. Its bandwidth
++		 * votes use direct MMIO registers. DRAM type 0 is valid for
++		 * every entry of the MT6768 OPP table.
++		 */
++		dev_warn(&pdev->dev,
++			 "DVFSRC init failed: %ld; continuing without firmware control\n",
++			 (long)ares.a0);
++		fw_ok = false;
++		dvfsrc->dram_type = 0;
++	} else {
++		fw_ok = true;
++		dvfsrc->dram_type = ares.a1;
++	}
+ 	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
+ 
+ 	/* Newer versions of the DVFSRC MCU have pre-programmed gear tables */
+@@ -768,10 +783,13 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
+ 		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
+ 
+ 	/* Everything is set up - make it run! */
+-	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
+-		      0, 0, 0, 0, 0, 0, &ares);
+-	if (ares.a0 & BIT(0))
+-		return dev_err_probe(&pdev->dev, -EINVAL, "Cannot start DVFSRC: %lu\n", ares.a0);
++	if (fw_ok) {
++		arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
++			      0, 0, 0, 0, 0, 0, &ares);
++		if (ares.a0 & BIT(0))
++			return dev_err_probe(&pdev->dev, -EINVAL,
++					     "Cannot start DVFSRC: %lu\n", ares.a0);
++	}
+ 
+ 	return 0;
+ }

@@ -1,0 +1,54 @@
+From a9acfa2eee1883094fe494d402127f89217ca5a3 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 20:35:59 +0100
+Subject: [PATCH] ARM: dts: qcom: mondrianwifi: release touchscreen from reset
+
+The rmi4 I2C driver does not drive reset-gpios, so PM8941 GPIO 20 stayed
+low and the controller did not answer (rmi_set_page: -6). Drive it high
+from the pinctrl state. Also document the board revision differences
+(verified against rev0.8).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index f45312b17..e8f7c220f 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -3,7 +3,13 @@
+  * Samsung Galaxy Tab Pro 8.4 Wi-Fi (SM-T320, "mondrianwifi")
+  *
+  * Based on the downstream device tree (msm8974-sec-mondrian-r12.dtsi)
+- * and qcom-msm8974-samsung-lt03lte.dts.
++ * and qcom-msm8974-samsung-lt03lte.dts. Cross-checked against rev0.8
++ * (board_rev 11), which matches r12 for everything described here; r12
++ * only adds a MAX77888 reset line on PM8941 GPIO 27.
++ *
++ * Older boards differ: r00/r07 reset the touchscreen via tlmm gpio41
++ * instead of PM8941 GPIO 20 and use an MPU9250; r07 dims the panel with
++ * PWM instead of DCS commands. Those revisions are not supported here.
+  *
+  * Not (yet) described:
+  *  - Display panel: dual-DSI 2560x1600 Renesas R63319 (video mode).
+@@ -464,11 +470,15 @@ gpio_keys_active_pin: gpio-keys-active-state {
+ 		power-source = <PM8941_GPIO_S3>;
+ 	};
+ 
++	/*
++	 * The rmi4 I2C driver does not drive reset-gpios, so release the
++	 * controller from reset here (was left low: probe failed with -ENXIO).
++	 */
+ 	touch_rst_pin: touchscreen-rst-state {
+ 		pins = "gpio20";
+ 		function = "normal";
+ 		bias-disable;
+-		output-enable;
++		output-high;
+ 		power-source = <PM8941_GPIO_S3>;
+ 	};
+ 
+-- 
+2.56.1
+

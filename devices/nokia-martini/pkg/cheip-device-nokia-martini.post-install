@@ -1,0 +1,13 @@
+#!/bin/sh
+# Boot logo and device name set at install time; skip cheip-bootfix's first
+# reboot (the Lumia MDP5/DSI takeover initialises the panel itself).
+C=/etc/plymouth/plymouthd.conf
+if ! grep -q "^Theme=cheip" "$C" 2>/dev/null; then
+	mkdir -p /etc/plymouth
+	printf '# Cheip OS boot logo (cheip-device-nokia-martini)\n[Daemon]\nTheme=cheip\n' > "$C"
+fi
+mkdir -p /var/lib/cheip
+touch /var/lib/cheip/bootfix-rebooted
+if [ ! -s /var/lib/cheip/devname ]; then
+	printf 'Nokia Lumia 930\n' > /var/lib/cheip/devname
+fi

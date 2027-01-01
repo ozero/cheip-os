@@ -1,0 +1,203 @@
+From 4e84746233693e4cea3669b15ebabe5c9f3a05d7 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:05 +0100
+Subject: [PATCH 11/46] arm dts msm8974 wire up krait cpufreq
+
+Taken from MahanHD/postmarketos-amami patches/0015-arm-dts-msm8974-wire-up-krait-cpufreq.patch (Xperia Z1 Compact, msm8974).
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 137 +++++++++++++++++++++++
+ 1 file changed, 137 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index eb7ed260f..b82ded3d0 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -47,6 +47,9 @@ cpu0: cpu@0 {
+ 			qcom,acc = <&acc0>;
+ 			qcom,saw = <&saw0>;
+ 			cpu-idle-states = <&cpu_spc>;
++			clocks = <&kraitcc 0>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
+ 		};
+ 
+ 		cpu1: cpu@1 {
+@@ -58,6 +61,9 @@ cpu1: cpu@1 {
+ 			qcom,acc = <&acc1>;
+ 			qcom,saw = <&saw1>;
+ 			cpu-idle-states = <&cpu_spc>;
++			clocks = <&kraitcc 1>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
+ 		};
+ 
+ 		cpu2: cpu@2 {
+@@ -69,6 +75,9 @@ cpu2: cpu@2 {
+ 			qcom,acc = <&acc2>;
+ 			qcom,saw = <&saw2>;
+ 			cpu-idle-states = <&cpu_spc>;
++			clocks = <&kraitcc 2>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
+ 		};
+ 
+ 		cpu3: cpu@3 {
+@@ -80,6 +89,9 @@ cpu3: cpu@3 {
+ 			qcom,acc = <&acc3>;
+ 			qcom,saw = <&saw3>;
+ 			cpu-idle-states = <&cpu_spc>;
++			clocks = <&kraitcc 3>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
+ 		};
+ 
+ 		l2: l2-cache {
+@@ -100,6 +112,82 @@ cpu_spc: cpu-spc {
+ 		};
+ 	};
+ 
++	kraitcc: clock-controller {
++		compatible = "qcom,krait-cc-v2";
++		clocks = <&hfpll0>, <&hfpll1>, <&hfpll2>, <&hfpll3>, <&hfpll_l2>;
++		clock-names = "hfpll0", "hfpll1", "hfpll2", "hfpll3", "hfpll_l2";
++		#clock-cells = <1>;
++	};
++
++	/*
++	 * Stops at 960MHz, which is where the bootloader leaves all four cores
++	 * (krait-cc reports "CPU0 @ 960000 KHz" at probe). Nothing in mainline
++	 * can drive VDD_APC, so the table may not ask for a rate needing more
++	 * voltage than the rail already supplies: downstream's
++	 * qcom,speed2-pvs4-bin-v0 wants 820000uV at 960MHz and this device has
++	 * booted at that rate, so everything here is covered. The rest of the
++	 * ladder up to 2.15GHz goes in once the rail is controllable.
++	 */
++	cpu_opp_table: opp-table-cpu {
++		compatible = "operating-points-v2-krait-cpu";
++		opp-shared;
++		nvmem-cells = <&speedbin_efuse>;
++
++		opp-300000000 {
++			opp-hz = /bits/ 64 <300000000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++
++		opp-422400000 {
++			opp-hz = /bits/ 64 <422400000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++
++		opp-499200000 {
++			opp-hz = /bits/ 64 <499200000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++
++		opp-576000000 {
++			opp-hz = /bits/ 64 <576000000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++
++		opp-652800000 {
++			opp-hz = /bits/ 64 <652800000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++
++		opp-729600000 {
++			opp-hz = /bits/ 64 <729600000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++
++		opp-806400000 {
++			opp-hz = /bits/ 64 <806400000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++
++		opp-883200000 {
++			opp-hz = /bits/ 64 <883200000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++
++		opp-960000000 {
++			opp-hz = /bits/ 64 <960000000>;
++			opp-supported-hw = <0x7>;
++			clock-latency-ns = <100000>;
++		};
++	};
++
+ 	firmware {
+ 		scm {
+ 			compatible = "qcom,scm-msm8974", "qcom,scm";
+@@ -457,6 +545,51 @@ frame@f9028000 {
+ 			};
+ 		};
+ 
++		hfpll_l2: clock-controller@f9016000 {
++			compatible = "qcom,msm8974-hfpll";
++			reg = <0xf9016000 0x30>;
++			#clock-cells = <0>;
++			clock-output-names = "hfpll_l2";
++			clocks = <&xo_board>;
++			clock-names = "xo";
++		};
++
++		hfpll0: clock-controller@f908a000 {
++			compatible = "qcom,msm8974-hfpll";
++			reg = <0xf908a000 0x30>;
++			#clock-cells = <0>;
++			clock-output-names = "hfpll0";
++			clocks = <&xo_board>;
++			clock-names = "xo";
++		};
++
++		hfpll1: clock-controller@f909a000 {
++			compatible = "qcom,msm8974-hfpll";
++			reg = <0xf909a000 0x30>;
++			#clock-cells = <0>;
++			clock-output-names = "hfpll1";
++			clocks = <&xo_board>;
++			clock-names = "xo";
++		};
++
++		hfpll2: clock-controller@f90aa000 {
++			compatible = "qcom,msm8974-hfpll";
++			reg = <0xf90aa000 0x30>;
++			#clock-cells = <0>;
++			clock-output-names = "hfpll2";
++			clocks = <&xo_board>;
++			clock-names = "xo";
++		};
++
++		hfpll3: clock-controller@f90ba000 {
++			compatible = "qcom,msm8974-hfpll";
++			reg = <0xf90ba000 0x30>;
++			#clock-cells = <0>;
++			clock-output-names = "hfpll3";
++			clocks = <&xo_board>;
++			clock-names = "xo";
++		};
++
+ 		acc0: power-manager@f9088000 {
+ 			compatible = "qcom,kpss-acc-v2";
+ 			reg = <0xf9088000 0x1000>, <0xf9008000 0x1000>;
+@@ -1263,6 +1396,10 @@ qfprom: efuse@fc4bc000 {
+ 			#address-cells = <1>;
+ 			#size-cells = <1>;
+ 
++			speedbin_efuse: speedbin@b0 {
++				reg = <0xb0 0x8>;
++			};
++
+ 			tsens_base1: base1@d0 {
+ 				reg = <0xd0 0x1>;
+ 				bits = <0 8>;
+-- 
+2.56.1
+

@@ -1,0 +1,266 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] regulator: add FAN53870 LDO regulator driver
+
+Minimal regulator driver for the FAN53870 panel bias LDOs on the OnePlus
+Nord 2 5G (I2C8 address 0x35).  Exposes LDO5 as a fixed 1.504 V supply used
+by the AMS643YE05 panel.
+---
+diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
+index c8d18a6b4..c8853e3d8 100644
+--- a/drivers/regulator/Kconfig
++++ b/drivers/regulator/Kconfig
+@@ -1867,6 +1867,14 @@ config REGULATOR_ET5904
+ 	  Transsion MT6893 devices, including the Infinix X6710.
+ 
+ 
++config REGULATOR_FAN53870
++	tristate "FAN53870 multi-channel LDO regulator"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Enable support for the FAN53870 panel bias LDOs used on the
++	  OnePlus Nord 2 5G.
++
+ config REGULATOR_WL2866D
+ 	tristate "WILL Semi WL2866D LDO regulators"
+ 	depends on I2C
+diff --git a/drivers/regulator/Makefile b/drivers/regulator/Makefile
+index fd8baa2c9..e2fc312ec 100644
+--- a/drivers/regulator/Makefile
++++ b/drivers/regulator/Makefile
+@@ -222,3 +222,4 @@ obj-$(CONFIG_REGULATOR_WM8994) += wm8994-regulator.o
+ ccflags-$(CONFIG_REGULATOR_DEBUG) += -DDEBUG
+ obj-$(CONFIG_REGULATOR_WL2866D)	+= wl2866d.o
+ obj-$(CONFIG_REGULATOR_ET5904)	+= et5904.o
++obj-$(CONFIG_REGULATOR_FAN53870)	+= fan53870.o
+diff --git a/drivers/regulator/fan53870.c b/drivers/regulator/fan53870.c
+new file mode 100644
+index 000000000..71427e7c8
+--- /dev/null
++++ b/drivers/regulator/fan53870.c
+@@ -0,0 +1,225 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * FAN53870 multi-channel LDO regulator
++ *
++ * Minimal driver for the panel bias rails used on the OnePlus Nord 2 5G.
++ * Register layout and output values were recovered from the OnePlus vendor
++ * driver drivers/misc/mediatek/pmic/pmic_ldo_set/fan53870.c.
++ */
++
++#include <linux/bitops.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/machine.h>
++#include <linux/regulator/of_regulator.h>
++#include <linux/string.h>
++
++#define FAN53870_REG_PRODUCT_ID	0x00
++#define FAN53870_REG_ENABLE	0x03
++#define FAN53870_MAX_REGISTER	0x0e
++
++struct fan53870_channel {
++	u8 vout_reg;
++	u8 vout_val;
++	u8 seq_reg;
++	u8 seq_mask;
++	u8 enable_mask;
++};
++
++/*
++ * Only the outputs needed by the panel are described here.  LDO1 and LDO5
++ * are both programmed to ~1.5 V by the vendor code for project 20817/20831;
++ * the vendor kernel selects LDO5 on this handset.
++ */
++static const struct fan53870_channel fan53870_channels[] = {
++	[0] = { .vout_reg = 0x04, .vout_val = 0xbb, .seq_reg = 0x0b,
++		.seq_mask = 0x07, .enable_mask = BIT(0) },
++	[4] = { .vout_reg = 0x08, .vout_val = 0x10, .seq_reg = 0x0d,
++		.seq_mask = 0x07, .enable_mask = BIT(4) },
++};
++
++struct fan53870_ldo {
++	struct regmap *regmap;
++	const struct fan53870_channel *channel;
++};
++
++static int fan53870_ldo_enable(struct regulator_dev *rdev)
++{
++	struct fan53870_ldo *ldo = rdev_get_drvdata(rdev);
++	const struct fan53870_channel *ch = ldo->channel;
++	int ret;
++
++	ret = regmap_write(ldo->regmap, ch->vout_reg, ch->vout_val);
++	if (ret)
++		return ret;
++	ret = regmap_update_bits(ldo->regmap, ch->seq_reg, ch->seq_mask, 0);
++	if (ret)
++		return ret;
++	return regmap_update_bits(ldo->regmap, FAN53870_REG_ENABLE,
++				  ch->enable_mask, ch->enable_mask);
++}
++
++static int fan53870_ldo_disable(struct regulator_dev *rdev)
++{
++	struct fan53870_ldo *ldo = rdev_get_drvdata(rdev);
++	const struct fan53870_channel *ch = ldo->channel;
++
++	return regmap_update_bits(ldo->regmap, FAN53870_REG_ENABLE,
++				  ch->enable_mask, 0);
++}
++
++static int fan53870_ldo_is_enabled(struct regulator_dev *rdev)
++{
++	struct fan53870_ldo *ldo = rdev_get_drvdata(rdev);
++	const struct fan53870_channel *ch = ldo->channel;
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(ldo->regmap, FAN53870_REG_ENABLE, &val);
++	if (ret)
++		return ret;
++	return !!(val & ch->enable_mask);
++}
++
++static const struct regulator_ops fan53870_ldo_ops = {
++	.enable = fan53870_ldo_enable,
++	.disable = fan53870_ldo_disable,
++	.is_enabled = fan53870_ldo_is_enabled,
++};
++
++static int fan53870_channel_from_name(const char *name)
++{
++	if (!strcasecmp(name, "LDO1") || !strcasecmp(name, "ldo1"))
++		return 0;
++	if (!strcasecmp(name, "LDO5") || !strcasecmp(name, "ldo5"))
++		return 4;
++	return -EINVAL;
++}
++
++static int fan53870_register_ldo(struct device *dev, struct regmap *regmap,
++				 struct device_node *node, unsigned long *registered)
++{
++	struct regulator_config config = { };
++	struct regulator_desc *desc;
++	struct fan53870_ldo *ldo;
++	struct regulator_dev *rdev;
++	const char *name;
++	int id, ret;
++
++	ret = of_property_read_string(node, "regulator-name", &name);
++	if (ret)
++		return dev_err_probe(dev, ret, "%pOF: missing regulator-name\n",
++				     node);
++
++	id = fan53870_channel_from_name(name);
++	if (id < 0)
++		return dev_err_probe(dev, id, "%s: unsupported LDO channel\n", name);
++	if (test_and_set_bit(id, registered))
++		return dev_err_probe(dev, -EINVAL, "duplicate LDO channel\n");
++
++	desc = devm_kzalloc(dev, sizeof(*desc), GFP_KERNEL);
++	if (!desc)
++		return -ENOMEM;
++	ldo = devm_kzalloc(dev, sizeof(*ldo), GFP_KERNEL);
++	if (!ldo)
++		return -ENOMEM;
++
++	ldo->regmap = regmap;
++	ldo->channel = &fan53870_channels[id];
++
++	desc->name = devm_kstrdup(dev, name, GFP_KERNEL);
++	if (!desc->name)
++		return -ENOMEM;
++	desc->of_match = node->name;
++	desc->id = id;
++	desc->owner = THIS_MODULE;
++	desc->type = REGULATOR_VOLTAGE;
++	desc->ops = &fan53870_ldo_ops;
++	desc->n_voltages = 1;
++	desc->fixed_uV = 1504000;
++	desc->enable_reg = FAN53870_REG_ENABLE;
++	desc->enable_mask = fan53870_channels[id].enable_mask;
++
++	config.dev = dev;
++	config.regmap = regmap;
++	config.of_node = node;
++	config.driver_data = ldo;
++
++	rdev = devm_regulator_register(dev, desc, &config);
++	if (IS_ERR(rdev))
++		return dev_err_probe(dev, PTR_ERR(rdev),
++				     "failed to register %s\n", name);
++	return 0;
++}
++
++static int fan53870_probe(struct i2c_client *client)
++{
++	static const struct regmap_config regmap_config = {
++		.reg_bits = 8,
++		.val_bits = 8,
++		.max_register = FAN53870_MAX_REGISTER,
++	};
++	struct device *dev = &client->dev;
++	struct device_node *regulators, *child;
++	unsigned long registered = 0;
++	struct regmap *regmap;
++	unsigned int product_id;
++	int ret;
++
++	regmap = devm_regmap_init_i2c(client, &regmap_config);
++	if (IS_ERR(regmap))
++		return dev_err_probe(dev, PTR_ERR(regmap), "failed to create regmap\n");
++
++	ret = regmap_read(regmap, FAN53870_REG_PRODUCT_ID, &product_id);
++	if (ret)
++		dev_warn(dev, "failed to read product ID: %d\n", ret);
++	else
++		dev_info(dev, "FAN53870 product ID 0x%02x\n", product_id);
++
++	regulators = of_get_child_by_name(dev->of_node, "regulators");
++	if (!regulators)
++		return dev_err_probe(dev, -ENODEV, "missing regulators node\n");
++
++	for_each_available_child_of_node(regulators, child) {
++		ret = fan53870_register_ldo(dev, regmap, child, &registered);
++		if (ret) {
++			of_node_put(child);
++			of_node_put(regulators);
++			return ret;
++		}
++	}
++	of_node_put(regulators);
++
++	dev_info(dev, "FAN53870 registered %lu regulators\n",
++		 hweight_long(registered));
++	return 0;
++}
++
++static const struct of_device_id fan53870_of_match[] = {
++	{ .compatible = "fan53870" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, fan53870_of_match);
++
++static const struct i2c_device_id fan53870_i2c_ids[] = {
++	{ "fan53870" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, fan53870_i2c_ids);
++
++static struct i2c_driver fan53870_driver = {
++	.driver = {
++		.name = "fan53870-regulator",
++		.of_match_table = fan53870_of_match,
++	},
++	.probe = fan53870_probe,
++	.id_table = fan53870_i2c_ids,
++};
++module_i2c_driver(fan53870_driver);
++
++MODULE_AUTHOR("Cheip OS port contributors");
++MODULE_DESCRIPTION("FAN53870 multi-channel LDO regulator");
++MODULE_LICENSE("GPL");

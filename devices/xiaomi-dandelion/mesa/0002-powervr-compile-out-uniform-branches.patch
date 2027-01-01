@@ -1,0 +1,351 @@
+Subject: [PATCH] powervr: compile out fragment shader branches that depend on uniforms only
+
+Conditions computed from default uniforms are evaluated on the CPU and their outcomes (not the values)
+select a shader variant. FemtoVG draws every image with one large shader whose unused branches (sRGB
+curves, rounded clips) were computed for each pixel: a full-screen image layer went from 24 to 11 ms.
+POWERVR_SPEC_CONDS=0 turns it off.
+
+How tested: Redmi 9A, GE8320, Cheip OS 0.6.46. Applies after the patch before it.
+---
+diff --git a/src/gallium/drivers/powervr/powervr_context.h b/src/gallium/drivers/powervr/powervr_context.h
+index 1a31320..bf5b6d5 100644
+--- a/src/gallium/drivers/powervr/powervr_context.h
++++ b/src/gallium/drivers/powervr/powervr_context.h
+@@ -113,6 +113,9 @@ struct powervr_context {
+    unsigned idle_map_next;
+ 
+    struct powervr_shader_state *vs;
++   /* Condition outcomes the current FS variant was selected with. */
++   uint16_t fs_spec_known;
++   uint16_t fs_spec_value;
+    struct powervr_shader_state *fs;
+    struct powervr_shader_state *cs;
+    struct powervr_stage_state stage[MESA_SHADER_STAGES];
+diff --git a/src/gallium/drivers/powervr/powervr_disk_cache.c b/src/gallium/drivers/powervr/powervr_disk_cache.c
+index 7069444..84cdce5 100644
+--- a/src/gallium/drivers/powervr/powervr_disk_cache.c
++++ b/src/gallium/drivers/powervr/powervr_disk_cache.c
+@@ -318,6 +318,8 @@ key_stream(struct wire *w, struct powervr_screen *screen, const struct powervr_l
+    CONST(k->fs_1x_no_a2c);
+    CONST(k->logicop_enable);
+    CONST(k->logicop_func);
++   CONST(k->fs_spec_known);
++   CONST(k->fs_spec_value);
+    CONST(k->vs_has_ubo); CONST(k->vs_ubo_inline); CONST(k->vs_ubo_size);
+    CONST(k->fs_has_ubo); CONST(k->fs_ubo_inline); CONST(k->fs_ubo_size);
+    CONST(k->cs_has_ubo); CONST(k->cs_ubo_inline); CONST(k->cs_ubo_size);
+diff --git a/src/gallium/drivers/powervr/powervr_program.c b/src/gallium/drivers/powervr/powervr_program.c
+index 58f4f92..19dba3f 100644
+--- a/src/gallium/drivers/powervr/powervr_program.c
++++ b/src/gallium/drivers/powervr/powervr_program.c
+@@ -811,6 +811,8 @@ powervr_compile_artifact(struct powervr_screen *screen,
+       };
+    }
+    nir_shader *vs_nir = nir[0], *fs_nir = nir[1], *cs_nir = nir[2];
++   if (fs_nir)
++      powervr_spec_apply(fs_nir, key->fs_spec_known, key->fs_spec_value);
+    powervr_nir_prepare(vs_nir, fs_nir, key->clip_halfz);
+ 
+    if (vs_nir) {
+diff --git a/src/gallium/drivers/powervr/powervr_shader.c b/src/gallium/drivers/powervr/powervr_shader.c
+index a264102..ae9502f 100644
+--- a/src/gallium/drivers/powervr/powervr_shader.c
++++ b/src/gallium/drivers/powervr/powervr_shader.c
+@@ -9,6 +9,8 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
++#include "nir/nir_builder.h"
++#include "nir/nir_constant_expressions.h"
+ #include "util/hash_table.h"
+ #include "util/macros.h"
+ #include "util/ralloc.h"
+@@ -31,6 +33,7 @@
+ static uint_least64_t powervr_shader_serial;
+ 
+ DEBUG_GET_ONCE_BOOL_OPTION(vs_tex_proof, "POWERVR_VS_TEX_PROOF", false)
++DEBUG_GET_ONCE_BOOL_OPTION(spec_conds, "POWERVR_SPEC_CONDS", true)
+ 
+ static uint32_t
+ powervr_filtered_units(struct powervr_context *ctx, nir_shader *nir,
+@@ -100,6 +103,181 @@ powervr_can_skip_filtered(const struct powervr_context *ctx,
+    return true;
+ }
+ 
++/* Value of a scalar that is computed from constants and default uniforms
++ * only. Without a buffer this just answers whether it is such a scalar;
++ * *uniform tells it from a plain constant.
++ */
++static bool
++powervr_spec_scalar(nir_scalar s, const struct pipe_constant_buffer *cb,
++                    unsigned depth, bool *uniform, nir_const_value *out)
++{
++   s = nir_scalar_resolved(s.def, s.comp);
++   if (nir_scalar_is_const(s)) {
++      *out = nir_scalar_as_const_value(s);
++      return true;
++   }
++
++   if (nir_scalar_is_intrinsic(s)) {
++      nir_intrinsic_instr *intr = nir_def_as_intrinsic(s.def);
++      if (intr->intrinsic != nir_intrinsic_load_ubo || s.def->bit_size != 32 ||
++          !nir_src_is_const(intr->src[0]) || nir_src_as_uint(intr->src[0]) ||
++          !nir_src_is_const(intr->src[1]))
++         return false;
++      const uint64_t offset = nir_src_as_uint(intr->src[1]) + 4ull * s.comp;
++      memset(out, 0, sizeof(*out));
++      *uniform = true;
++      if (!cb)
++         return true;
++      if (!cb->user_buffer || cb->buffer || offset + 4 > cb->buffer_size)
++         return false;
++      memcpy(&out->u32, (const uint8_t *)cb->user_buffer + cb->buffer_offset + offset, 4);
++      return true;
++   }
++
++   if (!nir_scalar_is_alu(s) || !depth)
++      return false;
++   nir_alu_instr *alu = nir_def_as_alu(s.def);
++   const nir_op_info *info = &nir_op_infos[alu->op];
++   if (info->output_size ||
++       info->num_inputs > NIR_ALU_MAX_INPUTS)
++      return false;
++
++   nir_const_value val[NIR_ALU_MAX_INPUTS];
++   nir_const_value *src[NIR_ALU_MAX_INPUTS];
++   unsigned bits = nir_alu_type_get_type_size(info->output_type) ? 0 : s.def->bit_size;
++   for (unsigned i = 0; i < info->num_inputs; i++) {
++      if (info->input_sizes[i] ||
++          !powervr_spec_scalar(nir_scalar_chase_alu_src(s, i), cb, depth - 1,
++                               uniform, &val[i]))
++         return false;
++      if (!bits && !nir_alu_type_get_type_size(info->input_types[i]))
++         bits = nir_src_bit_size(alu->src[i].src);
++      src[i] = &val[i];
++   }
++   memset(out, 0, sizeof(*out));
++   nir_component_mask_t poison = 0;
++   nir_eval_const_opcode(alu->op, out, &poison, 1, bits ? bits : 32, src, 0);
++   return !poison;
++}
++
++static unsigned
++powervr_spec_add(nir_scalar cond, nir_scalar *conds, unsigned count)
++{
++   bool uniform = false;
++   nir_const_value unused;
++   if (count == POWERVR_MAX_SPEC_CONDS || cond.def->bit_size != 1 ||
++       !powervr_spec_scalar(cond, NULL, 8, &uniform, &unused) || !uniform)
++      return count;
++   for (unsigned i = 0; i < count; i++) {
++      if (nir_scalar_equal(conds[i], cond))
++         return count;
++   }
++   conds[count] = cond;
++   return count + 1;
++}
++
++/* The order only depends on the shader: a clone lists the same conditions. */
++unsigned
++powervr_spec_conds(nir_shader *nir, nir_scalar *conds)
++{
++   unsigned count = 0;
++   nir_foreach_function_impl(impl, nir) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_alu)
++               continue;
++            nir_alu_instr *alu = nir_instr_as_alu(instr);
++            if (alu->op != nir_op_bcsel)
++               continue;
++            for (unsigned c = 0; c < alu->def.num_components; c++)
++               count = powervr_spec_add(nir_get_scalar(alu->src[0].src.ssa,
++                                                       alu->src[0].swizzle[c]),
++                                        conds, count);
++         }
++         nir_if *nif = nir_block_get_following_if(block);
++         if (nif)
++            count = powervr_spec_add(nir_get_scalar(nif->condition.ssa, 0), conds, count);
++      }
++   }
++   return count;
++}
++
++void
++powervr_spec_eval(const struct powervr_shader_state *fs,
++                  const struct pipe_constant_buffer *cb,
++                  uint16_t *known, uint16_t *value)
++{
++   *known = *value = 0;
++   if (!cb->user_buffer || cb->buffer)
++      return;
++   for (unsigned i = 0; i < fs->num_spec_conds; i++) {
++      bool uniform = false;
++      nir_const_value v;
++      if (!powervr_spec_scalar(fs->spec_conds[i], cb, 8, &uniform, &v))
++         continue;
++      *known |= BITFIELD_BIT(i);
++      if (v.b)
++         *value |= BITFIELD_BIT(i);
++   }
++}
++
++/* Replace the known conditions by their outcome; the usual optimization
++ * loop then drops the dead sides.
++ */
++void
++powervr_spec_apply(nir_shader *nir, uint16_t known, uint16_t value)
++{
++   nir_scalar conds[POWERVR_MAX_SPEC_CONDS];
++   const unsigned count = known ? powervr_spec_conds(nir, conds) : 0;
++   if (!count)
++      return;
++
++   nir_foreach_function_impl(impl, nir) {
++      nir_builder b = nir_builder_at(nir_before_impl(impl));
++      nir_def *imm[2] = { nir_imm_false(&b), nir_imm_true(&b) };
++
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_alu)
++               continue;
++            nir_alu_instr *alu = nir_instr_as_alu(instr);
++            if (alu->op != nir_op_bcsel)
++               continue;
++            const nir_scalar s = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[0]);
++            bool same = true;
++            for (unsigned c = 1; c < alu->def.num_components; c++)
++               same &= alu->src[0].swizzle[c] == alu->src[0].swizzle[0];
++            for (unsigned i = 0; same && i < count; i++) {
++               if (!(known & BITFIELD_BIT(i)) || !nir_scalar_equal(conds[i], s))
++                  continue;
++               nir_src_rewrite(&alu->src[0].src, imm[!!(value & BITFIELD_BIT(i))]);
++               memset(alu->src[0].swizzle, 0, sizeof(alu->src[0].swizzle));
++               break;
++            }
++         }
++         nir_if *nif = nir_block_get_following_if(block);
++         for (unsigned i = 0; nif && i < count; i++) {
++            if (!(known & BITFIELD_BIT(i)) ||
++                !nir_scalar_equal(conds[i], nir_get_scalar(nif->condition.ssa, 0)))
++               continue;
++            nir_src_rewrite(&nif->condition, imm[!!(value & BITFIELD_BIT(i))]);
++            break;
++         }
++      }
++      nir_progress(true, impl, nir_metadata_control_flow);
++   }
++
++   bool progress;
++   do {
++      progress = false;
++      NIR_PASS(progress, nir, nir_opt_constant_folding);
++      NIR_PASS(progress, nir, nir_opt_dead_cf);
++      NIR_PASS(progress, nir, nir_opt_remove_phis);
++      NIR_PASS(progress, nir, nir_opt_copy_prop);
++      NIR_PASS(progress, nir, nir_opt_dce);
++   } while (progress);
++}
++
+ static void *
+ powervr_create_shader_state(struct pipe_context *pctx,
+                             const struct pipe_shader_state *state,
+@@ -126,6 +304,9 @@ powervr_create_shader_state(struct pipe_context *pctx,
+ 
+    if (stage == MESA_SHADER_FRAGMENT || stage == MESA_SHADER_VERTEX)
+       shader->filtered_units = powervr_filtered_units(powervr_context(pctx), shader->nir, stage);
++   if (stage == MESA_SHADER_FRAGMENT && !shader->nir->info.internal &&
++       debug_get_option_spec_conds())
++      shader->num_spec_conds = powervr_spec_conds(shader->nir, shader->spec_conds);
+    powervr_shader_digest(powervr_context(pctx)->screen, shader);
+    return shader;
+ }
+@@ -318,6 +499,10 @@ powervr_variant_key_init(struct powervr_context *ctx,
+ 
+       powervr_cb0_key(cb, &key->fs_has_ubo, &key->fs_ubo_inline,
+                       &key->fs_ubo_size);
++      if (cb)
++         powervr_spec_eval(fs, cb, &key->fs_spec_known, &key->fs_spec_value);
++      ctx->fs_spec_known = key->fs_spec_known;
++      ctx->fs_spec_value = key->fs_spec_value;
+    }
+ }
+ 
+@@ -332,7 +517,7 @@ powervr_variant_key_init(struct powervr_context *ctx,
+  * Eviction runs under program_lock: seeing count 1 there means no other
+  * owner can exist, because a new owner is only born under the same lock.
+  */
+-#define POWERVR_VARIANT_CACHE_MAX 64
++#define POWERVR_VARIANT_CACHE_MAX 256
+ 
+ static void
+ powervr_variant_cache_trim(struct powervr_context *ctx)
+diff --git a/src/gallium/drivers/powervr/powervr_shader.h b/src/gallium/drivers/powervr/powervr_shader.h
+index 96f2a50..ba5354c 100644
+--- a/src/gallium/drivers/powervr/powervr_shader.h
++++ b/src/gallium/drivers/powervr/powervr_shader.h
+@@ -44,11 +44,20 @@ struct powervr_screen;
+ #define POWERVR_MAX_SHADER_BUFFERS 8
+ #define POWERVR_MAX_SHADER_IMAGES 8
+ 
++/* Branch specialization: FS conditions that depend on nothing but default
++ * uniforms are evaluated on the CPU, and only their outcomes enter the key.
++ * Keying the outcomes, not the uniform values, keeps the variant count low
++ * when a radius or a color animates.
++ */
++#define POWERVR_MAX_SPEC_CONDS 16
++
+ struct powervr_shader_state {
+    mesa_shader_stage stage;
+    nir_shader *nir;
+    uint64_t serial;
+    uint32_t filtered_units;
++   unsigned num_spec_conds;
++   nir_scalar spec_conds[POWERVR_MAX_SPEC_CONDS];
+    bool digest_valid;
+    blake3_hash digest;
+ };
+@@ -88,6 +97,10 @@ struct powervr_variant_key {
+    uint8_t logicop_enable;
+    uint8_t logicop_func;
+ 
++   /* One bit per powervr_shader_state::spec_conds entry. */
++   uint16_t fs_spec_known;
++   uint16_t fs_spec_value;
++
+    /* Per-render-target blend state, indexed by Gallium color buffer slot.
+     * The blend constants are dynamic and uploaded per draw, so they are not
+     * part of the key.
+@@ -128,6 +141,14 @@ struct powervr_variant {
+ bool powervr_cb0_key_changed(const struct pipe_constant_buffer *a,
+                              const struct pipe_constant_buffer *b);
+ 
++unsigned powervr_spec_conds(nir_shader *nir, nir_scalar *conds);
++
++void powervr_spec_eval(const struct powervr_shader_state *fs,
++                       const struct pipe_constant_buffer *cb,
++                       uint16_t *known, uint16_t *value);
++
++void powervr_spec_apply(nir_shader *nir, uint16_t known, uint16_t value);
++
+ void powervr_shader_context_init(struct pipe_context *pctx);
+ 
+ struct powervr_variant *
+diff --git a/src/gallium/drivers/powervr/powervr_state.c b/src/gallium/drivers/powervr/powervr_state.c
+index e9e80e0..1f1ba16 100644
+--- a/src/gallium/drivers/powervr/powervr_state.c
++++ b/src/gallium/drivers/powervr/powervr_state.c
+@@ -199,6 +199,13 @@ powervr_set_constant_buffer(struct pipe_context *pctx,
+       dst->user_buffer = NULL;
+    }
+ 
++   if (!index && shader == MESA_SHADER_FRAGMENT && ctx->fs && ctx->fs->num_spec_conds) {
++      uint16_t known, value;
++      powervr_spec_eval(ctx->fs, dst, &known, &value);
++      if (known != ctx->fs_spec_known || value != ctx->fs_spec_value)
++         powervr_dirty_mark(ctx, POWERVR_DIRTY_KEY);
++   }
++
+    stage->user_cb_mask &= ~BITFIELD_BIT(index);
+    if (dst->user_buffer)
+       stage->user_cb_mask |= BITFIELD_BIT(index);

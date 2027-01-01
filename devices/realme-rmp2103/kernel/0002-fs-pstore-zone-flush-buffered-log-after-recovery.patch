@@ -1,0 +1,16 @@
+diff --git a/fs/pstore/zone.c b/fs/pstore/zone.c
+index 628c6cdae..8fc8506e3 100644
+--- a/fs/pstore/zone.c
++++ b/fs/pstore/zone.c
+@@ -625,6 +625,11 @@ static inline int psz_recovery(struct psz_context *cxt)
+ 	else {
+ 		pr_debug("recover end!\n");
+ 		atomic_set(&cxt->recovered, 1);
++		/*
++		 * Console lines buffered before recovery (p. ej. el arranque)
++		 * estan en zone->buffer sin escribir al bloque: volcarlos enteros.
++		 */
++		psz_flush_all_dirty_zones(NULL);
+ 	}
+ 	return ret;
+ }

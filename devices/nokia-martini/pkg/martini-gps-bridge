@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+# Nokia Lumia 930 (nokia-martini): bridge the Qualcomm modem GNSS to Waydroid.
+#
+# Waydroid's Android image has no GNSS HAL, so Android only knows the passive
+# and fused location providers.  The Lumia modem has a working standalone GNSS
+# receiver; ModemManager refuses to run it without a SIM (and its QMI location
+# path is unstable on this old firmware), so the GPS session is started through
+# Cheip's own `cheip-helper modem gps-on` (qmicli directly over QMI).  The
+# helper writes the latest GGA/RMC NMEA line to /run/cheip-gnss/nmea.
+#
+# This daemon reads that NMEA line and feeds Android's gps/network test
+# providers through `cmd location providers set-test-provider-location`.
+#
+# It keeps the helper's 3-minute timer alive only while the Waydroid container
+# is unfrozen (an Android app is in the foreground); Cheip freezes Waydroid
+# when no Android app is open, so GNSS stops shortly after the app closes.
+#
+# Test providers are flagged as mock by Android.  Apps that reject mock
+# locations will not use them; everything else receives real modem GNSS fixes.
+
+import os
+import re
+import select
+import signal
+import subprocess
+import time
+
+PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ENV = {"PATH": PATH, "HOME": "/root", "LANG": "C"}
+
+QMI_DEV = "/dev/wwan0qmi0"
+WWAN_DIR = "/sys/class/wwan/wwan0"
+RP_STATE = "/sys/class/remoteproc/remoteproc2/state"
+WAYDROID_FREEZE = "/sys/fs/cgroup/lxc.payload.waydroid/cgroup.freeze"
+HELPER = "/usr/libexec/cheip/cheip-helper"
+NMEA_FILE = "/run/cheip-gnss/nmea"
+LXC_ATTACH = [
+    "/usr/sbin/lxc-attach", "-P", "/var/lib/waydroid/lxc",
+    "-n", "waydroid", "--clear-env", "--", "/system/bin/sh",
+]
+
+SETUP = r"""
+BOOT=$(/system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r\n')
+if [ "$BOOT" = "1" ]; then
+	/system/bin/appops set --uid 0 android:mock_location allow >/dev/null 2>&1
+	/system/bin/appops set --uid 2000 android:mock_location allow >/dev/null 2>&1
+	/system/bin/cmd location set-location-enabled true >/dev/null 2>&1
+	/system/bin/cmd location providers remove-test-provider gps >/dev/null 2>&1
+	/system/bin/cmd location providers remove-test-provider network >/dev/null 2>&1
+	/system/bin/cmd location providers add-test-provider gps --requiresSatellite --supportsAltitude --supportsSpeed --supportsBearing
+	/system/bin/cmd location providers add-test-provider network --requiresNetwork
+	/system/bin/cmd location providers set-test-provider-enabled gps true
+	/system/bin/cmd location providers set-test-provider-enabled network true
+	echo MARTINI_READY:1
+else
+	echo MARTINI_READY:0
+fi
+"""
+
+STOP = False
+NMEA_RE = re.compile(r"\$(?:G[PNL]|BD)[A-Z]{3},[^\r\n]*")
+
+
+def log(msg):
+	print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def run(cmd, timeout=8):
+	try:
+		return subprocess.run(cmd, capture_output=True, text=True,
+				      timeout=timeout, env=ENV)
+	except (OSError, subprocess.TimeoutExpired):
+		return None
+
+
+def container_state():
+	"""running (unfrozen), frozen, or stopped"""
+	try:
+		with open(WAYDROID_FREEZE) as f:
+			return "frozen" if f.read().strip() == "1" else "running"
+	except OSError:
+		return "stopped"
+
+
+def find_modem():
+	r = run(["mmcli", "-L"], timeout=6)
+	if not r or r.returncode != 0:
+		return None
+	m = re.search(r"/Modem/(\d+)", r.stdout)
+	return m.group(1) if m else None
+
+
+def trigger_udev_add():
+	paths = [os.path.join(WWAN_DIR, p) for p in
+		 ("wwan0qmi0", "wwan0at0", "wwan0at1")]
+	paths = [p for p in paths if os.path.exists(p)]
+	if paths:
+		run(["udevadm", "trigger", "--action=add"] + paths, timeout=8)
+
+
+def restart_modem():
+	try:
+		with open(RP_STATE, "w") as f:
+			f.write("stop")
+		time.sleep(2)
+		with open(RP_STATE, "w") as f:
+			f.write("start")
+		time.sleep(5)
+		return True
+	except OSError:
+		return False
+
+
+def checksum_ok(sentence):
+	if not sentence.startswith("$"):
+		return False
+	if "*" not in sentence:
+		return True
+	body, cs = sentence[1:].split("*", 1)
+	cs = cs[:2]
+	if len(cs) != 2:
+		return False
+	x = 0
+	for ch in body:
+		x ^= ord(ch)
+	try:
+		return x == int(cs, 16)
+	except ValueError:
+		return False
+
+
+def nmea_coord(val, hemi):
+	if not val or hemi not in ("N", "S", "E", "W"):
+		return None
+	try:
+		v = float(val)
+	except ValueError:
+		return None
+	if v <= 0:
+		return None
+	deg = int(v // 100)
+	minutes = v - deg * 100
+	if minutes >= 60:
+		return None
+	res = deg + minutes / 60.0
+	if hemi in ("S", "W"):
+		res = -res
+	return round(res, 7)
+
+
+def parse_nmea(text):
+	pos = None
+	for m in NMEA_RE.finditer(text or ""):
+		sentence = m.group(0).strip()
+		if "*" in sentence:
+			star = sentence.find("*")
+			if star + 3 <= len(sentence):
+				sentence = sentence[:star + 3]
+		if not checksum_ok(sentence):
+			continue
+		p = sentence.lstrip("$").split("*", 1)[0].split(",")
+		if len(p) < 7:
+			continue
+		kind = p[0]
+		if kind.endswith("RMC"):
+			if p[2] != "A":
+				continue
+			lat = nmea_coord(p[3], p[4])
+			lon = nmea_coord(p[5], p[6])
+			if lat is not None and lon is not None:
+				pos = (lat, lon, 10.0)
+		elif kind.endswith("GGA"):
+			if len(p) < 9 or p[6] in ("", "0"):
+				continue
+			lat = nmea_coord(p[2], p[3])
+			lon = nmea_coord(p[4], p[5])
+			if lat is None or lon is None:
+				continue
+			acc = 10.0
+			try:
+				acc = max(3.0, min(100.0, float(p[8]) * 5.0))
+			except ValueError:
+				pass
+			pos = (lat, lon, acc)
+	return pos
+
+
+def fresh_fix():
+	"""Current fix from the helper's NMEA file, if it was updated recently."""
+	try:
+		st = os.stat(NMEA_FILE)
+		if time.time() - st.st_mtime > 10:
+			return None
+		with open(NMEA_FILE, errors="replace") as f:
+			return parse_nmea(f.read())
+	except OSError:
+		return None
+
+
+def start_shell():
+	"""Start a root shell in Android and install the test providers."""
+	if container_state() != "running":
+		return None
+	try:
+		p = subprocess.Popen(LXC_ATTACH, stdin=subprocess.PIPE,
+				     stdout=subprocess.PIPE,
+				     stderr=subprocess.STDOUT, bufsize=0,
+				     env=ENV)
+	except OSError:
+		return None
+	try:
+		os.write(p.stdin.fileno(), SETUP.encode())
+	except OSError:
+		p.kill()
+		return None
+	fd = p.stdout.fileno()
+	buf = b""
+	deadline = time.monotonic() + 20.0
+	while time.monotonic() < deadline:
+		r, _, _ = select.select([fd], [], [], 0.25)
+		if r:
+			try:
+				chunk = os.read(fd, 4096)
+			except OSError:
+				chunk = b""
+			if not chunk:
+				break
+			buf += chunk
+			if b"MARTINI_READY:1" in buf:
+				os.set_blocking(p.stdin.fileno(), False)
+				os.set_blocking(fd, False)
+				for line in buf.decode(errors="replace").splitlines():
+					if line.strip():
+						log("waydroid setup: " + line.strip())
+				return p
+			if b"MARTINI_READY:0" in buf:
+				break
+		elif p.poll() is not None:
+			break
+	p.kill()
+	try:
+		p.wait(timeout=2)
+	except subprocess.TimeoutExpired:
+		pass
+	return None
+
+
+def drain_shell(p):
+	try:
+		fd = p.stdout.fileno()
+		while True:
+			r, _, _ = select.select([fd], [], [], 0)
+			if not r:
+				break
+			chunk = os.read(fd, 4096)
+			if not chunk:
+				break
+	except (OSError, ValueError):
+		pass
+
+
+def shell_send(p, lat, lon, acc):
+	loc = "%.6f,%.6f" % (lat, lon)
+	lines = []
+	for prov in ("gps", "network"):
+		lines.append(
+			"/system/bin/cmd location providers set-test-provider-location "
+			"%s --location %s --accuracy %.1f >/dev/null 2>&1"
+			% (prov, loc, acc))
+	data = ("\n".join(lines) + "\n").encode()
+	try:
+		fd = p.stdin.fileno()
+		n = os.write(fd, data)
+		if n == len(data):
+			return True
+	except (BlockingIOError, BrokenPipeError, OSError):
+		return False
+	return False
+
+
+class Bridge:
+	def __init__(self):
+		self.modem = None
+		self.shell = None
+		self.last_modem_check = 0.0
+		self.last_shell_try = 0.0
+		self.last_shell_log = 0.0
+		self.last_loc_poll = 0.0
+		self.last_gnss_ask = 0.0
+		self.last_gnss_log = 0.0
+		self.last_trigger = 0.0
+		self.last_trigger_log = 0.0
+		self.missing_since = None
+		self.qmi_missing_since = None
+		self.last_restart = 0.0
+		self.have_fix = False
+		self.last_fix_time = 0.0
+		self.last_fix_log = 0.0
+
+	def check_modem(self, now):
+		# With no SIM Cheip's shell asks ModemManager to reprobe once a
+		# minute (which restarts it), so its modem disappearing is routine;
+		# keep the modem discovered without logging every cycle.
+		mid = find_modem()
+		self.modem = mid
+		if mid is not None:
+			self.missing_since = None
+			self.qmi_missing_since = None
+			return
+		if self.missing_since is None:
+			self.missing_since = now
+		if not os.path.exists(QMI_DEV):
+			try:
+				with open(RP_STATE) as f:
+					rp = f.read().strip()
+			except OSError:
+				rp = None
+			if rp == "running":
+				if self.qmi_missing_since is None:
+					self.qmi_missing_since = now
+				if (now - self.qmi_missing_since > 35
+						and now - self.last_restart > 120):
+					log("QMI port disappeared; restarting MSS modem")
+					if restart_modem():
+						self.last_restart = time.monotonic()
+						self.last_trigger = 0.0
+						self.missing_since = time.monotonic()
+						self.qmi_missing_since = None
+						log("MSS modem restarted")
+					else:
+						log("could not restart MSS modem")
+			else:
+				self.qmi_missing_since = None
+		else:
+			self.qmi_missing_since = None
+			if (now - self.missing_since > 25
+					and now - self.last_trigger > 35):
+				trigger_udev_add()
+				self.last_trigger = now
+				if now - self.last_trigger_log >= 300:
+					self.last_trigger_log = now
+					log("ModemManager missing; triggered udev add for wwan QMI port")
+
+	def drop_shell(self, kill=False):
+		p = self.shell
+		self.shell = None
+		if p is not None and p.poll() is None:
+			try:
+				p.kill() if kill else p.terminate()
+			except OSError:
+				pass
+		if p is not None:
+			try:
+				p.wait(timeout=1)
+			except Exception:
+				pass
+
+	def ask_gnss(self, now):
+		"""Keep cheip-helper's GPS session alive while Waydroid is active."""
+		if not os.path.exists(QMI_DEV):
+			if now - self.last_gnss_log >= 30:
+				self.last_gnss_log = now
+				log("waiting for the modem QMI port for GNSS")
+			return
+		r = run([HELPER, "modem", "gps-on"], timeout=20)
+		if r is None or r.returncode != 0:
+			if now - self.last_gnss_log >= 30:
+				self.last_gnss_log = now
+				err = ((r.stderr.strip().splitlines() or [""])[-1]
+				       if r else "timeout")
+				log("cheip-helper modem gps-on failed: %s" % err)
+
+	def run(self):
+		while not STOP:
+			now = time.monotonic()
+			state = container_state()
+			active = state == "running"
+
+			if now - self.last_modem_check >= 10:
+				self.last_modem_check = now
+				self.check_modem(now)
+
+			if not active:
+				self.have_fix = False
+				if state == "stopped" and self.shell is not None:
+					self.drop_shell(kill=True)
+				time.sleep(1.0)
+				continue
+
+			if self.shell is not None and self.shell.poll() is not None:
+				log("Waydroid shell exited")
+				self.drop_shell()
+			if self.shell is None and now - self.last_shell_try >= 3:
+				self.last_shell_try = now
+				sh = start_shell()
+				if sh is not None:
+					self.shell = sh
+					log("Waydroid location providers ready (gps, network)")
+				elif now - self.last_shell_log >= 30:
+					self.last_shell_log = now
+					log("waiting for Waydroid/Android to finish booting")
+
+			# cheip-helper stops GPS itself 3 minutes after the last gps-on
+			# request.  Ask again every 30 s while an Android app is visible.
+			if now - self.last_gnss_ask >= 30:
+				self.last_gnss_ask = now
+				self.ask_gnss(now)
+
+			if self.shell is not None and self.shell.poll() is None:
+				drain_shell(self.shell)
+				if now - self.last_loc_poll >= 1.0:
+					self.last_loc_poll = now
+					fix = fresh_fix()
+					if fix is not None:
+						lat, lon, acc = fix
+						if shell_send(self.shell, lat, lon, acc):
+							if (not self.have_fix
+									or now - self.last_fix_log >= 30):
+								log("GNSS fix %.5f,%.5f acc=%.1fm"
+								    % (lat, lon, acc))
+								self.last_fix_log = now
+							self.have_fix = True
+							self.last_fix_time = now
+						else:
+							log("could not send location to Waydroid shell")
+							self.drop_shell(kill=True)
+					elif (self.have_fix
+							and now - self.last_fix_time > 30):
+						log("GNSS fix lost; searching")
+						self.have_fix = False
+			time.sleep(0.5)
+
+		self.drop_shell(kill=True)
+		log("stopped")
+
+
+def handle_signal(signum, frame):
+	global STOP
+	STOP = True
+
+
+def main():
+	signal.signal(signal.SIGTERM, handle_signal)
+	signal.signal(signal.SIGINT, handle_signal)
+	log("started")
+	Bridge().run()
+
+
+if __name__ == "__main__":
+	main()

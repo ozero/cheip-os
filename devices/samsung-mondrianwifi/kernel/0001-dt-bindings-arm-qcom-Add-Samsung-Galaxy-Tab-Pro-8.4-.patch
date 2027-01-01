@@ -1,0 +1,29 @@
+From c17cd95540f446c5f358d6b64caa9f860a2c69a3 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 14:52:19 +0100
+Subject: [PATCH 01/46] dt-bindings: arm: qcom: Add Samsung Galaxy Tab Pro 8.4
+ Wi-Fi
+
+Add the compatible for the Samsung Galaxy Tab Pro 8.4 Wi-Fi (SM-T320,
+codename mondrianwifi), which is based on the APQ8074 SoC.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Documentation/devicetree/bindings/arm/qcom.yaml | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devicetree/bindings/arm/qcom.yaml
+index e6255454b..421245f2a 100644
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -141,6 +141,7 @@ properties:
+       - items:
+           - enum:
+               - qcom,apq8074-dragonboard
++              - samsung,mondrianwifi
+           - const: qcom,apq8074
+ 
+       - items:
+-- 
+2.56.1
+

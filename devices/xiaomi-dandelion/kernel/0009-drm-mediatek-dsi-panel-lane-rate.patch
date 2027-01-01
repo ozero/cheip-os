@@ -1,0 +1,47 @@
+Subject: [PATCH] drm/mediatek: dsi: take the lane rate from the panel
+
+Lets the mode carry the real refresh rate. Bare page flips: 60.5 per second, none missed.
+
+How tested: Redmi 9A (M2006C3LG), Linux 7.4.0-rc7.
+---
+diff --git a/drivers/gpu/drm/mediatek/mtk_dsi.c b/drivers/gpu/drm/mediatek/mtk_dsi.c
+index d2e884d69c..28662665fb 100644
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -238,6 +238,8 @@ struct mtk_dsi {
+ 	struct reset_control *reset;
+ 
+ 	u32 data_rate;
++	/* lane rate asked for by the panel, 0 = derive it from the pixel clock */
++	u32 panel_hs_rate;
+ 
+ 	unsigned long mode_flags;
+ 	enum mipi_dsi_pixel_format format;
+@@ -991,8 +993,17 @@ static int mtk_dsi_poweron_locked(struct mtk_dsi *dsi)
+ 		pm_held = true;
+ 	}
+ 
+-	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
+-					  dsi->lanes);
++	/*
++	 * The vendor packet layout does not take the LP transitions out of the
++	 * porches, so a line lasts longer than htotal / pixelclock at a lane
++	 * rate derived from the pixel clock.  A panel that gives its lane rate
++	 * can then report the pixel clock (refresh) it really gets.
++	 */
++	if (dsi->driver_data->vendor_vdo_packets && dsi->panel_hs_rate)
++		dsi->data_rate = dsi->panel_hs_rate;
++	else
++		dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
++						  dsi->lanes);
+ 
+ 	ret = clk_set_rate(dsi->hs_clk, dsi->data_rate);
+ 	if (ret < 0) {
+@@ -1543,6 +1554,7 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
+ 	int ret;
+ 
+ 	dsi->lanes = device->lanes;
++	dsi->panel_hs_rate = device->hs_rate;
+ 	dsi->format = device->format;
+ 	dsi->mode_flags = device->mode_flags;
+ 	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);

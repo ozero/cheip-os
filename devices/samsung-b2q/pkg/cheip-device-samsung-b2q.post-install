@@ -1,0 +1,9 @@
+#!/bin/sh
+for s in b2q-addresses b2q-sensors b2q-sim hexagonrpcd-sdsp iio-sensor-proxy rmtfs; do
+	rc-update add $s default >/dev/null 2>&1
+done
+rc-update add local default >/dev/null 2>&1
+# the shell's own growpart step is not for this phone: see b2q-grow.start
+mkdir -p /var/lib/cheip
+touch /var/lib/cheip/grown
+exit 0

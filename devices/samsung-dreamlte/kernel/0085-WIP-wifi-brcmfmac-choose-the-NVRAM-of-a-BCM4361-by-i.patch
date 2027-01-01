@@ -1,0 +1,91 @@
+From d689a0fb4753760783c513824b6819a86506269b Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:28:56 +0000
+Subject: [PATCH] WIP: wifi: brcmfmac: choose the NVRAM of a BCM4361 by its
+ module id
+
+Samsung built the Galaxy S8 with modules of Semco and Murata in several
+revisions, each with an NVRAM file of its own (vendor driver: vid_info[] in
+dhd_custom_cis.c). The OTP of the module says which one it is. Read it and
+ask for brcmfmac4361-pcie.module-<id>.txt first.
+
+Read on a Galaxy S8: module-8233 (Semco r02j).
+---
+ .../broadcom/brcm80211/brcmfmac/pcie.c        | 26 +++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+index 22253ad68..581fd5ded 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -325,6 +325,7 @@ struct brcmf_otp_params {
+ 	char module[BRCMF_OTP_MAX_PARAM_LEN];
+ 	char vendor[BRCMF_OTP_MAX_PARAM_LEN];
+ 	char version[BRCMF_OTP_MAX_PARAM_LEN];
++	char module_id[BRCMF_OTP_MAX_PARAM_LEN];
+ 	bool valid;
+ };
+ 
+@@ -1922,6 +1923,7 @@ static const struct brcmf_buscore_ops brcmf_pcie_buscore_ops = {
+ 
+ #define BRCMF_OTP_SYS_VENDOR	0x15
+ #define BRCMF_OTP_BRCM_CIS	0x80
++#define BRCMF_OTP_CIS_MODULE_ID	0x81
+ 
+ #define BRCMF_OTP_VENDOR_HDR	0x00000008
+ 
+@@ -2035,6 +2037,15 @@ brcmf_pcie_parse_otp(struct brcmf_pciedev_info *devinfo, u8 *otp, size_t size)
+ 		case BRCMF_OTP_BRCM_CIS:
+ 			brcmf_dbg(PCIE, "OTP @ 0x%x (%d): BRCM_CIS\n",
+ 				  p, length);
++			/*
++			 * Modules made for Samsung phones: maker and revision
++			 * (vendor driver: vid_info[] in dhd_custom_cis.c)
++			 */
++			if (length == 3 && otp[p + 2] == BRCMF_OTP_CIS_MODULE_ID &&
++			    devinfo->ci->chip == BRCM_CC_4361_CHIP_ID)
++				snprintf(devinfo->otp.module_id,
++					 sizeof(devinfo->otp.module_id),
++					 "module-%02x%02x", otp[p + 3], otp[p + 4]);
+ 			break;
+ 		default:
+ 			brcmf_dbg(PCIE, "OTP @ 0x%x (%d): Unknown type 0x%x\n",
+@@ -2063,6 +2074,11 @@ static int brcmf_pcie_read_otp(struct brcmf_pciedev_info *devinfo)
+ 		base = 0x8c0;
+ 		words = 0xb2;
+ 		break;
++	case BRCM_CC_4361_CHIP_ID:
++		coreid = BCMA_CORE_GCI;
++		base = 0x1110;
++		words = 0x178;
++		break;
+ 	case BRCM_CC_4364_CHIP_ID:
+ 		coreid = BCMA_CORE_CHIPCOMMON;
+ 		base = 0x8c0;
+@@ -2130,6 +2146,10 @@ static int brcmf_pcie_read_otp(struct brcmf_pciedev_info *devinfo)
+ 	ret = brcmf_pcie_parse_otp(devinfo, (u8 *)otp, 2 * words);
+ 	kfree(otp);
+ 
++	/* only the module id is wanted here, and Wi-Fi works without it too */
++	if (devinfo->ci->chip == BRCM_CC_4361_CHIP_ID)
++		ret = 0;
++
+ 	return ret;
+ }
+ 
+@@ -2302,6 +2322,12 @@ brcmf_pcie_prepare_fw_request(struct brcmf_pciedev_info *devinfo)
+ 	} else {
+ 		brcmf_dbg(PCIE, "Board: %s\n", devinfo->settings->board_type);
+ 		fwreq->board_types[0] = devinfo->settings->board_type;
++		if (devinfo->otp.module_id[0]) {
++			/* the same phone comes with different modules */
++			dev_info(&devinfo->pdev->dev, "%s\n", devinfo->otp.module_id);
++			fwreq->board_types[1] = fwreq->board_types[0];
++			fwreq->board_types[0] = devinfo->otp.module_id;
++		}
+ 	}
+ 
+ 	return fwreq;
+-- 
+2.39.5
+

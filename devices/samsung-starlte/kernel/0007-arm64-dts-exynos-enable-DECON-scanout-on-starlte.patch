@@ -1,0 +1,65 @@
+From 99ee48e28eab9a9959b860a1f9eb5cdb1109c3c2 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Marcin=20Wr=C3=B3blewski?=
+ <wrbl606@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:06:00 +0000
+Subject: [PATCH 7/7] arm64: dts: exynos: enable DECON scanout on starlte
+
+Describe DECON0/DPU_DMA for the Galaxy S9 and reserve a 320 MiB
+default CMA pool below 4 GB, as the bigOS/ztOS starlte device tree
+does. The bootloader leaves the panel and DSIM0 configured, so enabling
+the node lets s9p-decon take over scanout and evict simpledrm.
+
+Source: SheroAbi/galaxy-s9plus-mainline-linux src/mainline-dts plus
+        ztOS/bigOS kernel/make-dts.py starlte derivation
+Licence: GPL-2.0-only
+---
+ .../boot/dts/exynos/exynos9810-starlte.dts    | 29 +++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos9810-starlte.dts b/arch/arm64/boot/dts/exynos/exynos9810-starlte.dts
+index fc0ddfee4..094995c25 100644
+--- a/arch/arm64/boot/dts/exynos/exynos9810-starlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos9810-starlte.dts
+@@ -81,6 +81,19 @@ framebuffer@cc000000 {
+ 			reg = <0x0 0xcc000000 (1440 * 2960 * 4)>;
+ 			no-map;
+ 		};
++
++		/*
++		 * One 1440x2960 XRGB8888 frame is 16.3 MiB and DECON's fetch
++		 * address is 32 bits wide. Give CMA enough room below 4 GB for
++		 * triple-buffered scanout plus fbdev and the driver's black frame.
++		 * The region sits in the gap between the bootloader logs and rkp.
++		 */
++		display_cma: linux,cma {
++			compatible = "shared-dma-pool";
++			reg = <0x0 0x98000000 0x14000000>; /* 320 MiB */
++			reusable;
++			linux,cma-default;
++		};
+ 	};
+ };
+ 
+@@ -117,3 +130,19 @@ key_wink: key-wink-pins {
+ 		samsung,pin-drv = <EXYNOS5420_PIN_DRV_LV1>;
+ 	};
+ };
++
++/*
++ * DECON0 plus the six DPU_DMA channels. The bootloader leaves DECON scanning
++ * out the framebuffer at 0xcc000000 through DSIM0 with the panel configured;
++ * s9p-decon finds that window, takes the scanout over, and evicts simpledrm.
++ */
++&soc {
++	decon@16030000 {
++		compatible = "samsung,exynos9810-decon";
++		reg = <0x16030000 0x10000>, /* DECON0 + blender windows */
++		      <0x16070000 0x7000>;  /* DPU_DMA common + IDMA channels */
++		interrupts = <GIC_SPI 182 IRQ_TYPE_LEVEL_HIGH>, /* frame start */
++			     <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH>, /* frame done */
++			     <GIC_SPI 188 IRQ_TYPE_LEVEL_HIGH>; /* extra */
++	};
++};
+-- 
+2.53.0
+

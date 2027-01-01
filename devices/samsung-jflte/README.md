@@ -93,6 +93,12 @@ the RGB notification LED exists in sysfs but the shell does not use it;
 the shell's own screenshots come out black (the screen buffer itself is
 fine).
 
+Speed and heat: the kernel package raises the clock of the L2 cache with
+the CPUs (it stayed at 384 MHz; now up to 1134 MHz, the levels of Samsung's
+kernel) and adds two thermal limits at 85 and 95 °C. Four busy cores used
+to reach 95 °C in 18 seconds; with the patch they stayed at or below 86 °C
+for two and a half minutes.
+
 Missing: rotation, light and proximity sensors (not in the kernel device
 tree yet), vibration, modem (calls, SMS, mobile
 data), GPS, deep sleep.

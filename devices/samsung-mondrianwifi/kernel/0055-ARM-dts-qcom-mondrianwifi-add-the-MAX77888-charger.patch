@@ -1,0 +1,85 @@
+From 6e36e551436a5d2d50c04062046a6f8a8eecda39 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 15:33:54 +0100
+Subject: [PATCH 55/55] ARM: dts: qcom: mondrianwifi: add the MAX77888 charger
+
+The charger sits on a bit-banged I2C bus (TLMM 83/84) at 0x66. Charge to
+4.35 V like the stock firmware, at most 2.1 A, and make it the supply of
+the MAX17050 fuel gauge.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../qcom-apq8074-samsung-mondrianwifi.dts     | 36 ++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 1671d250a..2fdd78a37 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -16,7 +16,7 @@
+  *    Use simple-framebuffer passed by lk2nd (lk2nd.pass-simplefb) for now.
+  *  - Backlight: TI LP8556 on i2c-gpio (gpio10/11), enable on PM8941 GPIO 19.
+  *    Left alone so the bootloader configuration stays active.
+- *  - Charger / MUIC: MAX77888 (no mainline driver).
++ *  - MUIC (USB switch) part of the MAX77888; only its charger type is read.
+  *  - Cameras, light/proximity sensor (GP2A030A),
+  *    SX9500 grip sensor, IR blaster (ICE40), MHL (SiI8240).
+  */
+@@ -160,6 +160,31 @@ vibrator {
+ 		pinctrl-names = "default";
+ 	};
+ 
++	/*
++	 * Downstream: i2c@13, MAX77888 charger/MUIC (PMIC 0x66, MUIC 0x25,
++	 * haptic 0x48). The interrupt (PM8941 GPIO 23) is not used yet.
++	 */
++	i2c-max77888 {
++		compatible = "i2c-gpio";
++		sda-gpios = <&tlmm 83 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		scl-gpios = <&tlmm 84 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		i2c-gpio,delay-us = <2>;
++
++		pinctrl-0 = <&max77888_i2c_pins>;
++		pinctrl-names = "default";
++
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		charger: charger@66 {
++			compatible = "maxim,max77888-charger";
++			reg = <0x66>;
++
++			maxim,constant-microvolt = <4350000>;
++			constant-charge-current-max-microamp = <2100000>;
++		};
++	};
++
+ 	/* Downstream: i2c@19, MAX17050 fuel gauge */
+ 	i2c-fuelgauge {
+ 		compatible = "i2c-gpio";
+@@ -177,6 +202,8 @@ fuelgauge@36 {
+ 			compatible = "maxim,max17050";
+ 			reg = <0x36>;
+ 
++			power-supplies = <&charger>;
++
+ 			interrupts-extended = <&pm8941_gpios 26 IRQ_TYPE_EDGE_FALLING>;
+ 
+ 			pinctrl-0 = <&fuelgauge_int_pin>;
+@@ -1087,6 +1114,13 @@ fuelgauge_i2c_pins: fuelgauge-i2c-state {
+ 		bias-disable;
+ 	};
+ 
++	max77888_i2c_pins: max77888-i2c-state {
++		pins = "gpio83", "gpio84";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	imu_int_pin: imu-int-state {
+ 		pins = "gpio86";
+ 		function = "gpio";
+-- 
+2.56.1
+

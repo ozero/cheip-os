@@ -125,6 +125,101 @@
    ]
   },
   {
+   "id": "samsung-gtowifi",
+   "name": "Galaxy Tab A 8.0 (2019) Wi-Fi",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "Manoel",
+   "folder": "samsung-gtowifi",
+   "works": [],
+   "missing": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "audio-speaker",
+    "headphone-jack",
+    "charging",
+    "battery",
+    "usb",
+    "storage",
+    "microsd",
+    "power-key",
+    "volume-keys",
+    "vibration",
+    "backlight",
+    "rotation",
+    "sensors",
+    "ambient-light",
+    "camera",
+    "cpufreq",
+    "suspend"
+   ]
+  },
+  {
+   "id": "google-bonito",
+   "name": "Google Pixel 3a XL",
+   "maker": "Google",
+   "status": "testing",
+   "maintainer": "mas-ony",
+   "folder": "google-bonito",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "usb",
+    "battery",
+    "storage",
+    "power-key",
+    "volume-keys",
+    "audio-speaker",
+    "headphone-jack",
+    "microphone",
+    "browser",
+    "youtube",
+    "smooth-video",
+    "modem",
+    "ambient-light",
+    "rotation",
+    "vibration",
+    "flashlight",
+    "bluetooth",
+    "video-decode"
+   ],
+   "missing": [
+    "camera",
+    "suspend",
+    "android-apps",
+    "compass"
+   ]
+  },
+  {
+   "id": "google-sunfish",
+   "name": "Pixel 4a",
+   "maker": "Pixel",
+   "status": "testing",
+   "maintainer": "adriel",
+   "folder": "google-sunfish",
+   "works": [
+    "display",
+    "touch",
+    "wifi",
+    "battery",
+    "usb",
+    "storage"
+   ],
+   "missing": [
+    "modem",
+    "audio",
+    "camera",
+    "gps",
+    "fingerprint"
+   ]
+  },
+  {
    "id": "lg-hammerhead",
    "name": "Google Nexus 5",
    "maker": "Google",
@@ -183,6 +278,47 @@
    ]
   },
   {
+   "id": "microsoft-moneypenny-lte",
+   "name": "Lumia 636",
+   "maker": "Lumia",
+   "status": "testing",
+   "maintainer": "ozero",
+   "folder": "microsoft-moneypenny-lte",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "smp",
+    "rotation",
+    "charging",
+    "battery",
+    "usb",
+    "wifi",
+    "bluetooth",
+    "audio-speaker",
+    "microphone",
+    "headphone-jack",
+    "vibration",
+    "power-key",
+    "volume-keys",
+    "backlight",
+    "suspend",
+    "camera",
+    "camera-rear",
+    "modem",
+    "mobile-data",
+    "sms",
+    "gps",
+    "calls"
+   ],
+   "missing": [
+    "proximity",
+    "ambient-light",
+    "camera-front",
+    "flash"
+   ]
+  },
+  {
    "id": "motorola-backflip",
    "name": "Motorola Backflip",
    "maker": "Motorola",
@@ -213,6 +349,108 @@
    ]
   },
   {
+   "id": "motorola-falcon",
+   "name": "Motorola Moto G",
+   "maker": "Motorola",
+   "status": "testing",
+   "maintainer": "apeelme",
+   "folder": "motorola-falcon",
+   "works": [
+    "display",
+    "touch",
+    "backlight",
+    "gpu",
+    "wifi",
+    "audio",
+    "usb"
+   ],
+   "missing": [
+    "charging",
+    "battery",
+    "bluetooth",
+    "modem",
+    "camera",
+    "rotation",
+    "suspend"
+   ]
+  },
+  {
+   "id": "nokia-martini",
+   "name": "Nokia Lumia 930",
+   "maker": "Nokia",
+   "status": "testing",
+   "maintainer": "Tetovsk1",
+   "folder": "nokia-martini",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "microphone",
+    "headphones",
+    "rotation",
+    "gps",
+    "modem",
+    "flashlight",
+    "wireless-charging",
+    "charging",
+    "battery",
+    "sensors",
+    "vibration",
+    "suspend",
+    "ambient-light",
+    "proximity",
+    "compass",
+    "cpufreq",
+    "buttons",
+    "hardware-keys",
+    "backlight",
+    "camera"
+   ],
+   "missing": [
+    "nfc"
+   ]
+  },
+  {
+   "id": "oneplus-denniz",
+   "name": "OnePlus Nord 2 5G",
+   "maker": "OnePlus",
+   "status": "testing",
+   "maintainer": "dehnda",
+   "folder": "oneplus-denniz",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "usb-networking",
+    "charging",
+    "battery",
+    "wifi",
+    "suspend",
+    "bluetooth",
+    "audio-speaker",
+    "vibration",
+    "alert-slider",
+    "modem",
+    "mobile-data",
+    "sms",
+    "microphone"
+   ],
+   "missing": [
+    "calls",
+    "camera",
+    "proximity",
+    "ambient-light",
+    "nfc",
+    "microphone",
+    "headphone-jack"
+   ]
+  },
+  {
    "id": "oneplus-fajita",
    "name": "OnePlus 6T",
    "maker": "OnePlus",
@@ -239,6 +477,306 @@
     "audio",
     "camera",
     "calls"
+   ]
+  },
+  {
+   "id": "oneplus-lemonade",
+   "name": "OnePlus 9",
+   "maker": "OnePlus",
+   "status": "testing",
+   "maintainer": "ket0x4",
+   "folder": "oneplus-lemonade",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "battery",
+    "charging",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "sensors",
+    "rotation",
+    "modem",
+    "calls",
+    "sms",
+    "gps",
+    "suspend",
+    "waydroid"
+   ],
+   "missing": [
+    "camera",
+    "fingerprint"
+   ]
+  },
+  {
+   "id": "pantech-ef65s",
+   "name": "Pantech Vega Pop-Up Note",
+   "maker": "Pantech",
+   "status": "testing",
+   "maintainer": "akhoa1410",
+   "folder": "pantech-ef65s",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "headphone-jack",
+    "sensors",
+    "rotation",
+    "vibration",
+    "charging",
+    "battery",
+    "usb",
+    "emmc",
+    "modem",
+    "power-key",
+    "volume-keys",
+    "home-key",
+    "touch-keys",
+    "flashlight"
+   ],
+   "missing": [
+    "camera",
+    "gps",
+    "suspend"
+   ]
+  },
+  {
+   "id": "razer-aura",
+   "name": "Razer Phone 2",
+   "maker": "Razer",
+   "status": "testing",
+   "maintainer": "doanhxd",
+   "folder": "razer-aura",
+   "works": [],
+   "missing": [
+    "boot",
+    "usb",
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "audio",
+    "charging",
+    "modem",
+    "camera",
+    "suspend"
+   ]
+  },
+  {
+   "id": "realme-rmp2103",
+   "name": "realme Pad",
+   "maker": "realme",
+   "status": "testing",
+   "maintainer": "vicentolabs",
+   "folder": "realme-rmp2103",
+   "works": [
+    "boot",
+    "display",
+    "backlight",
+    "shell",
+    "power-key",
+    "volume-keys",
+    "touch",
+    "gpu",
+    "rotation",
+    "usb"
+   ],
+   "missing": [
+    "charging",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "camera",
+    "suspend"
+   ]
+  },
+  {
+   "id": "samsung-b2q",
+   "name": "Samsung Galaxy Z Flip3 5G",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "zortald",
+   "folder": "samsung-b2q",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "storage",
+    "wifi",
+    "battery",
+    "charging",
+    "sensors",
+    "audio-speaker",
+    "power-key",
+    "volume-keys"
+   ],
+   "missing": [
+    "microphone",
+    "suspend",
+    "fingerprint",
+    "outer-screen",
+    "bluetooth",
+    "camera",
+    "modem",
+    "calls",
+    "sms",
+    "android-apps"
+   ]
+  },
+  {
+   "id": "samsung-dreamlte",
+   "name": "Samsung Galaxy S8",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "zortald",
+   "folder": "samsung-dreamlte",
+   "works": [
+    "boot",
+    "display",
+    "touch",
+    "gpu",
+    "gpu-ui",
+    "wifi",
+    "bluetooth",
+    "audio-speaker",
+    "microphone",
+    "camera-rear",
+    "camera-front",
+    "sensors",
+    "battery",
+    "charging",
+    "cpufreq",
+    "storage",
+    "usb",
+    "power-key"
+   ],
+   "missing": [
+    "modem",
+    "calls",
+    "sms",
+    "gps",
+    "nfc",
+    "fingerprint",
+    "headphone-jack",
+    "flashlight",
+    "android-apps",
+    "suspend"
+   ]
+  },
+  {
+   "id": "samsung-gta4l",
+   "name": "Samsung Galaxy Tab A7 10.4",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "Kerem4838",
+   "folder": "samsung-gta4l",
+   "works": [
+    "boot",
+    "display",
+    "touch"
+   ],
+   "missing": [
+    "camera",
+    "gps",
+    "suspend"
+   ]
+  },
+  {
+   "id": "samsung-gtaxllte",
+   "name": "Samsung Galaxy Tab A 10.1",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "Eyad-Ayman",
+   "folder": "samsung-gtaxllte",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "audio",
+    "charging",
+    "battery",
+    "usb",
+    "sensors"
+   ],
+   "missing": [
+    "modem",
+    "calls",
+    "sms",
+    "camera-rear",
+    "camera-front",
+    "rotation",
+    "vibration",
+    "bluetooth",
+    "suspend"
+   ]
+  },
+  {
+   "id": "samsung-gts3lwifi",
+   "name": "Samsung Galaxy Tab S3",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "vicentolabs",
+   "folder": "samsung-gts3lwifi",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "flashlight",
+    "waydroid",
+    "battery",
+    "charging",
+    "audio-playback"
+   ],
+   "missing": [
+    "s-pen",
+    "camera",
+    "microphone",
+    "sensors",
+    "rotation",
+    "suspend",
+    "modem",
+    "fingerprint"
+   ]
+  },
+  {
+   "id": "samsung-j2y18lte",
+   "name": "Samsung Galaxy J2 Pro 2018",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "Kyoto-v1",
+   "folder": "samsung-j2y18lte",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "home-key",
+    "browser",
+    "android-apps",
+    "updates",
+    "gps"
+   ],
+   "missing": [
+    "modem",
+    "flashlight",
+    "power-off",
+    "rotation",
+    "sensors",
+    "camera"
    ]
   },
   {
@@ -280,6 +818,114 @@
    ]
   },
   {
+   "id": "samsung-maguro",
+   "name": "Samsung Galaxy Nexus",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "yeyeto2788",
+   "folder": "samsung-maguro",
+   "works": [],
+   "missing": [
+    "display",
+    "touch",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "battery",
+    "charging",
+    "usb",
+    "gpu",
+    "modem",
+    "camera",
+    "suspend"
+   ]
+  },
+  {
+   "id": "samsung-mondrianwifi",
+   "name": "Samsung Galaxy Tab Pro 8.4 Wi-Fi",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "koenieee",
+   "folder": "samsung-mondrianwifi",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "headphone-jack",
+    "light-sensor",
+    "microphone",
+    "vibration",
+    "ir-blaster",
+    "rotation",
+    "battery",
+    "usb",
+    "power-key",
+    "home-key",
+    "touch-keys",
+    "cpufreq",
+    "video-decoding",
+    "android-apps"
+   ],
+   "missing": [
+    "camera"
+   ]
+  },
+  {
+   "id": "samsung-santos10wifi",
+   "name": "Samsung Galaxy Tab 3 10.1 Wi-Fi",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "haos-dev",
+   "folder": "samsung-santos10wifi",
+   "works": [
+    "display",
+    "touch",
+    "wifi",
+    "charging",
+    "battery",
+    "hardware-keys"
+   ],
+   "missing": [
+    "bluetooth",
+    "gpu",
+    "rotation",
+    "audio",
+    "camera",
+    "suspend",
+    "android-apps"
+   ]
+  },
+  {
+   "id": "samsung-starlte",
+   "name": "Samsung Galaxy S9",
+   "maker": "Samsung",
+   "status": "testing",
+   "maintainer": "pham-noah",
+   "folder": "samsung-starlte",
+   "works": [],
+   "missing": [
+    "display",
+    "touch",
+    "gpu",
+    "wifi",
+    "audio",
+    "bluetooth",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "modem",
+    "gps",
+    "camera",
+    "sensors",
+    "suspend"
+   ]
+  },
+  {
    "id": "xiaomi-beryllium",
    "name": "Xiaomi Poco F1",
    "maker": "Xiaomi",
@@ -304,6 +950,82 @@
    ],
    "missing": [
     "suspend"
+   ]
+  },
+  {
+   "id": "xiaomi-dandelion",
+   "name": "Xiaomi Redmi 9A",
+   "maker": "Xiaomi",
+   "status": "testing",
+   "maintainer": "zortald",
+   "folder": "xiaomi-dandelion",
+   "works": [
+    "boot",
+    "display",
+    "touch",
+    "usb",
+    "wifi",
+    "ota",
+    "gpu",
+    "gpu-ui",
+    "battery",
+    "charging",
+    "cpufreq",
+    "storage",
+    "bluetooth",
+    "audio-speaker",
+    "microphone",
+    "vibration",
+    "flashlight",
+    "volume-keys",
+    "power-key",
+    "ambient-light"
+   ],
+   "missing": [
+    "rotation",
+    "suspend",
+    "android-apps",
+    "headphone-jack",
+    "camera",
+    "modem",
+    "gps"
+   ]
+  },
+  {
+   "id": "xiaomi-lavender",
+   "name": "Xiaomi Redmi Note 7",
+   "maker": "Xiaomi",
+   "status": "testing",
+   "maintainer": "ariefwijaya",
+   "folder": "xiaomi-lavender",
+   "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "storage",
+    "battery",
+    "charging",
+    "smart-charging",
+    "wifi",
+    "bluetooth",
+    "vibration",
+    "power-key",
+    "suspend",
+    "sensors",
+    "audio",
+    "flashlight",
+    "gps",
+    "cpufreq",
+    "camera",
+    "modem",
+    "sms"
+   ],
+   "missing": [
+    "calls",
+    "mobile-data",
+    "fingerprint",
+    "ir-blaster"
    ]
   },
   {
@@ -334,13 +1056,46 @@
     "suspend",
     "gps",
     "infrared",
-    "headphone-jack"
+    "headphone-jack",
+    "cpufreq",
+    "sms"
    ],
    "missing": [
     "modem",
-    "cpufreq",
     "fingerprint",
     "fm-radio"
+   ]
+  },
+  {
+   "id": "xiaomi-rolex",
+   "name": "Xiaomi Redmi 4A",
+   "maker": "Xiaomi",
+   "status": "testing",
+   "maintainer": "Ydnerr",
+   "folder": "xiaomi-rolex",
+   "works": [
+    "display",
+    "touch",
+    "touch-keys",
+    "usb",
+    "bluetooth",
+    "audio",
+    "audio-speaker",
+    "headphone-jack",
+    "rotation",
+    "charging",
+    "battery",
+    "flashlight",
+    "notification-led",
+    "vibration",
+    "camera-front",
+    "gpu",
+    "gpu-ui",
+    "suspend"
+   ],
+   "missing": [
+    "wifi",
+    "camera-rear"
    ]
   },
   {
@@ -374,6 +1129,40 @@
     "camera",
     "sensors",
     "fingerprint",
+    "suspend"
+   ]
+  },
+  {
+   "id": "zuk-z2-plus",
+   "name": "Lenovo ZUK Z2 Plus",
+   "maker": "Lenovo",
+   "status": "testing",
+   "maintainer": "prashanthca",
+   "folder": "zuk-z2-plus",
+   "works": [
+    "display",
+    "backlight",
+    "touch",
+    "gpu",
+    "wifi",
+    "charging",
+    "battery",
+    "usb",
+    "power-key",
+    "volume-keys",
+    "home-key",
+    "cpufreq",
+    "browser"
+   ],
+   "missing": [
+    "audio",
+    "bluetooth",
+    "camera",
+    "sensors",
+    "rotation",
+    "vibration",
+    "modem",
+    "gps",
     "suspend"
    ]
   }

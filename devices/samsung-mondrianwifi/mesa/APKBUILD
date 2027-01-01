@@ -1,0 +1,183 @@
+# Alpine's main/mesa for the SM-T320 (Adreno 330, Krait 400):
+# - freedreno-a3xx-split-instanced-draws: without it text is missing in Firefox
+# - freedreno-a3xx-end-direct-loads: GPU hangs with GTK4 on GL (postmarketos-amami)
+# - built with NEON/VFPv4; only freedreno + llvmpipe, no Vulkan/OpenCL/VA-API
+# Raise pkgver together with Alpine's, or Alpine's package wins.
+# Contributor: David Heidelberg <david@ixit.cz>
+maintainer="team/alpine-desktop <achill@achill.org>"
+pkgname=mesa
+pkgver=26.3.3
+pkgrel=100
+pkgdesc="Mesa DRI OpenGL library"
+url="https://www.mesa3d.org"
+arch="armv7"
+license="MIT AND SGI-B-2.0 AND BSL-1.0"
+subpackages="
+	$pkgname-dbg
+	$pkgname-dev
+	$pkgname-dri-gallium:_gallium
+	$pkgname-egl
+	$pkgname-gl
+	$pkgname-gles
+	$pkgname-gbm
+	"
+_llvmver=23
+depends_dev="
+	libdrm-dev
+	libxdamage-dev
+	libxshmfence-dev
+	"
+makedepends="
+	$depends_dev
+	binutils
+	bison
+	elfutils-dev
+	eudev-dev
+	expat-dev
+	findutils
+	flex
+	gettext
+	glslang-dev
+	libtool
+	libx11-dev
+	libxfixes-dev
+	libxml2-dev
+	libxrandr-dev
+	libxxf86vm-dev
+	llvm$_llvmver-dev
+	meson
+	py3-mako
+	py3-packaging
+	py3-yaml
+	python3
+	wayland-dev
+	wayland-protocols
+	xorgproto
+	zlib-dev
+	zstd-dev
+	"
+source="https://mesa.freedesktop.org/archive/mesa-${pkgver/_/-}.tar.xz
+	freedreno-a3xx-end-direct-loads.patch
+	freedreno-a3xx-split-instanced-draws.patch
+	"
+builddir="$srcdir/mesa-${pkgver/_/-}"
+options="!check" # TODO
+
+_dri_driverdir=/usr/lib/dri
+
+build() {
+	# use -g1 to generate less debug info:
+	# 485 MiB -> ~80 MiB
+	export CFLAGS="$CFLAGS -O2 -g1"
+	export CXXFLAGS="$CXXFLAGS -O2 -g1"
+	export CPPFLAGS="$CPPFLAGS -O2 -g1"
+
+	# Krait 400: NEON, VFPv4 and hardware divide
+	export CFLAGS="$CFLAGS -march=armv7ve -mtune=cortex-a15 -mfpu=neon-vfpv4"
+	export CXXFLAGS="$CXXFLAGS -march=armv7ve -mtune=cortex-a15 -mfpu=neon-vfpv4"
+
+	# gnu2 tlsdesc is broken in binutils, see
+	# https://gitlab.alpinelinux.org/alpine/aports/-/issues/14140
+	export CFLAGS="$CFLAGS -mtls-dialect=gnu"
+	export CXXFLAGS="$CXXFLAGS -mtls-dialect=gnu"
+
+	PATH="$PATH:/usr/lib/llvm$_llvmver/bin" \
+	abuild-meson \
+		-Db_ndebug=true \
+		-Db_lto=false \
+		-Dallow-kcmp=enabled \
+		-Dexpat=enabled \
+		-Dintel-rt=disabled \
+		-Dshader-cache=enabled \
+		-Dxlib-lease=enabled \
+		-Dxmlconfig=enabled \
+		-Dzstd=enabled \
+		-Dbackend_max_links=2 \
+		-Dbuild-tests=false \
+		-Ddri-drivers-path=$_dri_driverdir \
+		-Dgallium-drivers=freedreno,llvmpipe \
+		-Dvulkan-drivers= \
+		-Dvulkan-layers= \
+		-Dfreedreno-kmds=msm \
+		-Dplatforms=x11,wayland \
+		-Dllvm=enabled \
+		-Dshared-llvm=enabled \
+		-Dgbm=enabled \
+		-Dglx=dri \
+		-Dopengl=true \
+		-Dgles1=enabled \
+		-Dgles2=enabled \
+		-Degl=enabled \
+		-Dgallium-extra-hud=true \
+		-Dgallium-rusticl=false \
+		-Dgallium-va=disabled \
+		. output
+
+	# Print config
+	meson configure --no-pager output
+
+	meson compile -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
+
+egl() {
+	pkgdesc="Mesa libEGL runtime libraries"
+	# gles is not directly needed but GTK+mesa throws errors when egl
+	# is installed without gles
+	# https://gitlab.alpinelinux.org/alpine/aports/-/issues/15510#note_531887
+	depends="mesa=$pkgver-r$pkgrel mesa-gles=$pkgver-r$pkgrel"
+
+	amove usr/lib/libEGL.so*
+}
+
+gl() {
+	pkgdesc="Mesa libGL runtime libraries"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libGL.so*
+}
+
+gles() {
+	pkgdesc="Mesa libGLESv2 runtime libraries"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libGLES*.so*
+}
+
+gbm() {
+	pkgdesc="Mesa gbm library"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libgbm.so.*
+}
+
+# Move links referencing the same file to the subpackage.
+# Usage: _mv_links <base directory> <example>
+# where <example> is one of the libraries covered by the megadriver.
+# The example is used to find other links that point to the same file.
+_mv_links() {
+	install -d "$subpkgdir"/$1
+	find -L "$pkgdir"/$1 -samefile "$pkgdir"/$1/$2 -print0 \
+		| xargs -0 -I{} mv {} "$subpkgdir"/$1/
+}
+
+# Mesa uses "megadrivers" where multiple drivers are linked into one shared
+# library. This library is then hard-linked to separate files (one for each driver).
+# Each subpackage contains one megadriver so that all the hard-links are preserved.
+
+_gallium() {
+	pkgdesc="Mesa gallium DRI drivers"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	# libgallium_dri.so
+	_mv_links $_dri_driverdir swrast_dri.so
+}
+
+sha512sums="
+cdf57f90f9bec7e9d6480cbce6f449652916c48ff5279cea79ebda1c0e373f5e83044c73fe54555ef36e4a5bfa37ba8864b91726e10d3005a30003c7b6b7760d  mesa-26.3.3.tar.xz
+4132de553eb6c77bc0160dd626436e0cafa8df3c9fa0c08ad9e74884cb4e4560d553b0969e2d9bcd9060228e78fe0e5f62458c7255a302d5f56f40c25cbd97f8  freedreno-a3xx-end-direct-loads.patch
+8bcf7d80ccf71fe430830bc44709cd0b16615e5941bab3a23164dfd674f378a1ad4b96763471c886cea0c522c0cd58d813bef60857167841f9873058819a0f65  freedreno-a3xx-split-instanced-draws.patch
+"

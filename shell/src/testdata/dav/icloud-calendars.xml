@@ -1,0 +1,65 @@
+<!-- not recorded: written by hand from RFC 4791, RFC 6578 and Apple's CalDAV docs -->
+<multistatus xmlns="DAV:">
+  <response>
+    <href>/1234567890/calendars/</href>
+    <propstat>
+      <prop>
+        <resourcetype><collection/></resourcetype>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>
+  <response>
+    <href>/1234567890/calendars/home/</href>
+    <propstat>
+      <prop>
+        <resourcetype><collection/><calendar xmlns="urn:ietf:params:xml:ns:caldav"/></resourcetype>
+        <displayname>Home</displayname>
+        <calendar-color xmlns="http://apple.com/ns/ical/" symbolic-color="red">#FF2968FF</calendar-color>
+        <getctag xmlns="http://calendarserver.org/ns/">HwoQEgwAAABZ8vJ9AAAAAAAAAAA=</getctag>
+        <sync-token>HwoQEgwAAABZ8vJ9AAAAAAAAAAAYAhgAIhYIz9-y8qLQnMyCARDP7rfvxN_V5foB</sync-token>
+        <supported-calendar-component-set xmlns="urn:ietf:params:xml:ns:caldav">
+          <comp name="VEVENT"/>
+        </supported-calendar-component-set>
+        <current-user-privilege-set>
+          <privilege><all/></privilege>
+          <privilege><read/></privilege>
+          <privilege><write/></privilege>
+        </current-user-privilege-set>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>
+  <response>
+    <href>/1234567890/calendars/reminders/</href>
+    <propstat>
+      <prop>
+        <resourcetype><collection/><calendar xmlns="urn:ietf:params:xml:ns:caldav"/></resourcetype>
+        <displayname>Reminders</displayname>
+        <calendar-color xmlns="http://apple.com/ns/ical/">#1BADF8FF</calendar-color>
+        <getctag xmlns="http://calendarserver.org/ns/">HwoQEgwAAABZ8vJ9AAAAAAAAAAE=</getctag>
+        <sync-token>HwoQEgwAAABZ8vJ9AAAAAAAAAAEYAhgAIhYI</sync-token>
+        <supported-calendar-component-set xmlns="urn:ietf:params:xml:ns:caldav">
+          <comp name="VTODO"/>
+        </supported-calendar-component-set>
+        <current-user-privilege-set>
+          <privilege><all/></privilege>
+        </current-user-privilege-set>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+  </response>
+  <response>
+    <href>/1234567890/calendars/inbox/</href>
+    <propstat>
+      <prop>
+        <resourcetype><collection/><schedule-inbox xmlns="urn:ietf:params:xml:ns:caldav"/></resourcetype>
+      </prop>
+      <status>HTTP/1.1 200 OK</status>
+    </propstat>
+    <propstat>
+      <prop><displayname/></prop>
+      <status>HTTP/1.1 404 Not Found</status>
+    </propstat>
+  </response>
+</multistatus>

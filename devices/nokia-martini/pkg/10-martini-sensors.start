@@ -1,0 +1,16 @@
+#!/bin/sh
+# Lumia 930: the APDS-9930 sits behind dark glass and reads 0 at gain 1.
+# Raise the ALS gain to 8 once the IIO device exists (local.d runs late in
+# boot, but the driver may still be loading).
+i=0
+while [ "$i" -lt 20 ]; do
+	found=0
+	for d in /sys/bus/iio/devices/iio:device*; do
+		[ "$(cat "$d/name" 2>/dev/null)" = "apds9930" ] || continue
+		echo 8 > "$d/in_intensity0_calibscale" 2>/dev/null && found=1
+	done
+	[ "$found" = 1 ] && exit 0
+	sleep 1
+	i=$((i + 1))
+done
+exit 0

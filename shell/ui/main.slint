@@ -158,8 +158,9 @@ export component AppWindow inherits Window {
     property <bool> land: root.width > root.height;
     // A tablet: the browser as on a computer (tabs on top, desktop pages)
     property <bool> web-desk: Sys.dev == "tablet";
-    // the browser's page in full screen (a video): no bars, no status bar
-    property <bool> web-full: Shell.app-open && Shell.wl-app && Shell.app-id == "browser" && WebG.full;
+    // the browser's page, or an app, in full screen (a video): no bars, no
+    // status bar
+    property <bool> web-full: Shell.app-open && Shell.wl-app && (Shell.app-id == "browser" ? WebG.full : Shell.wl-full);
     property <length> side-w: root.land && root.height < 600px && Sys.nav-buttons && root.unlocked && !root.kb-open ? 48px : 0px;
     property <length> nav-h: Sys.nav-buttons && root.side-w == 0px ? 40px : 0px;
     // navigation on the phone's own keys (Settings > System navigation): no
@@ -246,13 +247,14 @@ export component AppWindow inherits Window {
         // fps a 300 ms move showed six or seven frames and read as a jump.
         // Closing eases in and out (it starts from rest when the back key
         // or the home button closes it), opening decelerates
-        animate t { duration: Theme.lite ? 260ms : (Shell.app-open ? 430ms : 380ms); easing: Shell.app-open ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : cubic-bezier(0.3, 0.0, 0.0, 1.0); }
+        // 0.6.48: slower still, on curves without a burst at the start
+        animate t { duration: Shell.app-open ? Theme.app-in : Theme.app-out; easing: Shell.app-open ? Theme.glide : Theme.settle; }
         // Closing gesture: follows the finger 1:1, and on release everything
         // (size and height) glides from where the finger left it: no jump
         property <float> dp: root.drag-p;
-        animate dp { duration: root.dragging ? 0ms : 300ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+        animate dp { duration: root.dragging ? 0ms : 460ms; easing: Theme.glide; }
         property <length> lift: Shell.close-drag;
-        animate lift { duration: root.dragging ? 0ms : 300ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+        animate lift { duration: root.dragging ? 0ms : 460ms; easing: Theme.glide; }
         property <length> card-w: root.width * (1 - 0.42 * self.dp);
         property <length> card-h: root.height * (1 - 0.42 * self.dp);
         property <length> to-x: (root.width - self.card-w) / 2;
@@ -262,7 +264,7 @@ export component AppWindow inherits Window {
         width: Shell.from-size + (self.card-w - Shell.from-size) * self.t;
         property <length> from-h: Shell.from-h >= 0px ? Shell.from-h : Shell.from-size;
         height: self.from-h + (self.card-h - self.from-h) * self.t;
-        border-radius: (Shell.from-h >= 0px ? 20px : Shell.from-size * 0.4) * (1 - self.t) + 32px * min(1, self.dp * 4) * self.t;
+        border-radius: (Shell.from-widget ? Shell.from-r : Shell.from-h >= 0px ? 20px : Shell.from-size * 0.4) * (1 - self.t) + 32px * min(1, self.dp * 4) * self.t;
         // Under the quick settings a built-in app is skipped or cached like
         // the home. A Wayland app is left as it is: it is one texture, and
         // one that can change every frame (a video) would only refill a cache
@@ -270,6 +272,8 @@ export component AppWindow inherits Window {
         cache-rendering-hint: root.controls-moving && !self.moving && !Shell.wl-app;
         clip: true;
         background: Theme.surface;
+        // a widget is still there under its window: one fades into the other
+        opacity: Shell.from-widget && !Theme.lite && !root.dragging ? min(1, self.t * 6) : 1;
 
         // While the window moves (opening, closing, the swipe) draw the app's
         // picture: one texture instead of the whole app tree every frame
@@ -285,9 +289,12 @@ export component AppWindow inherits Window {
         if host.splash-a > 0.01 && !host.use-shot: Rectangle {
             z: 1;
             opacity: host.splash-a;
-            background: Theme.surface;
+            // born as the icon, in its colour and filling the window; the
+            // icon keeps its size while the page's surface opens around it
+            property <float> grown: max(0, min(1, host.t * 1.6));
+            background: Shell.app-has-picture && !Shell.from-widget ? Theme.surface : Theme.surface.mix(Shell.from-widget ? Shell.from-color : Theme.primary-container, self.grown);
             Rectangle {
-                width: min(parent.width, parent.height) * 0.36; height: self.width;
+                width: min(parent.width, parent.height) * (Shell.from-widget ? 0.36 : 1 - 0.64 * parent.grown); height: self.width;
                 border-radius: self.width / 2;
                 background: Shell.app-has-picture ? transparent : Theme.primary-container;
                 clip: true;
@@ -300,6 +307,16 @@ export component AppWindow inherits Window {
             source: Shell.app-shot;
             image-fit: cover;
             vertical-alignment: top;
+        }
+        // Near the icon the picture turns into the icon itself, so the window
+        // is born from it and goes back into it with no jump. Colours with
+        // alpha, not an opacity: no layer to blend on each frame
+        property <float> icon-a: host.use-shot && (Shell.from-h < 0px || Shell.from-widget) && !root.dragging ? max(0, min(1, (0.42 - self.t) / 0.3)) : 0;
+        if host.icon-a > 0.01: Rectangle {
+            z: 2;
+            background: (Shell.from-widget ? Shell.from-color : Shell.app-has-picture ? Theme.surface : Theme.primary-container).with-alpha(host.icon-a);
+            if !Shell.app-has-picture && !Shell.from-widget: Icon { d: Shell.app-glyph; size: min(parent.width, parent.height) * 0.5; tint: Theme.on-primary-container.with-alpha(host.icon-a); }
+            if Shell.app-has-picture && !Shell.from-widget: Image { width: min(parent.width, parent.height); height: self.width; source: Shell.app-picture; image-fit: contain; opacity: host.icon-a; }
         }
         // the picture's own status bar stays hidden: the real one is fixed
         if host.use-shot: Rectangle {
@@ -400,18 +417,21 @@ export component AppWindow inherits Window {
     // redraws when an app opens or closes, only its colour follows what is
     // under it (the wallpaper or the app)
     // (not over Detox: its home draws its own, and none at night)
-    if root.awake && Shell.screen == ScreenId.home && !Shell.controls-open && !root.web-full && !(DetoxG.active && !Shell.app-open): StatusBar {
-        // (beside the three buttons of a turned phone: the battery was under them)
-        system: true; y: 0; x: 0; width: root.width - (Shell.app-open ? root.side-w : 0px);
+    // (the quick settings carry the same bar in the same place while they are
+    // down: seen as one bar that stays put while the panel grows under it)
+    property <color> bar-fg: !Shell.app-open ? Style.wp-ink
         // Maps draws the map edge to edge in its own colours (light or dark,
         // apart from the theme): the icons follow the map, and the theme
         // whenever a surface of the theme covers it (the search page, the
         // location dialog, the app's options) or the window is moving
-        fg: !Shell.app-open ? Style.wp-ink
-            : Shell.app-id == "maps" && !root.dragging && host.t > 0.999 && !(Maps.searching || Maps.gps-ask || AppOpts.open)
-                ? (Maps.dark ? #f1f1f3 : #22252a)
-                : Theme.on-surface;
-        animate fg { duration: 220ms; easing: Theme.ease; }
+        : Shell.app-id == "maps" && !root.dragging && host.t > 0.999 && !(Maps.searching || Maps.gps-ask || AppOpts.open)
+            ? (Maps.dark ? #f1f1f3 : #22252a)
+            : Theme.on-surface;
+    animate bar-fg { duration: 220ms; easing: Theme.ease; }
+    if root.awake && Shell.screen == ScreenId.home && !controls-slide.visible && !root.web-full && !(DetoxG.active && !Shell.app-open): StatusBar {
+        // (beside the three buttons of a turned phone: the battery was under them)
+        system: true; y: 0; x: 0; width: root.width - (Shell.app-open ? root.side-w : 0px);
+        fg: rotwrap.bar-fg;
     }
 
     // Bordo alto: i Controlli scendono seguendo il dito
@@ -440,6 +460,7 @@ export component AppWindow inherits Window {
             Shell.from-x = switcher.card-x;
             Shell.from-y = switcher.card-y + 32px;
             Shell.from-size = switcher.card-w;
+            Shell.from-widget = false;
             Shell.from-h = switcher.card-h - 32px;
             Shell.close-app();
         }
@@ -453,6 +474,7 @@ export component AppWindow inherits Window {
         if (Shell.controls-open) { Shell.controls-open = false; return; }
         if (AppOpts.open) { AppOpts.open = false; return; }
         if (Shell.app-open) {
+            if (Shell.app-id == "settings" && (Settings.acc-open || Settings.acc-ask-id != "")) { Settings.acc-close(); return; }
             if (Shell.app-id == "settings" && Settings.page != "") { Settings.back(); return; }
             if (Shell.app-id == "files") {
                 if (Files.apk-shown) { Files.apk-shown = false; return; }
@@ -469,6 +491,12 @@ export component AppWindow inherits Window {
             if ((Shell.app-id == "music" || Shell.app-id == "radio") && Audio.full) { Audio.full = false; return; }
             if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
             if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }
+            if (Shell.app-id == "calendar" && Cal.import-open) { Cal.import-cancel(); return; }
+            if (Shell.app-id == "calendar" && Cal.links-open) { Cal.links-open = false; return; }
+            if (Shell.app-id == "calendar" && Cal.viewing) { Cal.viewing = false; return; }
+            if (Shell.app-id == "calendar" && Cal.choosing) { Cal.choosing = false; return; }
+            if (Shell.app-id == "calendar" && Cal.picking) { Cal.picking = false; return; }
+            if (Shell.app-id == "calendar" && Cal.editing > -2) { Cal.editing = -2; return; }
             if (Shell.app-id == "code" && CodeG.naming > 0) { CodeG.naming = 0; return; }
             if (Shell.app-id == "code" && CodeG.ask-close >= 0) { CodeG.ask-close = -1; return; }
             if (Shell.app-id == "code" && CodeG.panel > 0) { CodeG.panel = 0; return; }
@@ -668,18 +696,48 @@ export component AppWindow inherits Window {
         }
     }
 
-    // The panel slides and hides with this carrier, so its cached layer has
-    // nothing in it that moves: a y or visible on the panel itself is read
-    // inside the layer
+    // The panel grows down from under the status bar, which stays where it is
+    // (it used to slide in whole, with a second status bar of its own).
+    // What moves is the carrier, not the panel: the panel's cached layer has
+    // nothing in it that changes, so each frame moves one texture
     controls-slide := Rectangle {
         width: root.width; height: root.height;
-        y: Shell.controls-open ? -controls.lift : -root.height + min(root.height, Shell.controls-drag * 1.15);
-        animate y { duration: (Shell.controls-drag > 0px || controls.lift > 0px) ? 0ms : (Theme.lite ? 260ms : 380ms); easing: Theme.lite ? ease-out : spring(0.15); }
-        visible: root.awake && self.y > -root.height + 0.5px;
-        changed y => { root.controls-settled = abs(self.y) < 0.5px; }
-        controls := ControlsPanel {
-            width: parent.width; height: parent.height;
-            cache-rendering-hint: root.controls-moving;
+        property <length> reveal: Shell.controls-open ? root.height - controls.lift : min(root.height, Shell.controls-drag * 1.15);
+        animate reveal { duration: (Shell.controls-drag > 0px || controls.lift > 0px) ? 0ms : Theme.shade; easing: Shell.controls-open ? Theme.glide : Theme.settle; }
+        // 0 closed, 1 all the way down
+        property <float> p: max(0, min(1, self.reveal / max(1px, root.height)));
+        property <length> corner: min(32px, min(self.reveal / 2, (root.height - self.reveal) / 2));
+        visible: root.awake && self.reveal > 0.5px;
+        changed reveal => { root.controls-settled = self.reveal > root.height - 0.5px; }
+        // what is under goes darker with the pull
+        if !Theme.lite && !root.under-controls: Rectangle { background: #000000.with-alpha(0.5 * controls-slide.p); }
+        // The round lower edge: a plate behind the panel, whose own cut is a
+        // straight one (a rounded clip is a layer of its own on the GPU)
+        Rectangle {
+            y: 0; height: controls-slide.reveal;
+            background: controls.background;
+            border-bottom-left-radius: controls-slide.corner; border-bottom-right-radius: controls-slide.corner;
+        }
+        Rectangle {
+            y: 0; width: parent.width; height: max(0px, controls-slide.reveal - controls-slide.corner);
+            clip: true;
+            Rectangle {
+                // it stays where it is and is uncovered: moved, the large
+                // clock crossed the icons of the status bar
+                y: 0px; width: root.width; height: root.height;
+                controls := ControlsPanel {
+                    width: parent.width; height: parent.height;
+                    cache-rendering-hint: root.controls-moving;
+                }
+            }
+        }
+        StatusBar {
+            // the percentage beside the battery and the large clock come with the panel
+            property <float> q: max(0, min(1, (controls-slide.reveal - 28px) / 90px));
+            system: true; y: 0; x: 0; width: root.width - (Shell.app-open ? root.side-w * (1 - self.q) : 0px);
+            fg: controls-slide.reveal > 20px ? Theme.on-surface : rotwrap.bar-fg;
+            time-a: 1 - self.q; pct-a: self.q;
+            visible: !Sys.qs-edit;
         }
     }
 

@@ -1,0 +1,92 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] ARM: dts: qcom: mondrianwifi: add the microphone and headphone jack, power the light sensor
+
+- Add the SLIMbus capture link and the bias of the main microphone (PM8941
+  GPIO 33, always on for now).
+- Detect the headphone plug on PM8941 GPIO 22.
+- The light sensor runs from L18, which was still off when its driver probed:
+  "Device initialization failed". Make L18 the parent of its LED supply.
+
+Tested on the SM-T320: recording, plug detection, sound on both sides of the
+headphones, and light readings.
+---
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -168,6 +168,12 @@
+ 		regulator-name = "als_led";
+ 		gpio = <&tlmm 54 GPIO_ACTIVE_HIGH>;
+ 		enable-active-high;
++		/*
++		 * The sensor itself runs from L18, which nothing else has
++		 * switched on yet when the driver probes.
++		 */
++		vin-supply = <&pm8941_l18>;
++		startup-delay-us = <10000>;
+ 
+ 		pinctrl-0 = <&als_led_pin>;
+ 		pinctrl-names = "default";
+@@ -1604,7 +1610,14 @@
+ 		 */
+ 		audio-routing =
+ 			"Speaker Amp INL", "LINEOUT4",
+-			"Speaker Amp INR", "LINEOUT3";
++			"Speaker Amp INR", "LINEOUT3",
++			"AMIC1", "Handset Mic";
++
++		/* Low when a plug is in (downstream: sec_jack) */
++		hp-det-gpios = <&pm8941_gpios 22 GPIO_ACTIVE_LOW>;
++
++		pinctrl-0 = <&jack_det_pin>, <&main_mic_bias_pin>;
++		pinctrl-names = "default";
+ 
+ 		mm1-dai-link {
+ 			link-name = "MultiMedia1";
+@@ -1638,11 +1651,47 @@
+ 				sound-dai = <&wcd9320 0>;
+ 			};
+ 		};
++
++		slim-capture-dai-link {
++			link-name = "Slimbus Capture";
++
++			cpu {
++				sound-dai = <&q6afedai SLIMBUS_0_TX>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++
++			codec {
++				/* DAI 1 is wcd9320_tx1, stream "AIF1 Capture" */
++				sound-dai = <&wcd9320 1>;
++			};
++		};
+ 	};
+ };
+ 
+ &pm8941_gpios {
+ 	/* GPIO15 function 1 = DIV_CLK1, wired to the WCD9320 MCLK pin */
++	jack_det_pin: jack-det-state {
++		pins = "gpio22";
++		function = "normal";
++		bias-disable;
++		input-enable;
++		power-source = <PM8941_GPIO_S3>;
++	};
++
++	/* Enables the bias of the main microphone; left on for now */
++	main_mic_bias_pin: main-mic-bias-state {
++		pins = "gpio33";
++		function = "normal";
++		drive-push-pull;
++		bias-disable;
++		output-high;
++		power-source = <PM8941_GPIO_S3>;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_MED>;
++	};
++
+ 	wcd_mclk_default: wcd-mclk-state {
+ 		pins = "gpio15";
+ 		function = "func1";

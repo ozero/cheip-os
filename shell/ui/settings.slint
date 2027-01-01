@@ -59,8 +59,9 @@ component GenRow inherits GroupItem {
     in property <SRow> item;
     callback picked();
     property <bool> has-sub: root.item.subtitle != "";
+    property <bool> two: root.has-sub || root.item.fault != "";
     // long subtitles wrap and the row grows: no text cut with "..."
-    height: root.item.kind == 8 ? nt.preferred-height + 24px : root.item.kind == 4 ? 96px : max(root.has-sub ? 76px : 60px, gl.preferred-height + 22px);
+    height: root.item.kind == 8 ? nt.preferred-height + 24px : root.item.kind == 4 ? 96px : max(root.two ? 76px : 60px, gl.preferred-height + 22px);
     pressed: ta.pressed && root.item.kind != 4;
     // notes: plain explanatory text under a group, no card
     background: root.item.kind == 8 ? transparent : root.pressed ? Theme.container-highest : Theme.container-high;
@@ -80,9 +81,11 @@ component GenRow inherits GroupItem {
         Text { text: root.item.title; color: root.item.kind == 7 ? Theme.error : root.item.kind == 9 ? Theme.on-surface.with-alpha(0.45) : Theme.on-surface; font-family: Theme.body; font-size: 17px; wrap: root.item.kind == 4 ? no-wrap : word-wrap; overflow: elide; }
         // kind 9: a feature this device can't do yet, the reason under it
         if root.has-sub && root.item.kind != 4: Text { text: root.item.subtitle; color: root.item.kind == 9 ? Theme.on-surface-variant.with-alpha(0.7) : Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
+        if root.item.fault != "": Text { text: root.item.fault; color: Theme.error; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
     }
-    // applying: a turning wheel at the end of the row
-    if root.item.key != "" && root.item.key == Settings.busy-key: Rectangle {
+    // applying, or an action that goes on by itself (kind 6, on): a turning
+    // wheel at the end of the row
+    if (root.item.key != "" && root.item.key == Settings.busy-key) || (root.item.kind == 6 && root.item.on): Rectangle {
         x: parent.width - (root.item.kind == 2 ? 104px : 44px); y: root.item.kind == 4 ? 14px : (parent.height - 26px) / 2;
         width: 26px; height: 26px;
         CheipLoader { size: 22px; }
@@ -131,8 +134,11 @@ component Page inherits Rectangle {
     // (a moment after it is made: the page is drawn once out of sight, then
     // moves; its first position alone starts no animation)
     property <bool> entered: false;
-    Timer { interval: 1ms; running: !root.entered; triggered => { root.entered = true; } }
-    x: root.entered && Settings.page == root.key ? root.rest : root.away;
+    property <bool> ready: false;
+    Timer { interval: 1ms; running: !root.ready; triggered => { root.ready = true; root.entered = true; Settings.fresh = false; } }
+    // Settings opened right on this page (from a widget): it is there from
+    // the first moment, nothing slides in over an empty window
+    x: (root.entered || Settings.fresh) && Settings.page == root.key ? root.rest : root.away;
     animate x { duration: Theme.spatial; easing: Theme.ease; }
     background: Theme.surface;
     // Taps on the page that hit nothing of its own stop here: they used to
@@ -266,6 +272,157 @@ component StorageItem inherits GroupItem {
     }
 }
 
+// The dialog of Settings, as tall as what is in it: with little room (the
+// keyboard open, sideways) it scrolls
+component Dialog inherits Rectangle {
+    background: Theme.scrim.with-alpha(0.45);
+    // what must be in sight: when the room changes it scrolls down to the
+    // buttons, but never past this. (A field that takes the focus is
+    // brought into sight by Slint itself)
+    in property <length> show-y: 0px;
+    // upright with the keyboard open: closer together, and it all fits
+    property <bool> tight: root.height < 420px;
+    out property <length> gap: root.tight ? 6px : 12px;
+    property <length> pad: root.tight ? 16px : 24px;
+    // clear of the status bar, and of the keyboard
+    property <length> top: root.tight ? 30px : 32px;
+    property <length> avail: root.height - root.top - (root.tight ? 4px : 12px);
+    // only the empty space at the bottom is cut off: no need to scroll
+    pure function place() -> length { return flick.room >= -root.pad ? 0px : min(0px, max(flick.room, root.gap - root.show-y)); }
+    protected function settle() { flick.content-y = root.place(); }
+    TouchArea { }
+    Rectangle {
+        width: min(root.width - 48px, 480px);
+        height: min(root.avail, body.preferred-height);
+        y: root.top + (root.avail - self.height) / 2;
+        border-radius: 28px; background: Theme.container-high;
+        clip: true;
+        TouchArea { }
+        flick := Flickable {
+            content-height: body.preferred-height;
+            interactive: self.room < 0px;
+            property <length> room: self.height - body.preferred-height;
+            // in place before the first field takes the focus: Slint would
+            // add its own scrolling to ours
+            content-y: root.place();
+            changed room => { root.settle(); }
+            body := VerticalLayout {
+                padding-left: 24px; padding-right: 24px;
+                padding-top: root.pad; padding-bottom: root.pad;
+                spacing: root.gap; alignment: start;
+                @children
+            }
+        }
+    }
+}
+
+component DialogTitle inherits Text {
+    color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; wrap: word-wrap;
+}
+
+component DialogText inherits Text {
+    color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap;
+}
+
+// A dialog that asks a server something: what went wrong is under the title
+component AccountSheet inherits Dialog {
+    in property <string> title;
+    // where the field being written in starts
+    in property <length> field-y;
+    // an error just came: it is what must be seen, until one writes again
+    property <bool> fresh: false;
+    property <string> error: Settings.acc-error;
+    changed error => { root.tried(); }
+    show-y: root.fresh ? tt.y + tt.height + root.gap : root.field-y;
+    protected function tried() { root.fresh = root.error != ""; root.settle(); }
+    protected function typed() { if (root.fresh) { root.fresh = false; root.settle(); } }
+    tt := DialogTitle { text: root.title; }
+    if root.error != "": DialogText { text: root.error; color: Theme.error; }
+    @children
+}
+
+// ...and its last line
+component AccountButtons inherits HorizontalLayout {
+    in property <string> label;
+    callback go();
+    // Cancel comes where the other button was: the second of two quick taps
+    // on that one is not meant for it
+    property <bool> fresh: false;
+    Timer { interval: 600ms; running: root.fresh; triggered => { root.fresh = false; } }
+    spacing: 8px;
+    if Settings.acc-checking: CheipLoader { size: 32px; y: 4px; }
+    DialogText { text: Settings.acc-checking ? @tr("Checking…") : ""; horizontal-stretch: 1; vertical-alignment: center; }
+    PillButton { label: @tr("Cancel"); clicked => { if (!root.fresh) { Settings.acc-close(); } } }
+    if !Settings.acc-checking: PillButton { label: root.label; solid: true; clicked => { root.go(); root.fresh = Settings.acc-checking; } }
+}
+
+// Adding a calendar account. It lives only while it is open, and so does
+// the password in it
+component AccountForm inherits AccountSheet {
+    property <string> user;
+    property <string> server;
+    property <string> hint: Settings.acc-hint(root.user);
+    // Enter in the first field: on to the server, when there is one to write
+    property <int> to-server: 0;
+    title: @tr("Add account");
+    field-y: pw.has-focus ? pw.y : us.has-focus ? us.y : us.y + us.height + root.gap;
+    // the same error twice changes nothing: shown again all the same
+    function add() { if (!Settings.acc-checking) { Settings.add-account(root.user, root.server, pw.text); root.tried(); } }
+    init => { us.focus-it(); }
+    us := Field {
+        placeholder: @tr("Email or username"); text <=> root.user;
+        edited => { root.typed(); }
+        accepted => { if (root.hint == "") { root.to-server += 1; } else { pw.focus-it(); } }
+    }
+    // a known provider needs none
+    if root.hint == "": Field {
+        placeholder: @tr("Server address"); text <=> root.server;
+        property <int> go: root.to-server;
+        changed go => { self.focus-it(); }
+        edited => { root.typed(); }
+        accepted => { pw.focus-it(); }
+    }
+    pw := Field {
+        placeholder: @tr("Password"); kind: InputType.password;
+        edited => { root.typed(); }
+        accepted => { root.add(); }
+    }
+    if root.hint != "": DialogText { text: root.hint; }
+    AccountButtons { label: @tr("Add"); go => { root.add(); } }
+}
+
+// A new password for an account: whose it is stays as it is
+component PasswordForm inherits AccountSheet {
+    property <string> hint: Settings.acc-hint(Settings.acc-user);
+    title: @tr("Change password");
+    field-y: pw.y;
+    function save() { if (!Settings.acc-checking) { Settings.change-password(Settings.acc-change-id, pw.text); root.tried(); } }
+    init => { pw.focus-it(); }
+    DialogText { text: Settings.acc-user + "\n" + Settings.acc-server; }
+    pw := Field {
+        placeholder: @tr("New password"); kind: InputType.password;
+        edited => { root.typed(); }
+        accepted => { root.save(); }
+    }
+    if root.hint != "": DialogText { text: root.hint; }
+    AccountButtons { label: @tr("Save"); go => { root.save(); } }
+}
+
+// ...and the calendars found in it
+component AccountAdded inherits Dialog {
+    DialogTitle { text: @tr("Account added"); }
+    DialogText { text: @tr("Its events show in the Calendar app after the first sync. Calendars found:"); }
+    for c in Settings.acc-found: HorizontalLayout {
+        spacing: 12px;
+        Icon { d: Icons.calendar; size: 22px; tint: Theme.primary; }
+        Text { text: c; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
+    }
+    HorizontalLayout {
+        alignment: end;
+        PillButton { label: @tr("Done"); solid: true; clicked => { Settings.acc-close(); } }
+    }
+}
+
 export component SettingsApp inherits Rectangle {
     // the standby keep list in a line
     property <string> kept-label: Sys.standby-kept;
@@ -276,12 +433,13 @@ export component SettingsApp inherits Rectangle {
     // the page that exists right now: the open one, or the one still sliding
     // out. All twelve lived all the time, wallpapers included, and opening
     // Settings built every one of them
-    // wide screens: the entry of the list the page on the right belongs to
-    // (it stays while you go deeper: Network, then Wi-Fi)
-    property <string> entry: "";
+    property <string> entry <=> Settings.entry;
     property <string> live: "";
     property <string> pg: Settings.page;
-    init => { root.live = Settings.page; }
+    init => { root.live = Settings.page; Settings.fresh = Settings.page != ""; if (Settings.page == "") { root.entry = ""; } Settings.acc-close(); }
+    // left with the account sheet open: it closes, and its password with it
+    property <bool> here: Shell.app-open;
+    changed here => { if (!root.here) { Settings.acc-close(); } }
     changed pg => { if (root.pg != "") { root.live = root.pg; if (root.entry == "" && root.pg != "gen") { root.entry = root.pg; } } else { root.entry = ""; } }
     Timer { interval: Theme.spatial + 60ms; running: root.pg == "" && root.live != ""; triggered => { if (root.pg == "") { root.live = ""; } } }
     // landscape and tablets: the list stays on the left, pages open beside it
@@ -361,6 +519,7 @@ export component SettingsApp inherits Rectangle {
                     MainRow { current: root.wide && root.entry == "a11y"; last: true; icon: Icons.a11y; hue: 2; label: @tr("Accessibility"); detail: @tr("Remove animations"); clicked => { root.entry = "a11y"; Settings.open-page("a11y"); } }
                     Rectangle { height: 14px; }
                     MainRow { current: root.wide && root.entry == "security"; first: true; icon: Icons.lock-f; hue: 0; label: @tr("Security & lock screen"); detail: @tr("PIN, pattern, lock screen shortcuts"); clicked => { root.entry = "security"; Settings.open-page("security"); } }
+                    MainRow { current: root.wide && root.entry == "accounts"; icon: Icons.account-f; hue: 0; label: @tr("Accounts"); detail: @tr("Calendars on a server"); clicked => { root.entry = "accounts"; Settings.open-page("accounts"); } }
                     MainRow { current: root.wide && root.entry == "location"; last: true; icon: Icons.location-f; hue: 0; label: @tr("Location"); detail: @tr("GPS"); clicked => { root.entry = "location"; Settings.open-page("location"); } }
                     Rectangle { height: 14px; }
                     MainRow { current: root.wide && root.entry == "android"; first: true; icon: Icons.android-f; hue: 1; label: @tr("Android apps"); detail: Sys.android-phase == "download" ? @tr("Downloading") : Sys.android-phase == "setup" ? @tr("Setting up") : Sys.android-phase == "starting" ? @tr("Starting") : Sys.android-running ? @tr("Running") : Sys.android-ready ? @tr("Suspended") : @tr("Not set up"); clicked => { root.entry = "android"; Settings.open-page("android"); } }
@@ -800,6 +959,15 @@ export component SettingsApp inherits Rectangle {
             on: Sys.android-warm;
             toggled(v) => { Sys.android-warm-set(v); }
         }
+        Rectangle { height: 12px; }
+        SwitchItem {
+            first: true; last: true;
+            label: @tr("Cheip Bridge (experimental)");
+            detail: Sys.bridge-busy ? (Sys.bridge-on ? @tr("Installing…") : @tr("Removing…")) : @tr("Opens an Android app by itself, with no second system behind it. While it is on, the APK files you open in Files are installed with it. The first opening of each app takes about half a minute, and many apps do not work yet, above all the ones that need Google");
+            enabled: !Sys.bridge-busy;
+            on: Sys.bridge-on;
+            toggled(v) => { Sys.bridge-set(v); }
+        }
     }
 
     if root.live == "update": Page {
@@ -859,8 +1027,8 @@ export component SettingsApp inherits Rectangle {
             PillButton { label: @tr("Open"); icon: Icons.play-f; solid: true; clicked => { Shell.open-app(Settings.info-id, root.width / 2 - 28px, 300px, 56px); } }
             if Settings.info-android || Settings.info-kind == "Linux app": PillButton { label: @tr("Uninstall"); icon: Icons.trash; active: true; clicked => { Shell.uninstall(Settings.info-id); } }
         }
-        InfoItem { first: true; label: @tr("Storage"); value: Settings.info-android ? @tr("Managed by Android") : Settings.info-kind == "Linux app" ? @tr("Installed from the Linux repositories") : @tr("Part of Cheip OS"); }
-        InfoItem { last: true; label: @tr("Version"); value: Settings.info-android ? @tr("From Android") : Settings.info-kind == "Linux app" ? @tr("Updated with the system") : Sys.version; }
+        InfoItem { first: true; label: @tr("Storage"); value: Settings.info-bridge ? @tr("Its own folder, removed with it") : Settings.info-android ? @tr("Managed by Android") : Settings.info-kind == "Linux app" ? @tr("Installed from the Linux repositories") : @tr("Part of Cheip OS"); }
+        InfoItem { last: true; label: @tr("Version"); value: Settings.info-android || Settings.info-bridge ? @tr("From Android") : Settings.info-kind == "Linux app" ? @tr("Updated with the system") : Sys.version; }
         // what the app may use, each with its switch
         if Settings.info-perms.length > 0 || Settings.info-perm-note != "": Text {
             height: 44px; text: @tr("Permissions"); color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: bottom;
@@ -1180,6 +1348,19 @@ export component SettingsApp inherits Rectangle {
                 PillButton { label: @tr("Save"); solid: true; clicked => { if (nf.text != "" || Settings.name-empty) { Settings.name-done(nf.text); } } }
             }
             init => { nf.focus-it(); nf.select-all-text(); }
+        }
+    }
+    if Settings.acc-open && Settings.acc-change-id == "" && Settings.acc-found.length == 0: AccountForm { }
+    if Settings.acc-open && Settings.acc-change-id != "": PasswordForm { }
+    if Settings.acc-open && Settings.acc-found.length > 0: AccountAdded { }
+    // An account goes: what is lost with it
+    if Settings.acc-ask-id != "": Dialog {
+        DialogTitle { text: Settings.acc-ask-title; }
+        DialogText { text: Settings.acc-ask-text; }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            PillButton { label: @tr("Cancel"); clicked => { Settings.acc-close(); } }
+            PillButton { label: @tr("Remove"); danger: true; clicked => { Settings.remove-account(Settings.acc-ask-id); } }
         }
     }
     // Choice sheet: the options of a list row, the current one marked

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Warm restarts: the restart reason in IMEM survives, so Samsung's bootloader
+# does not take a reboot with the cable in for "charging while off" and does
+# not keep starting the recovery partition
+echo warm > /sys/kernel/reboot/mode

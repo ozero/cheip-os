@@ -1,0 +1,2 @@
+# MPU6515 accelerometer: map sensor axes to the portrait panel (measured 2026-12-18)
+SUBSYSTEM=="iio", ATTR{name}=="mpu6515", ENV{ACCEL_MOUNT_MATRIX}="0, -1, 0; -1, 0, 0; 0, 0, 1"

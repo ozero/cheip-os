@@ -1,0 +1,78 @@
+Subject: [PATCH] stp_bt: fill in the LE commands the firmware hides, set_bdaddr
+
+The CONSYS firmware clears the LE bits of Read Local Supported Commands, so scans found nothing.
+
+How tested: Redmi 9A (M2006C3LG), Linux 7.4.0-rc7.
+---
+diff --git a/drivers/misc/stp/stp_bt.c b/drivers/misc/stp/stp_bt.c
+index 2a5d31d31..b488de795 100644
+--- a/drivers/misc/stp/stp_bt.c
++++ b/drivers/misc/stp/stp_bt.c
+@@ -139,6 +139,50 @@ static int stp_bt_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
+ 	return 0;
+ }
+ 
++/*
++ * The CONSYS BT firmware answers Read Local Supported Commands with octets
++ * 25-28 (all the Bluetooth 4.0 LE commands: advertising, scanning, white
++ * list, connection, encryption, test mode) zeroed, while it reports the LE
++ * features and the newer LE commands in octets 33+.  The core then leaves
++ * "LE Advertising Report" and "LE Connection Complete" out of the LE event
++ * mask and no scan result ever arrives.  The commands do work (checked with
++ * raw HCI on the phone), so fill in the standard 4.x LE set.
++ */
++static void stp_bt_fixup_event(struct hci_dev *hdev, struct sk_buff *skb)
++{
++	u8 *d = skb->data;
++
++	/* Command Complete (0x0e), plen >= 4 + 64, opcode 0x1002, status 0 */
++	if (skb->len < 6 + 64 || d[0] != HCI_EV_CMD_COMPLETE || d[1] < 4 + 64 ||
++	    d[3] != 0x02 || d[4] != 0x10 || d[5] != 0x00)
++		return;
++	d += 6;
++	if (d[25] | d[26] | d[27] | d[28])
++		return;
++	bt_dev_info(hdev, "stp-bt: controller hides its LE commands, filling in octets 25-28\n");
++	d[25] = 0xf7;
++	d[26] = 0xff;
++	d[27] = 0xff;
++	d[28] = 0x7f;
++}
++
++/*
++ * Vendor HAL GORMcmd_HCC_Set_Local_BD_Addr: opcode 0xfc1a, the address in
++ * HCI (little-endian) byte order.  Without it the controller keeps its ROM
++ * default 00:00:46:76:63:01; userspace sets the NVRAM address with
++ * "btmgmt public-addr".
++ */
++static int stp_bt_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr)
++{
++	struct sk_buff *skb;
++
++	skb = __hci_cmd_sync(hdev, 0xfc1a, sizeof(*bdaddr), bdaddr, HCI_INIT_TIMEOUT);
++	if (IS_ERR(skb))
++		return PTR_ERR(skb);
++	kfree_skb(skb);
++	return 0;
++}
++
+ static int stp_bt_rx(struct stp_client *cl, const void *buf, size_t len)
+ {
+ 	struct stp_bt *bt = cl->priv;
+@@ -158,6 +202,8 @@ static int stp_bt_rx(struct stp_client *cl, const void *buf, size_t len)
+ 
+ 	hci_skb_pkt_type(skb) = type;
+ 	skb_put_data(skb, buf + 1, len - 1);
++	if (type == HCI_EVENT_PKT)
++		stp_bt_fixup_event(bt->hdev, skb);
+ 	return hci_recv_frame(bt->hdev, skb);
+ }
+ 
+@@ -207,6 +253,7 @@ static int stp_bt_probe(struct stp_client *cl)
+ 	hdev->close = stp_bt_close;
+ 	hdev->flush = stp_bt_flush;
+ 	hdev->send = stp_bt_send_frame;
++	hdev->set_bdaddr = stp_bt_set_bdaddr;
+ 
+ 	ret = hci_register_dev(hdev);
+ 	if (ret) {

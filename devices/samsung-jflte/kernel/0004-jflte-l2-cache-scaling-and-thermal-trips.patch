@@ -1,0 +1,340 @@
+From: Pacuka
+Subject: [PATCH] ARM: qcom: apq8064-samsung-jflte: scale the L2 cache clock, earlier thermal limits
+
+krait-cc leaves the Krait L2 cache at 384 MHz and nothing raises it
+afterwards, so the cores wait for the cache at any speed of their own. The
+new krait-l2-scaling driver follows the CPU clocks with the levels of the
+downstream acpuclock-8064.c (384, 648 and 1134 MHz) and holds vdd_mem (L24)
+and vdd_dig (S3) at the 1.15 V the fastest level needs. It binds only to the
+"qcom,apq8064-krait-l2-scaling" node, added here for the Galaxy S4.
+
+Four busy cores also reached 95 C in 18 s, with 110 C critical: the single
+passive trip at 75 C steps down too slowly. Two more trips cap the CPUs at
+1.46 GHz from 85 C and at 1.03 GHz from 95 C.
+---
+--- a/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts	2026-12-27 15:10:08.249629887 +0100
++++ b/arch/arm/boot/dts/qcom/qcom-apq8064-samsung-jflte.dts	2026-12-27 15:10:31.520041844 +0100
+@@ -1184,3 +1184,162 @@
+ &gfx3d1 {
+ 	power-domains = <&gfx3d_pd>;
+ };
++
++/ {
++	l2-scaling {
++		compatible = "qcom,apq8064-krait-l2-scaling";
++		clocks = <&kraitcc 4>;
++		vdd-mem-supply = <&pm8921_l24>;
++		vdd-dig-supply = <&pm8921_s3>;
++	};
++
++	/*
++	 * One step at a time from 75 C is too slow for four busy cores: they
++	 * reach 95 C in 18 s, and 110 C is critical. Two more trips with a floor.
++	 */
++	thermal-zones {
++		cpu0-thermal {
++			trips {
++				cpu0_hot: trip-hot {
++					temperature = <85000>;
++					hysteresis = <3000>;
++					type = "passive";
++				};
++
++				cpu0_very_hot: trip-very-hot {
++					temperature = <95000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++			};
++
++			cooling-maps {
++				/* 1.46 GHz at most */
++				map-hot {
++					trip = <&cpu0_hot>;
++					cooling-device = <&cpu0 4 THERMAL_NO_LIMIT>,
++							 <&cpu1 4 THERMAL_NO_LIMIT>,
++							 <&cpu2 4 THERMAL_NO_LIMIT>,
++							 <&cpu3 4 THERMAL_NO_LIMIT>;
++				};
++
++				/* 1.03 GHz at most */
++				map-very-hot {
++					trip = <&cpu0_very_hot>;
++					cooling-device = <&cpu0 8 THERMAL_NO_LIMIT>,
++							 <&cpu1 8 THERMAL_NO_LIMIT>,
++							 <&cpu2 8 THERMAL_NO_LIMIT>,
++							 <&cpu3 8 THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		cpu1-thermal {
++			trips {
++				cpu1_hot: trip-hot {
++					temperature = <85000>;
++					hysteresis = <3000>;
++					type = "passive";
++				};
++
++				cpu1_very_hot: trip-very-hot {
++					temperature = <95000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++			};
++
++			cooling-maps {
++				/* 1.46 GHz at most */
++				map-hot {
++					trip = <&cpu1_hot>;
++					cooling-device = <&cpu0 4 THERMAL_NO_LIMIT>,
++							 <&cpu1 4 THERMAL_NO_LIMIT>,
++							 <&cpu2 4 THERMAL_NO_LIMIT>,
++							 <&cpu3 4 THERMAL_NO_LIMIT>;
++				};
++
++				/* 1.03 GHz at most */
++				map-very-hot {
++					trip = <&cpu1_very_hot>;
++					cooling-device = <&cpu0 8 THERMAL_NO_LIMIT>,
++							 <&cpu1 8 THERMAL_NO_LIMIT>,
++							 <&cpu2 8 THERMAL_NO_LIMIT>,
++							 <&cpu3 8 THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		cpu2-thermal {
++			trips {
++				cpu2_hot: trip-hot {
++					temperature = <85000>;
++					hysteresis = <3000>;
++					type = "passive";
++				};
++
++				cpu2_very_hot: trip-very-hot {
++					temperature = <95000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++			};
++
++			cooling-maps {
++				/* 1.46 GHz at most */
++				map-hot {
++					trip = <&cpu2_hot>;
++					cooling-device = <&cpu0 4 THERMAL_NO_LIMIT>,
++							 <&cpu1 4 THERMAL_NO_LIMIT>,
++							 <&cpu2 4 THERMAL_NO_LIMIT>,
++							 <&cpu3 4 THERMAL_NO_LIMIT>;
++				};
++
++				/* 1.03 GHz at most */
++				map-very-hot {
++					trip = <&cpu2_very_hot>;
++					cooling-device = <&cpu0 8 THERMAL_NO_LIMIT>,
++							 <&cpu1 8 THERMAL_NO_LIMIT>,
++							 <&cpu2 8 THERMAL_NO_LIMIT>,
++							 <&cpu3 8 THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		cpu3-thermal {
++			trips {
++				cpu3_hot: trip-hot {
++					temperature = <85000>;
++					hysteresis = <3000>;
++					type = "passive";
++				};
++
++				cpu3_very_hot: trip-very-hot {
++					temperature = <95000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++			};
++
++			cooling-maps {
++				/* 1.46 GHz at most */
++				map-hot {
++					trip = <&cpu3_hot>;
++					cooling-device = <&cpu0 4 THERMAL_NO_LIMIT>,
++							 <&cpu1 4 THERMAL_NO_LIMIT>,
++							 <&cpu2 4 THERMAL_NO_LIMIT>,
++							 <&cpu3 4 THERMAL_NO_LIMIT>;
++				};
++
++				/* 1.03 GHz at most */
++				map-very-hot {
++					trip = <&cpu3_very_hot>;
++					cooling-device = <&cpu0 8 THERMAL_NO_LIMIT>,
++							 <&cpu1 8 THERMAL_NO_LIMIT>,
++							 <&cpu2 8 THERMAL_NO_LIMIT>,
++							 <&cpu3 8 THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++	};
++};
+--- a/drivers/clk/qcom/Makefile	2026-11-26 21:30:13.000000000 +0100
++++ b/drivers/clk/qcom/Makefile	2026-12-27 15:10:16.876311305 +0100
+@@ -212,3 +212,4 @@
+ obj-$(CONFIG_KPSS_XCC) += kpss-xcc.o
+ obj-$(CONFIG_QCOM_HFPLL) += hfpll.o
+ obj-$(CONFIG_KRAITCC) += krait-cc.o
++obj-$(CONFIG_KRAITCC) += krait-l2-scaling.o
+--- a/drivers/clk/qcom/krait-l2-scaling.c	1970-01-01 01:00:00.000000000 +0100
++++ b/drivers/clk/qcom/krait-l2-scaling.c	1970-01-01 01:00:00.000000000 +0100
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Scale the clock of the Krait L2 cache with the CPU clocks.
++ *
++ * krait-cc leaves the L2 at 384 MHz and nothing raises it afterwards, so
++ * the cores wait for the cache at any speed of their own. The levels are
++ * those of the downstream acpuclock-8064.c. The two rails (vdd_mem, which
++ * must not be below vdd_dig, and vdd_dig) are held at what the fastest
++ * level needs: other blocks share them and have no vote of their own.
++ */
++#include <linux/clk.h>
++#include <linux/container_of.h>
++#include <linux/cpu.h>
++#include <linux/cpufreq.h>
++#include <linux/delay.h>
++#include <linux/err.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/regulator/consumer.h>
++
++#define L2_VDD_UV	1150000
++
++struct krait_l2 {
++	struct device *dev;
++	struct clk *clk;
++	struct notifier_block nb;
++	struct mutex lock; /* cpu_khz and cur_khz */
++	unsigned int cpu_khz[NR_CPUS];
++	unsigned int cur_khz;
++};
++
++static unsigned int krait_l2_level(unsigned int cpu_khz)
++{
++	if (cpu_khz >= 1080000)
++		return 1134000;
++	if (cpu_khz > 384000)
++		return 648000;
++	return 384000;
++}
++
++static void krait_l2_update(struct krait_l2 *l2)
++{
++	unsigned int cpu, khz, max_khz = 0;
++	int ret;
++
++	for_each_online_cpu(cpu)
++		max_khz = max(max_khz, l2->cpu_khz[cpu]);
++
++	khz = krait_l2_level(max_khz);
++	if (khz == l2->cur_khz)
++		return;
++
++	ret = clk_set_rate(l2->clk, khz * 1000UL);
++	if (ret) {
++		dev_err_ratelimited(l2->dev, "failed to set %u kHz: %d\n", khz, ret);
++		return;
++	}
++	l2->cur_khz = khz;
++}
++
++/* The L2 goes up before the CPU does and down after it */
++static int krait_l2_transition(struct notifier_block *nb, unsigned long event,
++			       void *data)
++{
++	struct krait_l2 *l2 = container_of(nb, struct krait_l2, nb);
++	struct cpufreq_freqs *freqs = data;
++	unsigned int cpu;
++
++	if (!(event == CPUFREQ_PRECHANGE && freqs->new > freqs->old) &&
++	    !(event == CPUFREQ_POSTCHANGE && freqs->new <= freqs->old))
++		return NOTIFY_DONE;
++
++	mutex_lock(&l2->lock);
++	for_each_cpu(cpu, freqs->policy->cpus)
++		l2->cpu_khz[cpu] = freqs->new;
++	krait_l2_update(l2);
++	mutex_unlock(&l2->lock);
++
++	return NOTIFY_OK;
++}
++
++static int krait_l2_enable_rail(struct device *dev, const char *name)
++{
++	struct regulator *reg;
++	int ret;
++
++	reg = devm_regulator_get_optional(dev, name);
++	if (IS_ERR(reg))
++		return dev_err_probe(dev, PTR_ERR(reg), "no %s supply\n", name);
++
++	ret = regulator_set_voltage(reg, L2_VDD_UV, L2_VDD_UV);
++	if (!ret)
++		ret = regulator_enable(reg);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to raise %s\n", name);
++
++	return 0;
++}
++
++static int krait_l2_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct krait_l2 *l2;
++	int ret;
++
++	l2 = devm_kzalloc(dev, sizeof(*l2), GFP_KERNEL);
++	if (!l2)
++		return -ENOMEM;
++
++	l2->dev = dev;
++	mutex_init(&l2->lock);
++
++	l2->clk = devm_clk_get(dev, NULL);
++	if (IS_ERR(l2->clk))
++		return dev_err_probe(dev, PTR_ERR(l2->clk), "no L2 clock\n");
++
++	ret = krait_l2_enable_rail(dev, "vdd-mem");
++	if (ret)
++		return ret;
++	ret = krait_l2_enable_rail(dev, "vdd-dig");
++	if (ret)
++		return ret;
++	usleep_range(1000, 2000);
++
++	l2->cur_khz = clk_get_rate(l2->clk) / 1000;
++	l2->nb.notifier_call = krait_l2_transition;
++	ret = cpufreq_register_notifier(&l2->nb, CPUFREQ_TRANSITION_NOTIFIER);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "L2 clock follows the CPUs, now %u kHz\n", l2->cur_khz);
++	return 0;
++}
++
++static const struct of_device_id krait_l2_match[] = {
++	{ .compatible = "qcom,apq8064-krait-l2-scaling" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, krait_l2_match);
++
++static struct platform_driver krait_l2_driver = {
++	.probe = krait_l2_probe,
++	.driver = {
++		.name = "krait-l2-scaling",
++		.of_match_table = krait_l2_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(krait_l2_driver);

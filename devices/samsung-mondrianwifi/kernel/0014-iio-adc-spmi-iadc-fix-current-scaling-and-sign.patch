@@ -1,0 +1,72 @@
+From 62f797e321560aaf6c8cf0c53524892f64f02cf0 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:05 +0100
+Subject: [PATCH 14/46] iio adc spmi iadc fix current scaling and sign
+
+Taken from MahanHD/postmarketos-amami patches/0023-iio-adc-spmi-iadc-fix-current-scaling-and-sign.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/iio/adc/qcom-spmi-iadc.c | 34 ++++++++++++++++++++++----------
+ 1 file changed, 24 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/iio/adc/qcom-spmi-iadc.c b/drivers/iio/adc/qcom-spmi-iadc.c
+index b64a8a407..88c57f6a7 100644
+--- a/drivers/iio/adc/qcom-spmi-iadc.c
++++ b/drivers/iio/adc/qcom-spmi-iadc.c
+@@ -10,6 +10,7 @@
+ #include <linux/iio/iio.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
++#include <linux/math64.h>
+ #include <linux/mutex.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -311,8 +312,9 @@ static int iadc_read_raw(struct iio_dev *indio_dev,
+ 			 int *val, int *val2, long mask)
+ {
+ 	struct iadc_chip *iadc = iio_priv(indio_dev);
+-	s32 isense_ua, vsense_uv;
+-	u16 adc_raw, vsense_raw;
++	s32 isense_ua, vsense_raw;
++	s64 vsense_uv;
++	u16 adc_raw;
+ 	int ret;
+ 
+ 	switch (mask) {
+@@ -323,14 +325,26 @@ static int iadc_read_raw(struct iio_dev *indio_dev,
+ 		if (ret < 0)
+ 			return ret;
+ 
+-		vsense_raw = adc_raw - iadc->offset[chan->channel];
+-
+-		vsense_uv = vsense_raw * IADC_REF_GAIN_MICRO_VOLTS;
+-		vsense_uv /= (s32)iadc->gain - iadc->offset[chan->channel];
+-
+-		isense_ua = vsense_uv / iadc->rsense[chan->channel];
+-
+-		dev_dbg(iadc->dev, "off %d gain %d adc %d %duV I %duA\n",
++		/*
++		 * Discharge reads below the offset, so this difference is
++		 * routinely negative and must not be taken in an unsigned type.
++		 */
++		vsense_raw = (s32)adc_raw - (s32)iadc->offset[chan->channel];
++
++		vsense_uv = (s64)vsense_raw * IADC_REF_GAIN_MICRO_VOLTS;
++		vsense_uv = div_s64(vsense_uv,
++				    (s32)iadc->gain - (s32)iadc->offset[chan->channel]);
++
++		/*
++		 * rsense is in micro Ohms and vsense in micro Volts, so their
++		 * quotient is amperes; scale it so the channel reports the
++		 * micro amps that IIO_CHAN_INFO_SCALE already assumes. Without
++		 * this every current below 1A truncates to zero.
++		 */
++		isense_ua = div_s64(vsense_uv * 1000000,
++				    iadc->rsense[chan->channel]);
++
++		dev_dbg(iadc->dev, "off %d gain %d adc %d %llduV I %duA\n",
+ 			iadc->offset[chan->channel], iadc->gain,
+ 			adc_raw, vsense_uv, isense_ua);
+ 
+-- 
+2.56.1
+

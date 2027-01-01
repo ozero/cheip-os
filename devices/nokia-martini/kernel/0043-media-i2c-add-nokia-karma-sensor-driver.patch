@@ -1,0 +1,886 @@
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -1190,6 +1190,17 @@
+ 	  Support for Intersil ISL7998x analog to MIPI-CSI2 or
+ 	  BT.656 decoder.
+ 
++config VIDEO_KARMA
++	tristate "Nokia Karma (Lumia 930/1520 rear) camera sensor support"
++	select V4L2_CCI_I2C
++	help
++	  This is a Video4Linux2 sensor driver for the Nokia Karma SMIA++
++	  camera module (Toshiba die 0x2170) found in the Nokia Lumia 930
++	  and 1520.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called karma.
++
+ config VIDEO_LT6911UXE
+ 	tristate "Lontium LT6911UXE decoder"
+ 	depends on ACPI && VIDEO_DEV && I2C
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -61,6 +61,7 @@
+ obj-$(CONFIG_VIDEO_IMX415) += imx415.o
+ obj-$(CONFIG_VIDEO_IR_I2C) += ir-kbd-i2c.o
+ obj-$(CONFIG_VIDEO_ISL7998X) += isl7998x.o
++obj-$(CONFIG_VIDEO_KARMA) += karma.o
+ obj-$(CONFIG_VIDEO_KS0127) += ks0127.o
+ obj-$(CONFIG_VIDEO_LM3560) += lm3560.o
+ obj-$(CONFIG_VIDEO_LM3646) += lm3646.o
+--- /dev/null
++++ b/drivers/media/i2c/karma.c
+@@ -0,0 +1,853 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Nokia "Karma" rear camera sensor driver (Lumia 930 "martini", 1520 "bandit")
++ *
++ * DRAFT -- not compiled or tested yet.  Written from the vendor userspace
++ * sensor plug-in (android_device_nokia_martini camera-sensors/karma/
++ * sensor_lib_karma.c and karma_module_regs.h) and modelled on the IMX200
++ * driver that works on the same CAMSS/VFE 4.1 on MSM8974.
++ *
++ * Karma is a SMIA++ module (0x4541, Toshiba die 0x2170) at CCI master 0,
++ * 7-bit address 0x10, 4 CSI-2 lanes, RAW10, MCLK 9.6 MHz.  Windows powers it
++ * with VIO (L12 1.8 V), VDIG (GPIO83, camera platform enable) and VANA (L23
++ * 2.8 V), in that order, then MCLK.  The sensor is flipped by 0x0101 = 3,
++ * which makes the Bayer order SGBRG10.
++ *
++ * Two modes are implemented, each with its own output PLL/link frequency as
++ * in the vendor tables:
++ *   4992x3744 full    op_pll_multiplier 1000, 300 MHz link, ~10.6 fps
++ *   2496x1872 2x2 bin op_pll_multiplier 1600, 480 MHz link, ~31.5 fps
++ * (line lengths 12000 / 4800, frame lengths 3770 / 3174).
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++
++#include <media/v4l2-cci.h>
++#include <media/v4l2-common.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-mediabus.h>
++
++#define KARMA_REG_MODE_SELECT		CCI_REG8(0x0100)
++#define KARMA_MODE_STANDBY		0x00
++#define KARMA_MODE_STREAMING		0x01
++
++#define KARMA_REG_CSI_DATA_FORMAT	CCI_REG16(0x0112)
++#define KARMA_REG_CSI_LANE_MODE		CCI_REG8(0x0114)
++
++#define KARMA_REG_EXPOSURE		CCI_REG16(0x0202)
++#define KARMA_EXPOSURE_MIN		1
++#define KARMA_EXPOSURE_OFFSET		8
++#define KARMA_EXPOSURE_DEFAULT		3000
++
++/* analogue gain = code / 55, codes 55 (1x) .. 440 (8x) */
++#define KARMA_REG_ANALOG_GAIN		CCI_REG16(0x0204)
++#define KARMA_ANA_GAIN_MIN		55
++#define KARMA_ANA_GAIN_MAX		440
++#define KARMA_ANA_GAIN_DEFAULT		55
++
++#define KARMA_REG_DIG_GAIN_GR		CCI_REG16(0x020e)
++#define KARMA_REG_DIG_GAIN_R		CCI_REG16(0x0210)
++#define KARMA_REG_DIG_GAIN_B		CCI_REG16(0x0212)
++#define KARMA_REG_DIG_GAIN_GB		CCI_REG16(0x0214)
++#define KARMA_DGTL_GAIN_MIN		0x0100
++#define KARMA_DGTL_GAIN_MAX		0x0fff
++#define KARMA_DGTL_GAIN_DEFAULT		0x0100
++
++#define KARMA_REG_FRM_LENGTH		CCI_REG16(0x0340)
++#define KARMA_REG_LINE_LENGTH		CCI_REG16(0x0342)
++#define KARMA_FLL_MAX			0xffff
++#define KARMA_VBLANK_MIN		8
++
++#define KARMA_REG_X_ADD_STA		CCI_REG16(0x0344)
++#define KARMA_REG_Y_ADD_STA		CCI_REG16(0x0346)
++#define KARMA_REG_X_ADD_END		CCI_REG16(0x0348)
++#define KARMA_REG_Y_ADD_END		CCI_REG16(0x034a)
++#define KARMA_REG_X_OUTPUT_SIZE		CCI_REG16(0x034c)
++#define KARMA_REG_Y_OUTPUT_SIZE		CCI_REG16(0x034e)
++
++#define KARMA_REG_STANDBY_EXIT		CCI_REG8(0x3480)
++
++#define KARMA_NATIVE_WIDTH		5376U
++#define KARMA_NATIVE_HEIGHT		3744U
++
++#define KARMA_LINK_FREQ_FULL		300000000ULL
++#define KARMA_LINK_FREQ_BIN		480000000ULL
++#define KARMA_PIXEL_RATE_FULL		240000000U
++#define KARMA_PIXEL_RATE_BINNED		384000000U
++#define KARMA_EXT_CLK			9600000
++#define KARMA_BOOT_DELAY_US		5000
++
++/*
++ * Vendor power sequence: VIO, then VDIG (camera platform enable), then VANA,
++ * then MCLK; the regulator/GPIO order matters on this module.
++ */
++static const char * const karma_supply_names[] = {
++	"vio",		/* I/O, PM8941 L12 1.8 V */
++	"vdig",		/* platform enable, TLMM GPIO83 */
++	"vana",		/* analogue, PM8941 L23 2.8 V */
++};
++
++#define KARMA_NUM_SUPPLIES ARRAY_SIZE(karma_supply_names)
++
++struct karma_reg {
++	u16 reg;
++	u8 val;
++	u8 delay_ms;
++};
++
++/* Module idle / analog setup / calibration loads, from karma_module_regs.h */
++static const struct karma_reg karma_init_regs[] = {
++	{ 0x0b05, 0x01, 0 }, { 0x0b0a, 0x01, 0 }, { 0x0b06, 0x00, 0 }, { 0x0d82, 0x02, 0 },
++	{ 0x0105, 0x01, 0 }, { 0x3000, 0x1d, 0 }, { 0x3002, 0x14, 0 }, { 0x3004, 0x50, 0 },
++	{ 0x300c, 0x07, 0 }, { 0x300f, 0x05, 0 }, { 0x3011, 0x06, 0 }, { 0x3012, 0x06, 0 },
++	{ 0x3013, 0x18, 0 }, { 0x3017, 0xc1, 0 }, { 0x301b, 0x00, 0 }, { 0x301e, 0x00, 0 },
++	{ 0x304b, 0x31, 0 }, { 0x304d, 0x13, 0 }, { 0x306c, 0xf6, 0 }, { 0x306d, 0xf0, 0 },
++	{ 0x306e, 0xcc, 0 }, { 0x306f, 0x08, 0 }, { 0x3087, 0x1f, 0 }, { 0x308b, 0x3f, 0 },
++	{ 0x308e, 0x09, 0 }, { 0x3092, 0x13, 0 }, { 0x309f, 0x3d, 0 }, { 0x30b3, 0x06, 0 },
++	{ 0x30b5, 0xb0, 0 }, { 0x30ba, 0x10, 0 }, { 0x30bb, 0x10, 0 }, { 0x30de, 0x13, 0 },
++	{ 0x30e7, 0x19, 0 }, { 0x30e8, 0x06, 0 }, { 0x30e9, 0x04, 0 }, { 0x30ea, 0x02, 0 },
++	{ 0x30eb, 0x01, 0 }, { 0x3105, 0x30, 0 }, { 0x3113, 0x40, 0 }, { 0x3121, 0x20, 0 },
++	{ 0x312b, 0xc0, 0 }, { 0x312c, 0x40, 0 }, { 0x312f, 0x30, 0 }, { 0x3137, 0x12, 0 },
++	{ 0x313c, 0x10, 0 }, { 0x3154, 0x00, 0 }, { 0x3155, 0x00, 0 }, { 0x3156, 0x00, 0 },
++	{ 0x3157, 0x02, 0 }, { 0x3201, 0x13, 0 }, { 0x3203, 0x00, 0 }, { 0x3226, 0x30, 0 },
++	{ 0x3280, 0x04, 0 }, { 0x3281, 0x03, 0 }, { 0x3282, 0x02, 0 }, { 0x3283, 0x16, 0 },
++	{ 0x3284, 0xb0, 0 }, { 0x3285, 0x04, 0 }, { 0x3286, 0x03, 0 }, { 0x3287, 0x02, 0 },
++	{ 0x3288, 0x16, 0 }, { 0x3289, 0xb0, 0 }, { 0x3307, 0x37, 0 }, { 0x3308, 0x1b, 0 },
++	{ 0x3309, 0x0d, 0 }, { 0x338b, 0x01, 0 }, { 0x3399, 0x30, 0 }, { 0x33c0, 0x1a, 0 },
++	{ 0x33c1, 0x14, 0 }, { 0x33c3, 0x6d, 0 }, { 0x33f1, 0x00, 0 }, { 0x342a, 0x10, 0 },
++	{ 0x342c, 0x11, 0 }, { 0x0b07, 0xaa, 0 }, { 0x0b0b, 0xaa, 0 }, { 0x3309, 0x0d, 0 },
++	{ 0x3493, 0x00, 0 }, { 0x3494, 0x00, 0 }, { 0x3495, 0x00, 0 }, { 0x3492, 0x0a, 0 },
++	{ 0x3496, 0x48, 0 }, { 0x3497, 0xe0, 0 }, { 0x3498, 0x25, 0 }, { 0x3499, 0x7c, 0 },
++	{ 0x3480, 0x17, 1 }, { 0x3492, 0x0e, 0 }, { 0x3496, 0x80, 0 }, { 0x3497, 0x24, 0 },
++	{ 0x3498, 0xbf, 0 }, { 0x3499, 0x8a, 0 }, { 0x3480, 0x17, 1 }, { 0x3492, 0x02, 0 },
++	{ 0x3496, 0x08, 0 }, { 0x3497, 0x3d, 0 }, { 0x3498, 0x6b, 0 }, { 0x3499, 0x34, 0 },
++	{ 0x3480, 0x17, 1 }, { 0x0101, 0x03, 0 }, { 0x0112, 0x0a, 0 }, { 0x0113, 0x0a, 0 },
++	{ 0x0114, 0x03, 0 }, { 0x0136, 0x09, 0 }, { 0x0137, 0x9a, 0 }, { 0x0300, 0x00, 0 },
++	{ 0x0301, 0x08, 0 }, { 0x0302, 0x00, 0 }, { 0x0303, 0x02, 0 }, { 0x0304, 0x00, 0 },
++	{ 0x0305, 0x02, 0 }, { 0x0306, 0x06, 0 }, { 0x0307, 0x40, 0 }, { 0x0308, 0x00, 0 },
++	{ 0x0309, 0x0a, 0 }, { 0x030a, 0x00, 0 }, { 0x030b, 0x02, 0 }, { 0x030c, 0x00, 0 },
++	{ 0x030d, 0x02, 0 }, { 0x030e, 0x03, 0 }, { 0x030f, 0xe8, 0 }, { 0x020e, 0x01, 0 },
++	{ 0x020f, 0x00, 0 }, { 0x0210, 0x01, 0 }, { 0x0211, 0x00, 0 }, { 0x0212, 0x01, 0 },
++	{ 0x0213, 0x00, 0 }, { 0x0214, 0x01, 0 }, { 0x0215, 0x00, 0 },
++};
++
++/* Mode 0: 4992x3744, no binning, line 12000, frame 3770 */
++static const struct karma_reg karma_full_regs[] = {
++	{ 0x030e, 0x03, 0 }, { 0x030f, 0xe8, 0 }, { 0x0340, 0x0e, 0 }, { 0x0341, 0xba, 0 },
++	{ 0x0342, 0x2e, 0 }, { 0x0343, 0xe0, 0 }, { 0x0344, 0x00, 0 }, { 0x0345, 0xc5, 0 },
++	{ 0x0346, 0x00, 0 }, { 0x0347, 0x04, 0 }, { 0x0348, 0x14, 0 }, { 0x0349, 0x44, 0 },
++	{ 0x034a, 0x0e, 0 }, { 0x034b, 0xa3, 0 }, { 0x034c, 0x13, 0 }, { 0x034d, 0x80, 0 },
++	{ 0x034e, 0x0e, 0 }, { 0x034f, 0xa0, 0 }, { 0x0900, 0x00, 0 }, { 0x0901, 0x11, 0 },
++	{ 0x0400, 0x00, 0 }, { 0x0408, 0x00, 0 }, { 0x0409, 0x00, 0 }, { 0x040a, 0x00, 0 },
++	{ 0x040b, 0x00, 0 }, { 0x040c, 0x13, 0 }, { 0x040d, 0x80, 0 }, { 0x040e, 0x0e, 0 },
++	{ 0x040f, 0xa0, 0 }, { 0x0202, 0x0c, 0 }, { 0x0203, 0x00, 0 }, { 0x0204, 0x00, 0 },
++	{ 0x0205, 0x37, 0 },
++};
++
++/* Mode 1: 2496x1872, 2x2 binning, line 4800, frame 3174 (op PLL 1000) */
++static const struct karma_reg karma_bin_regs[] = {
++	{ 0x030e, 0x06, 0 }, { 0x030f, 0x40, 0 }, { 0x0340, 0x0c, 0 }, { 0x0341, 0x66, 0 },
++	{ 0x0342, 0x12, 0 }, { 0x0343, 0xc0, 0 }, { 0x0344, 0x00, 0 }, { 0x0345, 0xc5, 0 },
++	{ 0x0346, 0x00, 0 }, { 0x0347, 0x04, 0 }, { 0x0348, 0x14, 0 }, { 0x0349, 0x44, 0 },
++	{ 0x034a, 0x0e, 0 }, { 0x034b, 0xa3, 0 }, { 0x034c, 0x09, 0 }, { 0x034d, 0xc0, 0 },
++	{ 0x034e, 0x07, 0 }, { 0x034f, 0x50, 0 }, { 0x0900, 0x01, 0 }, { 0x0901, 0x22, 0 },
++	{ 0x0400, 0x00, 0 }, { 0x0408, 0x00, 0 }, { 0x0409, 0x00, 0 }, { 0x040a, 0x00, 0 },
++	{ 0x040b, 0x00, 0 }, { 0x040c, 0x09, 0 }, { 0x040d, 0xc0, 0 }, { 0x040e, 0x07, 0 },
++	{ 0x040f, 0x50, 0 }, { 0x0202, 0x0b, 0 }, { 0x0203, 0xb8, 0 }, { 0x0204, 0x00, 0 },
++	{ 0x0205, 0x37, 0 },
++};
++
++struct karma_mode {
++	unsigned int width;
++	unsigned int height;
++	struct v4l2_rect crop;
++	unsigned int fll_def;
++	unsigned int llp;
++	u32 pixel_rate;
++	u8 link_freq_index;
++	const struct karma_reg *regs;
++	unsigned int num_regs;
++};
++
++#define KARMA_MODE(w, h, l, t, cw, ch, fll, llp_, rate, lf, r) {	\
++	.width = w, .height = h,					\
++	.crop = { .left = l, .top = t, .width = cw, .height = ch },	\
++	.fll_def = fll, .llp = llp_, .pixel_rate = rate,		\
++	.link_freq_index = lf,						\
++	.regs = r, .num_regs = ARRAY_SIZE(r),				\
++}
++
++static const struct karma_mode karma_modes[] = {
++	KARMA_MODE(4992, 3744, 197, 4, 4992, 3744, 3770, 12000,
++		   KARMA_PIXEL_RATE_FULL, 0, karma_full_regs),
++	KARMA_MODE(2496, 1872, 197, 4, 4992, 3744, 3174, 4800,
++		   KARMA_PIXEL_RATE_BINNED, 1, karma_bin_regs),
++};
++
++static const s64 karma_link_freq_menu[] = {
++	KARMA_LINK_FREQ_FULL,
++	KARMA_LINK_FREQ_BIN,
++};
++
++/*
++ * The vendor driver drops two frames after stream-on; exposures and gains are
++ * applied after streaming starts (see karma_enable_streams()) and take up to
++ * two frames to show, so drop a couple more for margin.
++ */
++#define KARMA_SKIP_FRAMES	4
++
++struct karma {
++	struct device *dev;
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++	struct regmap *regmap;
++
++	struct clk *xclk;
++	struct regulator_bulk_data supplies[KARMA_NUM_SUPPLIES];
++
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct v4l2_ctrl *pixel_rate;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *vblank;
++	struct v4l2_ctrl *hblank;
++};
++
++static inline struct karma *to_karma(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct karma, sd);
++}
++
++static const struct karma_mode *karma_find_mode(unsigned int width,
++						unsigned int height)
++{
++	return v4l2_find_nearest_size(karma_modes, ARRAY_SIZE(karma_modes),
++				      width, height, width, height);
++}
++
++static void karma_write_regs(struct karma *karma, const struct karma_reg *regs,
++			     unsigned int num_regs, int *err)
++{
++	unsigned int i;
++
++	for (i = 0; i < num_regs && !*err; i++) {
++		cci_write(karma->regmap, CCI_REG8(regs[i].reg), regs[i].val, err);
++		if (regs[i].delay_ms)
++			msleep(regs[i].delay_ms);
++	}
++}
++
++/* -----------------------------------------------------------------------------
++ * Controls
++ */
++
++static int karma_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct karma *karma = container_of(ctrl->handler, struct karma,
++					   ctrl_handler);
++	const struct v4l2_mbus_framefmt *format;
++	struct v4l2_subdev_state *state;
++	int ret = 0;
++
++	state = v4l2_subdev_get_locked_active_state(&karma->sd);
++	format = v4l2_subdev_state_get_format(state, 0);
++
++	if (ctrl->id == V4L2_CID_VBLANK) {
++		int exposure_max = format->height + ctrl->val -
++				   KARMA_EXPOSURE_OFFSET;
++
++		__v4l2_ctrl_modify_range(karma->exposure,
++					 karma->exposure->minimum,
++					 exposure_max, karma->exposure->step,
++					 min(exposure_max,
++					     KARMA_EXPOSURE_DEFAULT));
++	}
++
++	if (!pm_runtime_get_if_in_use(karma->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_EXPOSURE:
++		cci_write(karma->regmap, KARMA_REG_EXPOSURE, ctrl->val, &ret);
++		break;
++	case V4L2_CID_ANALOGUE_GAIN:
++		cci_write(karma->regmap, KARMA_REG_ANALOG_GAIN, ctrl->val, &ret);
++		break;
++	case V4L2_CID_DIGITAL_GAIN:
++		cci_write(karma->regmap, KARMA_REG_DIG_GAIN_GR, ctrl->val, &ret);
++		cci_write(karma->regmap, KARMA_REG_DIG_GAIN_R, ctrl->val, &ret);
++		cci_write(karma->regmap, KARMA_REG_DIG_GAIN_B, ctrl->val, &ret);
++		cci_write(karma->regmap, KARMA_REG_DIG_GAIN_GB, ctrl->val, &ret);
++		break;
++	case V4L2_CID_VBLANK:
++		cci_write(karma->regmap, KARMA_REG_FRM_LENGTH,
++			  format->height + ctrl->val, &ret);
++		break;
++	case V4L2_CID_HBLANK:
++		/* read only */
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	pm_runtime_put(karma->dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops karma_ctrl_ops = {
++	.s_ctrl = karma_set_ctrl,
++};
++
++static int karma_init_controls(struct karma *karma)
++{
++	const struct karma_mode *mode = &karma_modes[0];
++	struct v4l2_ctrl_handler *hdl = &karma->ctrl_handler;
++	struct v4l2_fwnode_device_properties props;
++	int ret;
++
++	v4l2_ctrl_handler_init(hdl, 10);
++
++	karma->pixel_rate = v4l2_ctrl_new_std(hdl, &karma_ctrl_ops,
++					      V4L2_CID_PIXEL_RATE,
++					      mode->pixel_rate,
++					      mode->pixel_rate, 1,
++					      mode->pixel_rate);
++
++	karma->link_freq = v4l2_ctrl_new_int_menu(hdl, &karma_ctrl_ops,
++						  V4L2_CID_LINK_FREQ,
++						  ARRAY_SIZE(karma_link_freq_menu) - 1,
++						  0, karma_link_freq_menu);
++	if (karma->link_freq)
++		karma->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	karma->vblank = v4l2_ctrl_new_std(hdl, &karma_ctrl_ops,
++					  V4L2_CID_VBLANK, KARMA_VBLANK_MIN,
++					  KARMA_FLL_MAX - mode->height, 1,
++					  mode->fll_def - mode->height);
++
++	karma->hblank = v4l2_ctrl_new_std(hdl, &karma_ctrl_ops,
++					  V4L2_CID_HBLANK,
++					  mode->llp - mode->width,
++					  mode->llp - mode->width, 1,
++					  mode->llp - mode->width);
++	if (karma->hblank)
++		karma->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	karma->exposure = v4l2_ctrl_new_std(hdl, &karma_ctrl_ops,
++					    V4L2_CID_EXPOSURE,
++					    KARMA_EXPOSURE_MIN,
++					    mode->fll_def - KARMA_EXPOSURE_OFFSET,
++					    1, KARMA_EXPOSURE_DEFAULT);
++
++	v4l2_ctrl_new_std(hdl, &karma_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  KARMA_ANA_GAIN_MIN, KARMA_ANA_GAIN_MAX, 1,
++			  KARMA_ANA_GAIN_DEFAULT);
++
++	v4l2_ctrl_new_std(hdl, &karma_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
++			  KARMA_DGTL_GAIN_MIN, KARMA_DGTL_GAIN_MAX, 1,
++			  KARMA_DGTL_GAIN_DEFAULT);
++
++	if (hdl->error) {
++		ret = hdl->error;
++		goto error;
++	}
++
++	ret = v4l2_fwnode_device_parse(karma->dev, &props);
++	if (ret)
++		goto error;
++
++	ret = v4l2_ctrl_new_fwnode_properties(hdl, &karma_ctrl_ops, &props);
++	if (ret)
++		goto error;
++
++	karma->sd.ctrl_handler = hdl;
++
++	return 0;
++
++error:
++	v4l2_ctrl_handler_free(hdl);
++	return ret;
++}
++
++/* -----------------------------------------------------------------------------
++ * Subdev operations
++ */
++
++static int karma_enable_streams(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state, u32 pad,
++				u64 streams_mask)
++{
++	struct karma *karma = to_karma(sd);
++	const struct v4l2_mbus_framefmt *format;
++	const struct karma_mode *mode;
++	int ret;
++
++	format = v4l2_subdev_state_get_format(state, 0);
++	mode = karma_find_mode(format->width, format->height);
++
++	ret = pm_runtime_resume_and_get(karma->dev);
++	if (ret < 0)
++		return ret;
++
++	karma_write_regs(karma, karma_init_regs,
++			 ARRAY_SIZE(karma_init_regs), &ret);
++	karma_write_regs(karma, mode->regs, mode->num_regs, &ret);
++	if (!ret)
++		ret = cci_write(karma->regmap, KARMA_REG_STANDBY_EXIT, 0x20, NULL);
++	if (!ret)
++		ret = cci_write(karma->regmap, KARMA_REG_MODE_SELECT,
++				KARMA_MODE_STREAMING, NULL);
++	if (!ret)
++		ret = __v4l2_ctrl_handler_setup(karma->sd.ctrl_handler);
++	if (ret)
++		goto err_standby;
++
++	return 0;
++
++err_standby:
++	cci_write(karma->regmap, KARMA_REG_MODE_SELECT, KARMA_MODE_STANDBY,
++		  NULL);
++	dev_err(karma->dev, "failed to start streaming: %d\n", ret);
++	pm_runtime_put_autosuspend(karma->dev);
++	return ret;
++}
++
++static int karma_disable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct karma *karma = to_karma(sd);
++	int ret;
++
++	ret = cci_write(karma->regmap, KARMA_REG_MODE_SELECT,
++			KARMA_MODE_STANDBY, NULL);
++	if (ret)
++		dev_err(karma->dev, "failed to stop streaming: %d\n", ret);
++
++	cci_write(karma->regmap, CCI_REG8(0x3316), 0x01, NULL);
++	cci_write(karma->regmap, CCI_REG8(0x3316), 0x00, NULL);
++
++	pm_runtime_put_autosuspend(karma->dev);
++
++	return ret;
++}
++
++static void karma_update_pad_format(const struct karma_mode *mode,
++				    struct v4l2_mbus_framefmt *fmt)
++{
++	fmt->code = MEDIA_BUS_FMT_SGBRG10_1X10;
++	fmt->width = mode->width;
++	fmt->height = mode->height;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_RAW;
++	fmt->ycbcr_enc = V4L2_YCBCR_ENC_601;
++	fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
++}
++
++static int karma_enum_mbus_code(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state,
++				struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index > 0)
++		return -EINVAL;
++
++	code->code = MEDIA_BUS_FMT_SGBRG10_1X10;
++
++	return 0;
++}
++
++static int karma_enum_frame_size(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->index >= ARRAY_SIZE(karma_modes) ||
++	    fse->code != MEDIA_BUS_FMT_SGBRG10_1X10)
++		return -EINVAL;
++
++	fse->min_width = karma_modes[fse->index].width;
++	fse->max_width = fse->min_width;
++	fse->min_height = karma_modes[fse->index].height;
++	fse->max_height = fse->min_height;
++
++	return 0;
++}
++
++static int karma_set_pad_format(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state,
++				struct v4l2_subdev_format *fmt)
++{
++	struct karma *karma = to_karma(sd);
++	const struct karma_mode *mode;
++
++	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
++	    v4l2_subdev_is_streaming(sd))
++		return -EBUSY;
++
++	mode = karma_find_mode(fmt->format.width, fmt->format.height);
++	karma_update_pad_format(mode, &fmt->format);
++	*v4l2_subdev_state_get_format(state, 0) = fmt->format;
++	*v4l2_subdev_state_get_crop(state, 0) = mode->crop;
++
++	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
++		int exposure_max = mode->fll_def - KARMA_EXPOSURE_OFFSET;
++		int hblank = mode->llp - mode->width;
++
++		__v4l2_ctrl_modify_range(karma->vblank, KARMA_VBLANK_MIN,
++					 KARMA_FLL_MAX - mode->height, 1,
++					 mode->fll_def - mode->height);
++		__v4l2_ctrl_s_ctrl(karma->vblank,
++				   mode->fll_def - mode->height);
++		__v4l2_ctrl_modify_range(karma->exposure,
++					 karma->exposure->minimum,
++					 exposure_max, 1,
++					 min(exposure_max,
++					     KARMA_EXPOSURE_DEFAULT));
++		__v4l2_ctrl_modify_range(karma->hblank, hblank, hblank, 1,
++					 hblank);
++		__v4l2_ctrl_modify_range(karma->pixel_rate,
++					 mode->pixel_rate,
++					 mode->pixel_rate, 1,
++					 mode->pixel_rate);
++		__v4l2_ctrl_s_ctrl(karma->link_freq, mode->link_freq_index);
++	}
++
++	return 0;
++}
++
++static int karma_get_selection(struct v4l2_subdev *sd,
++			       struct v4l2_subdev_state *state,
++			       struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++		sel->r = *v4l2_subdev_state_get_crop(state, 0);
++		return 0;
++
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = KARMA_NATIVE_WIDTH;
++		sel->r.height = KARMA_NATIVE_HEIGHT;
++		return 0;
++	}
++
++	return -EINVAL;
++}
++
++static int karma_init_state(struct v4l2_subdev *sd,
++			    struct v4l2_subdev_state *state)
++{
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.format = {
++			.width = karma_modes[0].width,
++			.height = karma_modes[0].height,
++		},
++	};
++
++	karma_update_pad_format(&karma_modes[0], &fmt.format);
++
++	return karma_set_pad_format(sd, state, &fmt);
++}
++
++static int karma_g_skip_frames(struct v4l2_subdev *sd, u32 *frames)
++{
++	*frames = KARMA_SKIP_FRAMES;
++
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops karma_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops karma_pad_ops = {
++	.enum_mbus_code = karma_enum_mbus_code,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = karma_set_pad_format,
++	.get_selection = karma_get_selection,
++	.enum_frame_size = karma_enum_frame_size,
++	.enable_streams = karma_enable_streams,
++	.disable_streams = karma_disable_streams,
++};
++
++static const struct v4l2_subdev_sensor_ops karma_sensor_ops = {
++	.g_skip_frames = karma_g_skip_frames,
++};
++
++static const struct v4l2_subdev_ops karma_subdev_ops = {
++	.video = &karma_video_ops,
++	.pad = &karma_pad_ops,
++	.sensor = &karma_sensor_ops,
++};
++
++static const struct v4l2_subdev_internal_ops karma_internal_ops = {
++	.init_state = karma_init_state,
++};
++
++/* -----------------------------------------------------------------------------
++ * Power management
++ */
++
++static int karma_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct karma *karma = to_karma(sd);
++	int ret;
++
++	ret = regulator_enable(karma->supplies[0].consumer);	/* VIO */
++	if (ret) {
++		dev_err(dev, "failed to enable VIO: %d\n", ret);
++		return ret;
++	}
++	usleep_range(1000, 2000);
++
++	ret = regulator_enable(karma->supplies[1].consumer);	/* VDIG */
++	if (ret) {
++		dev_err(dev, "failed to enable VDIG: %d\n", ret);
++		goto err_vio;
++	}
++	usleep_range(10000, 11000);
++
++	ret = regulator_enable(karma->supplies[2].consumer);	/* VANA */
++	if (ret) {
++		dev_err(dev, "failed to enable VANA: %d\n", ret);
++		goto err_vdig;
++	}
++	usleep_range(2000, 3000);
++
++	ret = clk_prepare_enable(karma->xclk);
++	if (ret) {
++		dev_err(dev, "failed to enable MCLK: %d\n", ret);
++		goto err_vana;
++	}
++	usleep_range(KARMA_BOOT_DELAY_US, KARMA_BOOT_DELAY_US + 1000);
++
++	return 0;
++
++err_vana:
++	regulator_disable(karma->supplies[2].consumer);
++err_vdig:
++	regulator_disable(karma->supplies[1].consumer);
++err_vio:
++	regulator_disable(karma->supplies[0].consumer);
++	return ret;
++}
++
++static int karma_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct karma *karma = to_karma(sd);
++
++	clk_disable_unprepare(karma->xclk);
++	regulator_disable(karma->supplies[2].consumer);	/* VANA */
++	regulator_disable(karma->supplies[1].consumer);	/* VDIG */
++	regulator_disable(karma->supplies[0].consumer);	/* VIO */
++
++	return 0;
++}
++
++/* -----------------------------------------------------------------------------
++ * Probe and remove
++ */
++
++static int karma_check_hwcfg(struct karma *karma)
++{
++	struct v4l2_fwnode_endpoint ep = { .bus_type = V4L2_MBUS_CSI2_DPHY };
++	struct fwnode_handle *endpoint;
++	unsigned long link_freq_bitmap;
++	int ret;
++
++	endpoint = fwnode_graph_get_next_endpoint(dev_fwnode(karma->dev), NULL);
++	if (!endpoint)
++		return dev_err_probe(karma->dev, -EINVAL,
++				     "endpoint node not found\n");
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(endpoint, &ep);
++	fwnode_handle_put(endpoint);
++	if (ret)
++		return dev_err_probe(karma->dev, ret,
++				     "could not parse endpoint\n");
++
++	if (ep.bus.mipi_csi2.num_data_lanes != 4) {
++		ret = dev_err_probe(karma->dev, -EINVAL,
++				    "only four data lanes are supported\n");
++		goto out;
++	}
++
++	ret = v4l2_link_freq_to_bitmap(karma->dev, ep.link_frequencies,
++				       ep.nr_of_link_frequencies,
++				       karma_link_freq_menu,
++				       ARRAY_SIZE(karma_link_freq_menu),
++				       &link_freq_bitmap);
++out:
++	v4l2_fwnode_endpoint_free(&ep);
++	return ret;
++}
++
++static int karma_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct karma *karma;
++	unsigned long rate;
++	unsigned int i;
++	u64 val;
++	int ret;
++
++	karma = devm_kzalloc(dev, sizeof(*karma), GFP_KERNEL);
++	if (!karma)
++		return -ENOMEM;
++
++	karma->dev = dev;
++	v4l2_i2c_subdev_init(&karma->sd, client, &karma_subdev_ops);
++	/*
++	 * libcamera derives the camera sensor model from the subdev entity
++	 * name.  Until libcamera carries a helper for the Karma, advertise
++	 * the closest existing model: IMX214 has the same 64@10-bit black
++	 * pedestal and a similar inverse-linear gain curve, which lets the
++	 * soft ISP AGC/AWB work properly instead of staying at raw gain 55.
++	 */
++	v4l2_i2c_subdev_set_name(&karma->sd, client, "imx214", NULL);
++	karma->sd.internal_ops = &karma_internal_ops;
++
++	ret = karma_check_hwcfg(karma);
++	if (ret)
++		return ret;
++
++	karma->regmap = devm_cci_regmap_init_i2c(client, 16);
++	if (IS_ERR(karma->regmap))
++		return dev_err_probe(dev, PTR_ERR(karma->regmap),
++				     "failed to initialise CCI\n");
++
++	karma->xclk = devm_clk_get(dev, NULL);
++	if (IS_ERR(karma->xclk))
++		return dev_err_probe(dev, PTR_ERR(karma->xclk),
++				     "failed to get the clock\n");
++
++	rate = clk_get_rate(karma->xclk);
++	if (rate != KARMA_EXT_CLK)
++		return dev_err_probe(dev, -EINVAL,
++				     "unsupported clock rate %lu\n", rate);
++
++	for (i = 0; i < KARMA_NUM_SUPPLIES; i++)
++		karma->supplies[i].supply = karma_supply_names[i];
++	ret = devm_regulator_bulk_get(dev, KARMA_NUM_SUPPLIES,
++				      karma->supplies);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get supplies\n");
++
++	ret = karma_power_on(dev);
++	if (ret)
++		return ret;
++
++	/* SMIA++ module model ID: 0x4541 at 0x0000 */
++	ret = cci_read(karma->regmap, CCI_REG16(0x0000), &val, NULL);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to read the module ID\n");
++		goto error_power_off;
++	}
++	if (val != 0x4541) {
++		ret = dev_err_probe(dev, -ENODEV, "unknown module 0x%04llx\n",
++				    val);
++		goto error_power_off;
++	}
++
++	ret = karma_init_controls(karma);
++	if (ret)
++		goto error_power_off;
++
++	karma->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	karma->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	karma->pad.flags = MEDIA_PAD_FL_SOURCE;
++
++	ret = media_entity_pads_init(&karma->sd.entity, 1, &karma->pad);
++	if (ret)
++		goto error_handler_free;
++
++	karma->sd.state_lock = karma->ctrl_handler.lock;
++	ret = v4l2_subdev_init_finalize(&karma->sd);
++	if (ret)
++		goto error_media_entity;
++
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++
++	ret = v4l2_async_register_subdev_sensor(&karma->sd);
++	if (ret) {
++		dev_err_probe(dev, ret, "failed to register the sensor\n");
++		goto error_subdev_cleanup;
++	}
++
++	pm_runtime_set_autosuspend_delay(dev, 1000);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_idle(dev);
++
++	return 0;
++
++error_subdev_cleanup:
++	v4l2_subdev_cleanup(&karma->sd);
++	pm_runtime_disable(dev);
++	pm_runtime_set_suspended(dev);
++error_media_entity:
++	media_entity_cleanup(&karma->sd.entity);
++error_handler_free:
++	v4l2_ctrl_handler_free(&karma->ctrl_handler);
++error_power_off:
++	karma_power_off(dev);
++	return ret;
++}
++
++static void karma_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct karma *karma = to_karma(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&karma->ctrl_handler);
++
++	pm_runtime_disable(&client->dev);
++	if (!pm_runtime_status_suspended(&client->dev)) {
++		karma_power_off(&client->dev);
++		pm_runtime_set_suspended(&client->dev);
++	}
++}
++
++static const struct of_device_id karma_of_match[] = {
++	{ .compatible = "nokia,karma" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, karma_of_match);
++
++static DEFINE_RUNTIME_DEV_PM_OPS(karma_pm_ops, karma_power_off,
++				 karma_power_on, NULL);
++
++static struct i2c_driver karma_i2c_driver = {
++	.driver = {
++		.name = "karma",
++		.of_match_table = karma_of_match,
++		.pm = pm_ptr(&karma_pm_ops),
++	},
++	.probe = karma_probe,
++	.remove = karma_remove,
++};
++module_i2c_driver(karma_i2c_driver);
++
++MODULE_DESCRIPTION("Nokia Karma camera sensor driver");
++MODULE_LICENSE("GPL");

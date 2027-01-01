@@ -1,0 +1,41 @@
+Subject: [PATCH] ASoC: mt6765-mt6357: speaker amplifier fed from the line output
+
+Checked by ear and with a 1 kHz tone recorded by the phone's own microphone.
+
+How tested: Redmi 9A (M2006C3LG), Linux 7.4.0-rc7.
+---
+diff --git a/sound/soc/mediatek/mt6765/mt6765-mt6357.c b/sound/soc/mediatek/mt6765/mt6765-mt6357.c
+index 9217ad62d..a8926518a 100644
+--- a/sound/soc/mediatek/mt6765/mt6765-mt6357.c
++++ b/sound/soc/mediatek/mt6765/mt6765-mt6357.c
+@@ -278,6 +278,17 @@ static const struct snd_soc_dapm_route mt6765_mt6357_tb_routes[] = {
+ 	{"Headphone", NULL, "Headphones"},
+ };
+ 
++/*
++ * Boards whose external speaker amp is fed from the codec line output
++ * (Xiaomi Redmi 9A): "mediatek,speaker-on-lineout".
++ */
++static const struct snd_soc_dapm_route mt6765_mt6357_lineout_routes[] = {
++	{"HDMI Out", NULL, "2ND I2S Playback"},
++	{"DMIC In", NULL, "MICBIAS0"},
++	{"Ext Spk", NULL, "Line out"},
++	{"Headphone", NULL, "Headphones"},
++};
++
+ static int mt6765_mt6357_int_adda_init(struct snd_soc_pcm_runtime *rtd)
+ {
+ 	struct snd_soc_card *card = rtd->card;
+@@ -515,7 +526,11 @@ static int mt6765_mt6357_dev_probe(struct mtk_soc_card_data *soc_card_data, bool
+ 		card->num_controls = ARRAY_SIZE(mt6765_mt6357_controls);
+ 		card->dapm_widgets = mt6765_mt6357_tb_widgets;
+ 		card->num_dapm_widgets = ARRAY_SIZE(mt6765_mt6357_tb_widgets);
+-		if (legacy) {
++		if (legacy && of_property_read_bool(dev->of_node,
++						    "mediatek,speaker-on-lineout")) {
++			card->dapm_routes = mt6765_mt6357_lineout_routes;
++			card->num_dapm_routes = ARRAY_SIZE(mt6765_mt6357_lineout_routes);
++		} else if (legacy) {
+ 			card->dapm_routes = mt6765_mt6357_tb_routes;
+ 			card->num_dapm_routes = ARRAY_SIZE(mt6765_mt6357_tb_routes);
+ 		}

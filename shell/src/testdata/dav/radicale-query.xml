@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='utf-8'?>
+<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><response><href>/test/personal/radicale-1.ics</href><propstat><prop><getetag>"f59df3f22627b80991072c5348fb8c4e68c9f657c5bc982285e9c6389755e6ec"</getetag><C:calendar-data>BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Test//EN
+BEGIN:VEVENT
+UID:radicale-1@example.test
+DTSTART:20261215T090000Z
+DTEND:20261215T100000Z
+DTSTAMP:20261201T090000Z
+SUMMARY:Dentist
+END:VEVENT
+END:VCALENDAR
+</C:calendar-data></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>

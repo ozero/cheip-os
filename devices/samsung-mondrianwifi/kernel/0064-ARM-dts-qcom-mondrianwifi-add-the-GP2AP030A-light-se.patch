@@ -1,0 +1,89 @@
+From ba99349fa000a4bb29db384d24ccb55ddaf2d864 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:48:04 +0100
+Subject: [PATCH 64/64] ARM: dts: qcom: mondrianwifi: add the GP2AP030A light
+ sensor
+
+The ambient light sensor sits on BLSP1 I2C5 at 0x39, interrupt on
+TLMM 74, proximity LED supply switched by TLMM 54. It is register
+compatible with the GP2AP020A00F (same init values as the vendor
+driver). Probed live via a bit-banged bus; the driver binds. The
+SX9500 grip sensor of the vendor DT is not fitted on the Wi-Fi model
+(no ACK at 0x28, and the vendor driver did not probe on stock either).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../qcom-apq8074-samsung-mondrianwifi.dts     | 43 +++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index e618df8c2..76e5e173b 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -148,6 +148,17 @@ event-hall-sensor {
+ 		};
+ 	};
+ 
++	/* Supply of the light sensor's (unused) proximity IR LED. */
++	vreg_als_led: regulator-als-led {
++		compatible = "regulator-fixed";
++		regulator-name = "als_led";
++		gpio = <&tlmm 54 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		pinctrl-0 = <&als_led_pin>;
++		pinctrl-names = "default";
++	};
++
+ 	vibrator {
+ 		compatible = "gpio-vibrator";
+ 		enable-gpios = <&tlmm 27 GPIO_ACTIVE_HIGH>;
+@@ -762,6 +773,24 @@ rmi4-f12@12 {
+ 	};
+ };
+ 
++&blsp1_i2c5 {
++	status = "okay";
++
++	/* GP2AP030A00F; register compatible with the GP2AP020A00F. */
++	light-sensor@39 {
++		compatible = "sharp,gp2ap020a00f";
++		reg = <0x39>;
++
++		interrupts-extended = <&tlmm 74 IRQ_TYPE_EDGE_FALLING>;
++		vled-supply = <&vreg_als_led>;
++
++		pinctrl-0 = <&als_int_pin>;
++		pinctrl-names = "default";
++	};
++
++	/* The SX9500 grip sensor at 0x28 is only fitted on the 3G/LTE models. */
++};
++
+ &blsp1_uart1 {
+ 	status = "okay";
+ };
+@@ -1287,6 +1316,20 @@ lp8556_i2c_pins: lp8556-i2c-state {
+ 		bias-disable;
+ 	};
+ 
++	als_int_pin: als-int-state {
++		pins = "gpio74";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	als_led_pin: als-led-state {
++		pins = "gpio54";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	mag_reset_pin: mag-reset-state {
+ 		pins = "gpio80";
+ 		function = "gpio";
+-- 
+2.56.1
+

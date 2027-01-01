@@ -1,0 +1,37 @@
+From 594eaec817523de66321612a8f04147953f607df Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:24:24 +0100
+Subject: [PATCH] ASoC: wcd9320: stop the jack poll during system sleep
+
+The poll ran on the system workqueue, which is not frozen for suspend. It read the codec after the SLIMbus controller was suspended and its message buffer freed, and the kernel died with a NULL pointer dereference in qcom_slim_ngd_xfer_msg() (s2idle, SM-T320). Use the freezable workqueue.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ sound/soc/codecs/wcd9320/wcd9320.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd9320/wcd9320.c b/sound/soc/codecs/wcd9320/wcd9320.c
+index 10b1f335b..2775b648a 100755
+--- a/sound/soc/codecs/wcd9320/wcd9320.c
++++ b/sound/soc/codecs/wcd9320/wcd9320.c
+@@ -4265,7 +4265,7 @@ static void wcd9320_jack_work(struct work_struct *work)
+ 		}
+ 	}
+ 
+-	schedule_delayed_work(&wcd->jack_work,
++	queue_delayed_work(system_freezable_wq, &wcd->jack_work,
+ 			      msecs_to_jiffies(WCD9320_JACK_POLL_MS));
+ }
+ 
+@@ -4285,7 +4285,7 @@ static int wcd9320_codec_set_jack(struct snd_soc_component *comp,
+ 	snd_soc_component_update_bits(comp, WCD9320_MBHC_INSERT_DETECT, 0x01, 0x01);
+ 
+ 	wcd->jack_present = -1;
+-	schedule_delayed_work(&wcd->jack_work,
++	queue_delayed_work(system_freezable_wq, &wcd->jack_work,
+ 			      msecs_to_jiffies(WCD9320_JACK_POLL_MS));
+ 
+ 	return 0;
+-- 
+2.56.1
+

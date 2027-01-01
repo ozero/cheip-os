@@ -27,11 +27,11 @@ for a change to an app and for a new app.
 | Music and Radio | `shell/ui/audio.slint` | `shell/src/ctl_audio.rs` |
 | Browser | `shell/ui/browser.slint`, `shell/ui/webchrome.slint` | `shell/src/ctl_browser.rs`, `shell/src/ctl_web.rs` |
 | Clock | `shell/ui/clock.slint` | `shell/src/ctl_clock.rs` |
-| Calendar | `shell/ui/apps.slint` (CalendarApp) | `shell/src/controller.rs` (the month, events, reminders), `shell/src/ctl_cal.rs` (.ics files, calendars added by their link), `shell/src/ics.rs` (reading iCalendar) |
+| Calendar | `shell/ui/apps.slint` (CalendarApp) | `shell/src/controller.rs` (the month, events, reminders), `shell/src/ctl_cal.rs` (.ics files, calendars added by their link), `shell/src/ics.rs` (reading and writing iCalendar), CalDAV accounts in `shell/src/dav.rs`, `caldav.rs`, `calsync.rs`, `calcache.rs`, `calview.rs`, `accounts.rs`, `ctl_caldav.rs` |
 | Weather | `shell/ui/weather.slint` | `shell/src/ctl_weather.rs` |
 | Store | `shell/ui/store.slint` | `shell/src/ctl_store.rs` |
 | Detox | `shell/ui/detox.slint` | `shell/src/ctl_detox.rs` |
-| Settings | `shell/ui/settings.slint` | `shell/src/ctl_settings.rs` |
+| Settings | `shell/ui/settings.slint` | `shell/src/ctl_settings.rs`, `shell/src/ctl_accounts.rs` (calendar accounts) |
 | Games (2048, Tower) | `shell/ui/games.slint` | `shell/src/ctl_games.rs` |
 
 ## The rules every app follows

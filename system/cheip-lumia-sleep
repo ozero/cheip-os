@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Sleep with the screen off on the Lumias of the 735's family: on or off.
+
+    cheip-lumia-sleep on|off|status      (root)
+
+The sleep itself is ozero's cheip-sleep for the Lumia 636, the same processor.
+Off unless asked for: it has not been measured on the 735 yet. "on" does two
+things, "off" undoes both:
+
+  - the boot framebuffer leaves the display's power domain in the device tree
+    of the boot partition. The kernel switches that domain off in every sleep
+    and the screen would stay black. Needs a restart. The bytes are changed
+    in place (a no-op over the property), never through dtc: a tree that went
+    through dts and back starts the phone on one core
+  - cheip-sleep goes where the shell looks for it
+"""
+import glob
+import os
+import struct
+import sys
+
+HELPER = "/usr/libexec/cheip/cheip-sleep"
+OURS = "/usr/share/cheip/cheip-sleep-lumia"
+TREES = ("qcom-msm8926-microsoft-", "qcom-msm8226-microsoft-")
+
+
+def without_domain(blob):
+    """The tree with no power-domains in /chosen/framebuffer@*, and how many
+    were there"""
+    if struct.unpack(">I", blob[:4])[0] != 0xD00DFEED:
+        raise ValueError("not a device tree")
+    out = bytearray(blob)
+    at, names = struct.unpack(">II", blob[8:16])
+    path, gone = [], 0
+    while True:
+        tag = struct.unpack(">I", blob[at:at + 4])[0]
+        at += 4
+        if tag == 1:  # a node begins
+            end = blob.index(b"\0", at)
+            path.append(blob[at:end].decode())
+            at = (end + 4) & ~3
+        elif tag == 2:  # it ends
+            path.pop()
+        elif tag == 3:  # a property
+            size, name = struct.unpack(">II", blob[at:at + 8])
+            end = (at + 8 + size + 3) & ~3
+            text = blob[names + name:blob.index(b"\0", names + name)]
+            if text == b"power-domains" and len(path) == 3 and path[1] == "chosen" and path[2].startswith("framebuffer@"):
+                for w in range(at - 4, end, 4):
+                    out[w:w + 4] = b"\0\0\0\4"
+                gone += 1
+            at = end
+        elif tag == 4:
+            pass
+        elif tag == 9:
+            return bytes(out), gone
+        else:
+            raise ValueError("unreadable device tree")
+
+
+def tree():
+    """The tree this phone starts with, from extlinux.conf"""
+    for conf in glob.glob("/boot/extlinux/extlinux.conf"):
+        for line in open(conf):
+            w = line.split()
+            if len(w) == 2 and w[0] == "fdt":
+                f = os.path.join("/boot", w[1].lstrip("/"))
+                if os.path.basename(f).startswith(TREES) and os.path.isfile(f):
+                    return f
+    return None
+
+
+def write(path, data):
+    """Whole or not at all: this file starts the phone"""
+    part = path + ".new"
+    with open(part, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    if open(part, "rb").read() != data:
+        os.remove(part)
+        raise OSError("the boot partition did not take the file")
+    os.replace(part, path)
+    os.sync()
+
+
+def main(what):
+    f = tree()
+    if not f:
+        sys.exit("not a Lumia of this family")
+    keep = "/var/lib/cheip/before-sleep.dtb"
+    if what == "on":
+        old = open(f, "rb").read()
+        new, gone = without_domain(old)
+        if gone:
+            write(keep, old)
+            write(f, new)
+        if not os.path.lexists(HELPER):
+            os.symlink(OURS, HELPER)
+        print("on, after a restart" if gone else "on")
+    elif what == "off":
+        if os.path.islink(HELPER) and os.readlink(HELPER) == OURS:
+            os.remove(HELPER)
+        # only if the tree is still the one changed here
+        if os.path.exists(keep):
+            old = open(keep, "rb").read()
+            if without_domain(old)[0] == open(f, "rb").read():
+                write(f, old)
+            os.remove(keep)
+        print("off")
+    else:
+        print("on" if os.path.lexists(HELPER) else "off")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in ("on", "off", "status"):
+        sys.exit("usage: cheip-lumia-sleep on|off|status")
+    main(sys.argv[1])

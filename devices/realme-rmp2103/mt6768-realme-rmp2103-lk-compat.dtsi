@@ -1,0 +1,182 @@
+/* GENERADO por tools/gen-lk-compat-dtsi.py: no editar a mano.
+ * Etiquetas del overlay dtbo que lk exige en /__symbols__: 44.
+ */
+
+/ {
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+	};
+
+	/* lk lee los LEDs y el brillo de /odm */
+	lk_odm: odm { };
+
+	/* lk lee gpio_init_default de /gpio@10005000 */
+	lk_gpio: gpio@10005000 {
+		reg = <0 0x10005000 0 0x1000>;
+	};
+
+	mtk-lk-sink {
+		/* fuerza a dtc a dar phandle a cada nodo destino */
+		lk-phandle-anchors = <&lk_reserved_memory
+			&lk_chosen
+			&lk_odm
+			&lk_pio
+			&lk_i2c2
+			&lk_smartpainfo
+			&lk_i2c6
+			&lk_i2c7
+			&lk_accdet
+			&lk_consys
+			&lk_irtx_pwm
+			&lk_mtkfb
+			&lk_lk_charger
+			&lk_charger
+			&lk_auxadc
+			&lk_bat_gm30
+			&lk_md_auxadc
+			&lk_pmic_clock_buffer_ctrl
+			&lk_i2c0
+			&lk_i2c1
+			&lk_i2c3
+			&lk_i2c4
+			&lk_i2c5
+			&lk_i2c8
+			&lk_gpio_usage_mapping
+			&lk_gpio
+			&lk_touch
+			&lk_goodix_fp
+			&lk_smart_pa
+			&lk_tcpc_pd
+			&lk_dsi_te
+			&lk_main_pmic
+			&lk_md1_sim1_hot_plug_eint
+			&lk_md1_sim2_hot_plug_eint
+			&lk_mt_pmic_vcama1_ldo_reg
+			&lk_mt_pmic_vcama2_ldo_reg
+			&lk_mt_pmic_vsim1_ldo_reg
+			&lk_mt_pmic_vsim2_ldo_reg
+			&lk_mt_pmic_vcamd_ldo_reg
+			&lk_mt_pmic_vcamio_ldo_reg
+			&lk_mt_pmic_vldo28_ldo_reg
+			&lk_kd_camera_hw1
+			&lk_keypad
+			&lk_spi2>;
+		lk_reserved_memory: reserved-memory { };
+		lk_pio: pio { };
+		lk_i2c2: i2c2 {
+			id = <2>;
+		};
+		lk_smartpainfo: smartpainfo { };
+		lk_i2c6: i2c6 {
+			id = <6>;
+		};
+		lk_i2c7: i2c7 {
+			id = <7>;
+		};
+		lk_accdet: accdet { };
+		lk_consys: consys { };
+		lk_irtx_pwm: irtx-pwm { };
+		lk_mtkfb: mtkfb { };
+		lk_lk_charger: lk-charger { };
+		lk_charger: charger { };
+		lk_auxadc: auxadc { };
+		lk_bat_gm30: bat-gm30 { };
+		lk_md_auxadc: md-auxadc { };
+		lk_pmic_clock_buffer_ctrl: pmic-clock-buffer-ctrl { };
+		lk_i2c0: i2c0 {
+			id = <0>;
+		};
+		lk_i2c1: i2c1 {
+			id = <1>;
+		};
+		lk_i2c3: i2c3 {
+			id = <3>;
+		};
+		lk_i2c4: i2c4 {
+			id = <4>;
+		};
+		lk_i2c5: i2c5 {
+			id = <5>;
+		};
+		lk_i2c8: i2c8 {
+			id = <8>;
+		};
+		lk_gpio_usage_mapping: gpio-usage-mapping { };
+		lk_touch: touch { };
+		lk_goodix_fp: goodix-fp { };
+		lk_smart_pa: smart-pa { };
+		lk_tcpc_pd: tcpc-pd { };
+		lk_dsi_te: dsi-te { };
+		lk_main_pmic: main-pmic { };
+		lk_md1_sim1_hot_plug_eint: md1-sim1-hot-plug-eint { };
+		lk_md1_sim2_hot_plug_eint: md1-sim2-hot-plug-eint { };
+		lk_mt_pmic_vcama1_ldo_reg: mt-pmic-vcama1-ldo-reg { };
+		lk_mt_pmic_vcama2_ldo_reg: mt-pmic-vcama2-ldo-reg { };
+		lk_mt_pmic_vsim1_ldo_reg: mt-pmic-vsim1-ldo-reg { };
+		lk_mt_pmic_vsim2_ldo_reg: mt-pmic-vsim2-ldo-reg { };
+		lk_mt_pmic_vcamd_ldo_reg: mt-pmic-vcamd-ldo-reg { };
+		lk_mt_pmic_vcamio_ldo_reg: mt-pmic-vcamio-ldo-reg { };
+		lk_mt_pmic_vldo28_ldo_reg: mt-pmic-vldo28-ldo-reg { };
+		lk_kd_camera_hw1: kd-camera-hw1 { };
+		lk_keypad: keypad { };
+		lk_spi2: spi2 { };
+	};
+
+	/* lk exige por compatible un nodo "mediatek,scp" (platform_fdt_scp);
+	 * mainline no tiene driver para el. status disabled: lk no carga el
+	 * firmware del SCP. */
+	scp@10500000 {
+		compatible = "mediatek,scp";
+		status = "disabled";
+		scp_sramSize = <0x80000>;
+		reg = <0 0x10500000 0 0x80000>;
+	};
+
+	__symbols__ {
+		reserved_memory = "/mtk-lk-sink/reserved-memory";
+		chosen = "/chosen";
+		odm = "/odm";
+		pio = "/mtk-lk-sink/pio";
+		i2c2 = "/mtk-lk-sink/i2c2";
+		smartpainfo = "/mtk-lk-sink/smartpainfo";
+		i2c6 = "/mtk-lk-sink/i2c6";
+		i2c7 = "/mtk-lk-sink/i2c7";
+		accdet = "/mtk-lk-sink/accdet";
+		consys = "/mtk-lk-sink/consys";
+		irtx_pwm = "/mtk-lk-sink/irtx-pwm";
+		mtkfb = "/mtk-lk-sink/mtkfb";
+		lk_charger = "/mtk-lk-sink/lk-charger";
+		charger = "/mtk-lk-sink/charger";
+		auxadc = "/mtk-lk-sink/auxadc";
+		bat_gm30 = "/mtk-lk-sink/bat-gm30";
+		md_auxadc = "/mtk-lk-sink/md-auxadc";
+		pmic_clock_buffer_ctrl = "/mtk-lk-sink/pmic-clock-buffer-ctrl";
+		i2c0 = "/mtk-lk-sink/i2c0";
+		i2c1 = "/mtk-lk-sink/i2c1";
+		i2c3 = "/mtk-lk-sink/i2c3";
+		i2c4 = "/mtk-lk-sink/i2c4";
+		i2c5 = "/mtk-lk-sink/i2c5";
+		i2c8 = "/mtk-lk-sink/i2c8";
+		gpio_usage_mapping = "/mtk-lk-sink/gpio-usage-mapping";
+		gpio = "/gpio@10005000";
+		touch = "/mtk-lk-sink/touch";
+		goodix_fp = "/mtk-lk-sink/goodix-fp";
+		smart_pa = "/mtk-lk-sink/smart-pa";
+		tcpc_pd = "/mtk-lk-sink/tcpc-pd";
+		dsi_te = "/mtk-lk-sink/dsi-te";
+		main_pmic = "/mtk-lk-sink/main-pmic";
+		md1_sim1_hot_plug_eint = "/mtk-lk-sink/md1-sim1-hot-plug-eint";
+		md1_sim2_hot_plug_eint = "/mtk-lk-sink/md1-sim2-hot-plug-eint";
+		mt_pmic_vcama1_ldo_reg = "/mtk-lk-sink/mt-pmic-vcama1-ldo-reg";
+		mt_pmic_vcama2_ldo_reg = "/mtk-lk-sink/mt-pmic-vcama2-ldo-reg";
+		mt_pmic_vsim1_ldo_reg = "/mtk-lk-sink/mt-pmic-vsim1-ldo-reg";
+		mt_pmic_vsim2_ldo_reg = "/mtk-lk-sink/mt-pmic-vsim2-ldo-reg";
+		mt_pmic_vcamd_ldo_reg = "/mtk-lk-sink/mt-pmic-vcamd-ldo-reg";
+		mt_pmic_vcamio_ldo_reg = "/mtk-lk-sink/mt-pmic-vcamio-ldo-reg";
+		mt_pmic_vldo28_ldo_reg = "/mtk-lk-sink/mt-pmic-vldo28-ldo-reg";
+		kd_camera_hw1 = "/mtk-lk-sink/kd-camera-hw1";
+		keypad = "/mtk-lk-sink/keypad";
+		spi2 = "/mtk-lk-sink/spi2";
+	};
+};

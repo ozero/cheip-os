@@ -1,0 +1,39 @@
+From 1fc88f4a7f2c682e988533bb7f9773f6feb68b20 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:26:12 +0000
+Subject: [PATCH 82/83] WIP: arm64: do not offer CPU hotplug on Exynos 8895
+
+---
+ arch/arm64/kernel/setup.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+index a707deba6..0914964fc 100644
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -27,6 +27,7 @@
+ #include <linux/panic_notifier.h>
+ #include <linux/proc_fs.h>
+ #include <linux/memblock.h>
++#include <linux/of.h>
+ #include <linux/of_fdt.h>
+ #include <linux/efi.h>
+ #include <linux/psci.h>
+@@ -388,6 +389,14 @@ static inline bool cpu_can_disable(unsigned int cpu)
+ 
+ bool arch_cpu_is_hotpluggable(int num)
+ {
++	/*
++	 * Exynos 8895 (dream): the firmware does not bring a core back after
++	 * CPU_OFF ("CPUn: failed to come online"), it stays lost until the
++	 * next reset. Offer no "online" file, so that nothing can try.
++	 */
++	if (of_machine_is_compatible("samsung,exynos8895"))
++		return false;
++
+ 	return cpu_can_disable(num);
+ }
+ 
+-- 
+2.39.5
+

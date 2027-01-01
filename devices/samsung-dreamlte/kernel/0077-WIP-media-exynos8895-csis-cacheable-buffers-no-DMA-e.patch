@@ -1,0 +1,108 @@
+From 16faf971334ad9ef7b7ed4ebc4c4d674a4f0217a Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:06:35 +0000
+Subject: [PATCH 77/81] WIP: media: exynos8895-csis: cacheable buffers; no DMA
+ error noise on stream off
+
+The software ISP reads every frame with the CPU: MMAP buffers get
+non-coherent memory even when userspace does not ask (vb2 syncs on
+queue/dequeue, dma-buf users bracket with DMA_BUF_IOCTL_SYNC). The rear
+camera through libcamera: 4.3 s -> 1.1 s of CPU for 150 frames.
+Stop counting as streaming before the sensor stops: it cuts the frame in
+flight, and the DMA error that follows is expected.
+---
+ .../samsung/exynos8895-csis/exynos8895-csis.c | 43 +++++++++++++++----
+ 1 file changed, 34 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+index ca6ea5310..3aeb7cd9e 100644
+--- a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
++++ b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+@@ -317,16 +317,17 @@ static irqreturn_t csis_irq(int irq, void *data)
+ 	csis_write(c, CSIS_INT_SRC0, src0);
+ 	csis_write(c, CSIS_DMA_INT_SRC, dsrc);
+ 
+-	if (src0 & INT_ERR_MASK)
+-		dev_dbg_ratelimited(c->dev, "CSIS errors %#x\n", src0 & INT_ERR_MASK);
+-	if (dsrc & DMA_INT_ERROR)
+-		dev_warn_ratelimited(c->dev, "DMA error %#x\n",
+-				     csis_read(c, CSIS_DMA_ERR_CODE));
+-
+ 	spin_lock(&c->slock);
++	/* the sensor stops mid-frame on stream off: an error then is expected */
+ 	if (!c->streaming)
+ 		goto out;
+ 
++	if (src0 & INT_ERR_MASK)
++		dev_dbg_ratelimited(c->dev, "CSIS errors %#x\n", src0 & INT_ERR_MASK);
++	if (dsrc & DMA_INT_ERROR)
++		dev_warn_ratelimited(c->dev, "DMA error %#x (frame %u)\n",
++				     csis_read(c, CSIS_DMA_ERR_CODE), c->sequence);
++
+ 	if (dsrc & DMA_INT_FRM_START0) {
+ 		/*
+ 		 * The DMA has latched the address set before this frame:
+@@ -479,10 +480,10 @@ static void csis_stop_streaming(struct vb2_queue *q)
+ 	struct csis *c = vb2_get_drv_priv(q);
+ 	unsigned long flags;
+ 
+-	v4l2_subdev_disable_streams(c->sensor, c->sensor_pad->index, BIT(0));
+ 	spin_lock_irqsave(&c->slock, flags);
+ 	c->streaming = false;
+ 	spin_unlock_irqrestore(&c->slock, flags);
++	v4l2_subdev_disable_streams(c->sensor, c->sensor_pad->index, BIT(0));
+ 	csis_hw_stop(c);
+ 	csis_phy_on(c, false);
+ 	pm_runtime_put(c->dev);
+@@ -576,6 +577,29 @@ static int csis_enum_framesizes(struct file *f, void *p, struct v4l2_frmsizeenum
+ 	return 0;
+ }
+ 
++/*
++ * Frames are read by the CPU (software ISP: statistics, debayering): give
++ * MMAP buffers cacheable (non-coherent) memory even when userspace does not
++ * ask for it. vb2 syncs the caches when a buffer is queued and dequeued,
++ * dma-buf users (libcamera) bracket their accesses with DMA_BUF_IOCTL_SYNC.
++ * Uncached, the CPU reads them several times slower.
++ */
++static int csis_reqbufs(struct file *file, void *priv,
++			struct v4l2_requestbuffers *p)
++{
++	if (p->memory == V4L2_MEMORY_MMAP)
++		p->flags |= V4L2_MEMORY_FLAG_NON_COHERENT;
++	return vb2_ioctl_reqbufs(file, priv, p);
++}
++
++static int csis_create_bufs(struct file *file, void *priv,
++			    struct v4l2_create_buffers *p)
++{
++	if (p->memory == V4L2_MEMORY_MMAP)
++		p->flags |= V4L2_MEMORY_FLAG_NON_COHERENT;
++	return vb2_ioctl_create_bufs(file, priv, p);
++}
++
+ static const struct v4l2_ioctl_ops csis_ioctl_ops = {
+ 	.vidioc_querycap = csis_querycap,
+ 	.vidioc_enum_fmt_vid_cap = csis_enum_fmt,
+@@ -583,8 +607,8 @@ static const struct v4l2_ioctl_ops csis_ioctl_ops = {
+ 	.vidioc_try_fmt_vid_cap = csis_try_fmt,
+ 	.vidioc_s_fmt_vid_cap = csis_s_fmt,
+ 	.vidioc_enum_framesizes = csis_enum_framesizes,
+-	.vidioc_reqbufs = vb2_ioctl_reqbufs,
+-	.vidioc_create_bufs = vb2_ioctl_create_bufs,
++	.vidioc_reqbufs = csis_reqbufs,
++	.vidioc_create_bufs = csis_create_bufs,
+ 	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
+ 	.vidioc_querybuf = vb2_ioctl_querybuf,
+ 	.vidioc_qbuf = vb2_ioctl_qbuf,
+@@ -886,6 +910,7 @@ static int csis_probe(struct platform_device *pdev)
+ 	csis_fill_pix(&c->pix, V4L2_PIX_FMT_SGRBG10, 1632, 1224);
+ 	c->queue.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+ 	c->queue.io_modes = VB2_MMAP | VB2_DMABUF;
++	c->queue.allow_cache_hints = 1;
+ 	c->queue.drv_priv = c;
+ 	c->queue.buf_struct_size = sizeof(struct csis_buffer);
+ 	c->queue.ops = &csis_vb2_ops;
+-- 
+2.39.5
+

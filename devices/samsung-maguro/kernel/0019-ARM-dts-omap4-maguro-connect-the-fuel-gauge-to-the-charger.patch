@@ -1,0 +1,28 @@
+From: cheip port <noreply@cheipstudio.org>
+Subject: [PATCH] ARM: dts: omap4: maguro: connect the fuel gauge to the charger
+
+---
+diff --git a/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts b/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
+index 547379a..d6142ed 100644
+--- a/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
++++ b/arch/arm/boot/dts/ti/omap/omap4-samsung-maguro.dts
+@@ -189,7 +189,7 @@
+ 	 * held by the GPIO hogs below until a proper charger driver exists.
+ 	 * TA_NCONNECTED = GPIO 142, CHARGING_N = GPIO 83.
+ 	 */
+-	charger {
++	gpio_charger: charger {
+ 		compatible = "gpio-charger";
+ 		charger-type = "usb-sdp";
+ 		gpios = <&gpio5 14 GPIO_ACTIVE_LOW>;
+@@ -526,6 +526,10 @@
+ 	fuelgauge@36 {
+ 		compatible = "maxim,max17040";
+ 		reg = <0x36>;
++		power-supplies = <&gpio_charger>;
++		/* as the vendor: no reset at boot, full from 4.15 V */
++		maxim,skip-reset;
++		maxim,full-voltage-microvolt = <4150000>;
+ 	};
+ 
+ 	gyroscope@68 {

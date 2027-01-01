@@ -1,0 +1,78 @@
+From bb576936a49c2cb188a309099dd5feefd3eb612b Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 08:21:30 +0000
+Subject: [PATCH 6/8] Input: zinitix - power the controller off again when
+ start fails
+
+zinitix_start() returned with the supplies still enabled when the
+power-on sequence or the touch init failed. Every failed open() (KWin
+reopens the device) leaked one enable, so the supply was never switched
+off again and a ZTW522 that failed once ("Failed to unlock ZTW522",
+-ETIMEDOUT) stayed wedged until the next reboot; rebinding the driver
+did not help either.
+
+Disable the supplies on failure and retry once after a real power cycle.
+---
+ drivers/input/touchscreen/zinitix.c | 32 ++++++++++++++++++++++++++---
+ 1 file changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/input/touchscreen/zinitix.c b/drivers/input/touchscreen/zinitix.c
+index d434bcc80..f1b897ae7 100644
+--- a/drivers/input/touchscreen/zinitix.c
++++ b/drivers/input/touchscreen/zinitix.c
+@@ -803,7 +803,7 @@ static irqreturn_t zinitix_ts_irq_handler(int irq, void *bt541_handler)
+ 	return IRQ_HANDLED;
+ }
+ 
+-static int zinitix_start(struct bt541_ts_data *bt541)
++static int zinitix_power_up(struct bt541_ts_data *bt541)
+ {
+ 	int error;
+ 
+@@ -824,7 +824,7 @@ static int zinitix_start(struct bt541_ts_data *bt541)
+ 	if (error) {
+ 		dev_err(&bt541->client->dev,
+ 			"Error while sending power-on sequence: %d\n", error);
+-		return error;
++		goto err_disable;
+ 	}
+ 
+ 	if (bt541->ztw522)
+@@ -834,7 +834,33 @@ static int zinitix_start(struct bt541_ts_data *bt541)
+ 	if (error) {
+ 		dev_err(&bt541->client->dev,
+ 			"Error while configuring touch IC\n");
+-		return error;
++		goto err_disable;
++	}
++
++	return 0;
++
++err_disable:
++	/*
++	 * Drop our enable again. Returning with the supplies still enabled
++	 * leaked one enable per failed open(), so the controller was never
++	 * powered off again and stayed wedged until the next reboot.
++	 */
++	regulator_bulk_disable(ARRAY_SIZE(bt541->supplies), bt541->supplies);
++	return error;
++}
++
++static int zinitix_start(struct bt541_ts_data *bt541)
++{
++	int error;
++
++	error = zinitix_power_up(bt541);
++	if (error) {
++		/* one more go after a real power cycle (a supply left off for a while) */
++		msleep(100);
++		dev_info(&bt541->client->dev, "retrying after a power cycle\n");
++		error = zinitix_power_up(bt541);
++		if (error)
++			return error;
+ 	}
+ 
+ 	enable_irq(bt541->client->irq);
+-- 
+2.39.5
+

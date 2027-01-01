@@ -1,0 +1,8 @@
+# Qualcomm Sensor Manager (ADSP) accelerometer: 80-iio-sensor-proxy.rules
+# already selects iio-buffer-accel from scan_elements.
+# The SMGR output has the phone's axes turned by 90 degrees (x = -y, y = +x,
+# z = +z) and the Z sign is opposite to IIO's (lying face up reads -g on Z).
+# Flip both X/Y signs (Z already corrected) so horizontal is not inverted:
+#   upright portrait -> bottom-up (display 0), charging port right ->
+#   right-up (90), charging port left -> left-up (270), flat -> face-up.
+SUBSYSTEM=="iio", ATTR{name}=="qcom-smgr-accel", ENV{ACCEL_MOUNT_MATRIX}="0, -1, 0; -1, 0, 0; 0, 0, -1"

@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Shapes } from "shapes.slint";
-import { Sys, AppEntry, Style, Shell, AppOpts, DetoxG } from "data.slint";
+import { Sys, AppEntry, Style, Shell, AppOpts, DetoxG, Audio } from "data.slint";
 import { Kbd } from "kbd.slint";
 
 export { Icons, Shapes }
@@ -141,7 +141,12 @@ export component StatusBar inherits Rectangle {
     in property <bool> notifs: true;
     // the battery percentage beside the icon (quick settings only)
     in property <bool> pct: false;
-    property <int> max-icons: Sys.notch-width > 0px ? 2 : 4;
+    // both come and go by degrees while the quick settings are pulled
+    in property <float> time-a: 1;
+    in property <float> pct-a: root.pct ? 1 : 0;
+    // something plays (Music, Radio or an app): a note, its card is in the shade
+    property <bool> note: Audio.active && Audio.playing;
+    property <int> max-icons: (Sys.notch-width > 0px ? 2 : 4) - (root.note ? 1 : 0);
     height: 28px;
     if root.system || !Shell.app-open: HorizontalLayout {
         width: root.width; height: root.height;
@@ -150,7 +155,7 @@ export component StatusBar inherits Rectangle {
         spacing: Sys.notch-width > 0px ? 4px : 6px;
         if root.show-time: Text {
             text: Sys.time;
-            color: root.fg;
+            color: root.fg.with-alpha(root.time-a);
             font-family: Theme.body;
             font-size: 13px;
             font-weight: 600;
@@ -162,6 +167,7 @@ export component StatusBar inherits Rectangle {
         if root.notifs: HorizontalLayout {
             padding-left: 4px; spacing: 5px;
             horizontal-stretch: 0;
+            if root.note: Icon { d: Icons.music-f; size: 14px; tint: root.fg; y: 7px; }
             for g[i] in Sys.notif-icons: Icon { visible: i < root.max-icons; width: i < root.max-icons ? 14px : 0px; d: g; size: 14px; tint: root.fg; y: 7px; }
             if Sys.notif-icons.length > root.max-icons: Rectangle { width: 4px; height: 4px; border-radius: 2px; background: root.fg; y: 12px; }
         }
@@ -184,10 +190,17 @@ export component StatusBar inherits Rectangle {
                 }
             }
         }
-        if Sys.has-battery && root.pct: Text {
-            text: Sys.battery + "%"; color: root.fg; font-family: Theme.body; font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 0;
+        if Sys.has-battery: HorizontalLayout {
+            spacing: 0px; horizontal-stretch: 0;
+            if root.pct-a > 0: Rectangle {
+                width: (pct-t.preferred-width + 6px) * root.pct-a; clip: true;
+                pct-t := Text {
+                    x: 0px; width: self.preferred-width; height: parent.height;
+                    text: Sys.battery + "%"; color: root.fg.with-alpha(root.pct-a); font-family: Theme.body; font-size: 13px; font-weight: 600; vertical-alignment: center;
+                }
+            }
+            Battery { y: (28px - self.height) / 2; fg: root.fg; }
         }
-        if Sys.has-battery: Battery { y: (28px - self.height) / 2; fg: root.fg; }
     }
 }
 
@@ -397,6 +410,7 @@ export component Field inherits Rectangle {
     callback edited(string);
     // Plain letters only: no Japanese typing here
     in property <bool> latin: root.kind != InputType.text;
+    out property <bool> has-focus: input.has-focus;
     // Password fields: the eye button shows the text in clear
     property <bool> secret: root.kind == InputType.password;
     property <bool> reveal: false;
@@ -466,6 +480,7 @@ export component Field inherits Rectangle {
     }
     public function clear() { input.text = ""; }
     public function focus-it() { input.focus(); }
+    public function leave() { input.clear-focus(); }
     public function select-all-text() { input.select-all(); }
 }
 

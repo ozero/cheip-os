@@ -1,0 +1,109 @@
+Subject: [PATCH] freedreno/a3xx: split draws with more than 255 instances
+
+CP_DRAW_INDX has 8 bits for the number of instances and fd_draw() takes a
+uint8_t, so a bigger draw only gets count % 256 instances. Firefox (WebRender)
+draws each glyph as an instance: on an a330 text is missing from every tile
+with more than 256 glyphs.
+
+Split the draw. VFD_INSTANCEID_OFFSET takes care of gl_InstanceID, but not of
+the attribute fetch, so move the address of the instanced buffers too.
+
+Tested on a330 (msm8974) with WebGL 2: 1..1000 instances, arrays and elements,
+gl_InstanceID, and divisors 1 and 3.
+---
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_draw.c
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_draw.c
+@@ -33,6 +33,26 @@
+    return (uint32_t)ret;
+ }
+ 
++#define MAX_INSTANCES 255
++
++/* The step rate counts from the start of each part, so a part that starts
++ * halfway through a step must end with that step.
++ */
++static unsigned
++next_instance_count(const struct fd3_emit *emit, unsigned done, unsigned left)
++{
++   const struct fd_vertex_stateobj *vtx = emit->vtx->vtx;
++   unsigned count = MIN2(left, MAX_INSTANCES);
++
++   for (unsigned i = 0; i < vtx->num_elements; i++) {
++      unsigned divisor = vtx->pipe[i].instance_divisor;
++      if (divisor && done % divisor)
++         count = MIN2(count, divisor - done % divisor);
++   }
++
++   return count;
++}
++
+ static void
+ draw_impl(struct fd_context *ctx, struct fd_ringbuffer *ring,
+           struct fd3_emit *emit, unsigned index_offset) assert_dt
+@@ -72,9 +92,37 @@
+        fd3_emit_get_vp(emit)->writes_psize && (info->mode == MESA_PRIM_POINTS))
+       primtype = DI_PT_POINTLIST_PSIZE;
+ 
+-   fd_draw_emit(ctx->batch, ring, primtype,
+-                emit->binning_pass ? IGNORE_VISIBILITY : USE_VISIBILITY, info,
+-                emit->draw, index_offset);
++   /* CP_DRAW_INDX has only 8 bits for the number of instances, so bigger
++    * draws have to be split.
++    */
++   if (info->instance_count <= MAX_INSTANCES) {
++      fd_draw_emit(ctx->batch, ring, primtype,
++                   emit->binning_pass ? IGNORE_VISIBILITY : USE_VISIBILITY,
++                   info, emit->draw, index_offset);
++      return;
++   }
++
++   struct pipe_draw_info part = *info;
++   for (unsigned done = 0; done < info->instance_count;
++        done += part.instance_count) {
++      part.instance_count =
++         next_instance_count(emit, done, info->instance_count - done);
++
++      if (done) {
++         emit->instance_offset = done;
++         fd3_emit_vertex_bufs(ring, emit);
++         OUT_PKT0(ring, REG_A3XX_VFD_INSTANCEID_OFFSET, 1);
++         OUT_RING(ring, info->start_instance + done);
++      }
++
++      fd_draw_emit(ctx->batch, ring, primtype,
++                   emit->binning_pass ? IGNORE_VISIBILITY : USE_VISIBILITY,
++                   &part, emit->draw, index_offset);
++   }
++
++   /* the next draw may reuse the vertex buffer state */
++   emit->instance_offset = 0;
++   fd3_emit_vertex_bufs(ring, emit);
+ }
+ 
+ static bool
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_emit.c
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_emit.c
+@@ -425,6 +425,11 @@
+ 
+          assert(fmt != VFMT_NONE);
+ 
++         /* VFD_INSTANCEID_OFFSET does not apply to the fetch */
++         if (elem->instance_divisor)
++            off += emit->instance_offset / elem->instance_divisor *
++                   elem->src_stride;
++
+          OUT_PKT0(ring, REG_A3XX_VFD_FETCH(j), 2);
+          OUT_RING(ring, A3XX_VFD_FETCH_INSTR_0_FETCHSIZE(fs - 1) |
+                            A3XX_VFD_FETCH_INSTR_0_BUFSTRIDE(elem->src_stride) |
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_emit.h
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_emit.h
+@@ -55,6 +55,9 @@
+    bool rasterflat;
+    bool skip_consts;
+ 
++   /* instances already drawn, when a draw is split (see draw_impl()) */
++   unsigned instance_offset;
++
+    /* cached to avoid repeated lookups of same variants: */
+    const struct ir3_shader_variant *vs, *fs;
+ };

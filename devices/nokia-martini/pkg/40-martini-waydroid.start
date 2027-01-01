@@ -1,0 +1,260 @@
+#!/bin/sh
+# Lumia 930: keep Waydroid in single-window mode and give Android sound a
+# working ALSA output.
+#
+# Single window: in multi-window mode Waydroid puts the Android IME
+# (keyboard) in a separate toplevel window and video layers in a separate
+# surface, neither of which the Cheip compositor shows on this port: the
+# keyboard is invisible (though taps still type) and videos are black. In
+# single-window mode the app window still carries the package as its app_id
+# (waydroid.<package>), so Cheip opens it the same way, and all layers
+# (video, keyboard) are inside that one window.
+#
+# Audio: Waydroid's audio.primary.waydroid.so opens the ALSA PCM named
+# "pulse" for playback ("pcm_out") and capture ("pcm_in"), which expects a
+# PulseAudio server on the host. Cheip OS has no PulseAudio; the socket is
+# an empty file, audio_hw_primary fails to open pcm_out after 100 tries and
+# every AudioFlinger write blocks for ~4 s. Video players wait for that
+# audio clock and freeze on the first frame. We bind /dev/snd into the
+# container and point the "pulse" PCM at the real Lumia ALSA card instead;
+# Android sound then plays through the phone's speaker/headphones and
+# playback no longer blocks. The PCM is asymmetric: playback uses card 0
+# device 0 (MultiMedia1, speaker/headphones) and capture uses card 0
+# device 3 (MultiMedia2, handset mic path configured by 20-martini-audio.start).
+C=/var/lib/waydroid/waydroid.cfg
+changed=0
+if [ -f "$C" ]; then
+	if grep -q '^persist\.waydroid\.multi_windows' "$C"; then
+		if ! grep -q '^persist\.waydroid\.multi_windows = false' "$C"; then
+			sed -i 's/^persist\.waydroid\.multi_windows.*/persist.waydroid.multi_windows = false/' "$C"
+			changed=1
+		fi
+	else
+		grep -q '^\[properties\]' "$C" || printf '\n[properties]\n' >> "$C"
+		sed -i '/^\[properties\]/a persist.waydroid.multi_windows = false' "$C"
+		changed=1
+	fi
+fi
+if [ "$changed" = 1 ] && command -v waydroid >/dev/null 2>&1; then
+	waydroid upgrade --offline >/dev/null 2>&1
+fi
+
+# --- Waydroid audio: ALSA "pulse" PCM -> the real card, no PulseAudio ---
+# When the container is stopped the vendor overlay is not mounted, so read
+# alsa.conf straight from vendor.img (or the running rootfs) as the base.
+R=/var/lib/waydroid/rootfs
+SRC=$R/vendor/usr/share/alsa/alsa.conf
+CONF=/var/lib/waydroid/alsa.conf
+TMPM=
+if [ ! -f "$SRC" ] && [ -f /var/lib/waydroid/images/vendor.img ]; then
+	TMPM=/tmp/waydroid-alsa.$$
+	mkdir -p "$TMPM"
+	if mount -o loop,ro /var/lib/waydroid/images/vendor.img "$TMPM" 2>/dev/null; then
+		SRC=$TMPM/usr/share/alsa/alsa.conf
+	else
+		rmdir "$TMPM" 2>/dev/null
+		TMPM=
+	fi
+fi
+if [ -f "$SRC" ] && command -v python3 >/dev/null 2>&1; then
+	python3 - "$SRC" "$CONF" <<'PY'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+with open(src) as f:
+    lines = f.readlines()
+out = []
+i = 0
+replaced = False
+while i < len(lines):
+    if lines[i].startswith("pcm.pulse {"):
+        j = i
+        seen_ctl = False
+        while j < len(lines):
+            if lines[j].startswith("ctl.pulse {"):
+                seen_ctl = True
+            if seen_ctl and lines[j].strip() == "}":
+                j += 1
+                break
+            j += 1
+        out.append('''pcm.pulse {
+\ttype asym
+\tplayback.pcm {
+\t\ttype plug
+\t\tslave.pcm "martini_android_play"
+\t}
+\tcapture.pcm {
+\t\ttype plug
+\t\tslave {
+\t\t\tpcm {
+\t\t\t\ttype hw
+\t\t\t\tcard 0
+\t\t\t\tdevice 3
+\t\t\t}
+\t\t\tformat S16_LE
+\t\t\trate 48000
+\t\t\tchannels 1
+\t\t}
+\t}
+\thint {
+\t\tshow {
+\t\t\t@func refer
+\t\t\tname defaults.namehint.basic
+\t\t}
+\t\tdescription "Lumia 930 audio"
+\t}
+}
+
+pcm.martini_android_hw {
+\ttype plug
+\tslave {
+\t\tpcm {
+\t\t\ttype hw
+\t\t\tcard 0
+\t\t\tdevice 0
+\t\t}
+\t\tformat S16_LE
+\t\trate 48000
+\t\tchannels 2
+\t}
+}
+
+pcm.martini_android_vol {
+\ttype softvol
+\tslave.pcm "martini_android_hw"
+\tcontrol {
+\t\tname "Master"
+\t\tcard 0
+\t}
+\tmin_dB -60.0
+\tmax_dB 0.0
+\tresolution 256
+}
+
+pcm.martini_android_play {
+\ttype plug
+\tslave.pcm "martini_android_vol"
+}
+
+ctl.pulse {
+\ttype hw
+\tcard 0
+}
+''')
+        i = j
+        replaced = True
+    else:
+        out.append(lines[i])
+        i += 1
+if not replaced:
+    out.append('''
+pcm.pulse {
+\ttype asym
+\tplayback.pcm {
+\t\ttype plug
+\t\tslave.pcm "martini_android_play"
+\t}
+\tcapture.pcm {
+\t\ttype plug
+\t\tslave {
+\t\t\tpcm {
+\t\t\t\ttype hw
+\t\t\t\tcard 0
+\t\t\t\tdevice 3
+\t\t\t}
+\t\t\tformat S16_LE
+\t\t\trate 48000
+\t\t\tchannels 1
+\t\t}
+\t}
+}
+
+pcm.martini_android_hw {
+\ttype plug
+\tslave {
+\t\tpcm {
+\t\t\ttype hw
+\t\t\tcard 0
+\t\t\tdevice 0
+\t\t}
+\t\tformat S16_LE
+\t\trate 48000
+\t\tchannels 2
+\t}
+}
+
+pcm.martini_android_vol {
+\ttype softvol
+\tslave.pcm "martini_android_hw"
+\tcontrol {
+\t\tname "Master"
+\t\tcard 0
+\t}
+\tmin_dB -60.0
+\tmax_dB 0.0
+\tresolution 256
+}
+
+pcm.martini_android_play {
+\ttype plug
+\tslave.pcm "martini_android_vol"
+}
+
+ctl.pulse {
+\ttype hw
+\tcard 0
+}
+''')
+with open(dst + ".new", "w") as f:
+    f.writelines(out)
+PY
+	if [ -s "$CONF.new" ]; then
+		# In place: if Waydroid is running the bind mount points at this inode
+		cat "$CONF.new" > "$CONF" 2>/dev/null || cp -f "$CONF.new" "$CONF"
+		chmod 644 "$CONF"
+	fi
+	rm -f "$CONF.new"
+fi
+if [ -n "$TMPM" ]; then
+	umount "$TMPM" 2>/dev/null
+	rmdir "$TMPM" 2>/dev/null
+fi
+
+# Mount the host sound nodes and our ALSA config into the LXC container.
+# config_nodes is generated by waydroid init/upgrade, not on every start.
+N=/var/lib/waydroid/lxc/waydroid/config_nodes
+if [ -d /var/lib/waydroid/lxc/waydroid ]; then
+	[ -f "$N" ] || : > "$N"
+	grep -qF 'dev/snd' "$N" || \
+		echo 'lxc.mount.entry = /dev/snd dev/snd none rbind,create=dir,optional 0 0' >> "$N"
+	grep -qF 'vendor/usr/share/alsa/alsa.conf' "$N" || \
+		echo 'lxc.mount.entry = /var/lib/waydroid/alsa.conf vendor/usr/share/alsa/alsa.conf none bind,create=file,optional 0 0' >> "$N"
+fi
+# Android's audioserver runs as uid 1041/gid 1005, not the host audio group;
+# the udev rule 62-martini-sound.rules also makes these readable at boot.
+for d in /dev/snd/pcmC* /dev/snd/controlC* /dev/snd/timer; do
+	[ -e "$d" ] && chmod 666 "$d" 2>/dev/null
+done
+
+# --- GPU acceleration for Android ---
+# Patch 0019 lets drm/msm allocate buffers from CMA when the 384 MB VRAM
+# carveout is full, so Waydroid can render with the Adreno 330 (Mesa/freedreno
+# through gbm) instead of SwiftShader on the CPU.  Cheip's fallback marker
+# /var/lib/cheip/android-soft is sticky once its one automatic retry was used:
+# a single failed/timeout boot (e.g. Android frozen while booting) leaves
+# every later Android session on the CPU, which made the whole phone lag.
+# With vram_overflow available, clear that marker on every boot so the GPU is
+# tried again, and keep waydroid.cfg on gbm/mesa.
+if [ -e /var/lib/cheip/android-soft ] && \
+   [ -e /sys/module/msm/parameters/vram_overflow ]; then
+	rm -f /var/lib/cheip/android-soft /var/lib/cheip/android-gpu-retry1
+fi
+if [ ! -e /var/lib/cheip/android-soft ] && [ -f "$C" ]; then
+	if ! grep -q '^ro\.hardware\.egl = mesa$' "$C" || \
+	   ! grep -q '^ro\.hardware\.gralloc = gbm$' "$C"; then
+		sed -i '/^ro\.hardware\.gralloc/d; /^ro\.hardware\.egl/d; /^debug\.hwui\.renderer/d' "$C"
+		grep -q '^\[properties\]' "$C" || printf '\n[properties]\n' >> "$C"
+		sed -i '/^\[properties\]/a ro.hardware.gralloc = gbm\nro.hardware.egl = mesa' "$C"
+		command -v waydroid >/dev/null 2>&1 && waydroid upgrade --offline >/dev/null 2>&1
+	fi
+fi
+exit 0

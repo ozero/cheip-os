@@ -1,0 +1,47 @@
+From ff7a3cd7d6c52c76bbef7bdbb1ce10d48067a5de Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:03:21 +0100
+Subject: [PATCH 67/67] power: reset: syscon-reboot-mode: add early_magic debug
+ parameter
+
+Write a magic at probe, so that a crash or watchdog reset ends up in that boot mode too. Regular reboots overwrite it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/power/reset/syscon-reboot-mode.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/drivers/power/reset/syscon-reboot-mode.c b/drivers/power/reset/syscon-reboot-mode.c
+index e0772c9f7..717d2fd27 100644
+--- a/drivers/power/reset/syscon-reboot-mode.c
++++ b/drivers/power/reset/syscon-reboot-mode.c
+@@ -36,6 +36,15 @@ static int syscon_reboot_mode_write(struct reboot_mode_driver *reboot,
+ 	return ret;
+ }
+ 
++/*
++ * Debug aid: magic written at probe, so a crash, panic or watchdog reset
++ * (which skip the reboot notifier) still selects this boot mode.
++ * Normal reboots overwrite it through the reboot notifier.
++ */
++static uint early_magic;
++module_param(early_magic, uint, 0444);
++MODULE_PARM_DESC(early_magic, "magic to write at probe (0 = none)");
++
+ static int syscon_reboot_mode_probe(struct platform_device *pdev)
+ {
+ 	int ret;
+@@ -62,6 +71,10 @@ static int syscon_reboot_mode_probe(struct platform_device *pdev)
+ 	ret = devm_reboot_mode_register(&pdev->dev, &syscon_rbm->reboot);
+ 	if (ret)
+ 		dev_err(&pdev->dev, "can't register reboot mode\n");
++	else if (early_magic) {
++		syscon_reboot_mode_write(&syscon_rbm->reboot, early_magic);
++		dev_info(&pdev->dev, "early magic 0x%08x written\n", early_magic);
++	}
+ 
+ 	return ret;
+ }
+-- 
+2.56.1
+

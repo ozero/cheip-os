@@ -1,0 +1,28 @@
+From ec1ba7c9747eb136352658d32213c8d62a3328c3 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 08:48:32 +0000
+Subject: [PATCH 57/81] arm64: dts: exynos8895-dreamlte: DMIC supplies of the
+ codec
+
+cirrus,dmic-ref as on the vendor kernel: IN2 and IN3 (the digital mics)
+from MICBIAS1.
+---
+ arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 3d86d0520..44a9e2412 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -506,6 +506,8 @@ codec: audio-codec@0 {
+ 		DCVDD-supply = <&codec_vdd_1v2>;
+ 
+ 		cirrus,inmode = <0 2 2 0 2 2 0 0>;
++		/* DMIC supplies as on the vendor kernel: IN2, IN3 from MICBIAS1 */
++		cirrus,dmic-ref = <0 1 1 0>;
+ 		cirrus,out-mono = <0 0 0 1 0 0>;
+ 
+ 		controller-data {
+-- 
+2.39.5
+

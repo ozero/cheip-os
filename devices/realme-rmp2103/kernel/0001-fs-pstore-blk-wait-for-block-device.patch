@@ -1,0 +1,74 @@
+diff --git a/fs/pstore/blk.c b/fs/pstore/blk.c
+index 3d7ab7eff..36b7d2f77 100644
+--- a/fs/pstore/blk.c
++++ b/fs/pstore/blk.c
+@@ -16,6 +16,7 @@
+ #include <linux/pstore_blk.h>
+ #include <linux/fs.h>
+ #include <linux/file.h>
++#include <linux/delay.h>
+ #include <linux/init_syscalls.h>
+ #include <linux/mount.h>
+ 
+@@ -203,7 +204,7 @@ static ssize_t psblk_generic_blk_write(const char *buf, size_t bytes,
+  * This takes its configuration only from the module parameters now.
+  */
+ static int __register_pstore_blk(struct pstore_device_info *dev,
+-				 const char *devpath)
++				 const char *devpath, bool quiet)
+ {
+ 	int ret = -ENODEV;
+ 
+@@ -212,7 +213,8 @@ static int __register_pstore_blk(struct pstore_device_info *dev,
+ 	psblk_file = filp_open(devpath, O_RDWR | O_DSYNC | O_NOATIME | O_EXCL, 0);
+ 	if (IS_ERR(psblk_file)) {
+ 		ret = PTR_ERR(psblk_file);
+-		pr_err("failed to open '%s': %d!\n", devpath, ret);
++		if (!quiet)
++			pr_err("failed to open '%s': %d!\n", devpath, ret);
+ 		goto err;
+ 	}
+ 
+@@ -285,7 +287,9 @@ static inline const char *early_boot_devpath(const char *initial_devname)
+ static int __init __best_effort_init(void)
+ {
+ 	struct pstore_device_info *best_effort_dev;
++	const char *devpath;
+ 	int ret;
++	int tries;
+ 
+ 	/* No best-effort mode requested. */
+ 	if (!best_effort)
+@@ -304,13 +308,28 @@ static int __init __best_effort_init(void)
+ 	best_effort_dev->zone.read = psblk_generic_blk_read;
+ 	best_effort_dev->zone.write = psblk_generic_blk_write;
+ 
+-	ret = __register_pstore_blk(best_effort_dev,
+-				    early_boot_devpath(blkdev));
+-	if (ret)
++	devpath = early_boot_devpath(blkdev);
++
++	/*
++	 * The block device (eMMC probe) can show up after this late initcall.
++	 * Wait for it, or pstore_blk fails with -ENXIO and never attaches.
++	 */
++	for (tries = 0; tries < 50; tries++) {
++		ret = __register_pstore_blk(best_effort_dev, devpath, true);
++		if (!ret)
++			break;
++		if (ret != -ENXIO && ret != -ENODEV)
++			break;
++		msleep(100);
++	}
++
++	if (ret) {
++		pr_err("failed to open '%s': %d!\n", devpath, ret);
+ 		kfree(best_effort_dev);
+-	else
++	} else {
+ 		pr_info("attached %s (%lu) (no dedicated panic_write!)\n",
+ 			blkdev, best_effort_dev->zone.total_size);
++	}
+ 
+ 	return ret;
+ }

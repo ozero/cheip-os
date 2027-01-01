@@ -1,0 +1,29 @@
+From: Cheip OS port <cheip@localhost>
+Subject: [PATCH] Input: edt-ft5x06: fall back to vcc supply at 3.0 V
+
+The OnePlus Nord 2 5G describes the FT3518 touch power rail as the
+generic vcc-supply (MT6360 LDO2 at 3.0 V) rather than vtouch-supply.
+Accept that name so the driver probes on denniz.
+---
+diff --git a/drivers/input/touchscreen/edt-ft5x06.c b/drivers/input/touchscreen/edt-ft5x06.c
+index 0dad52650..af275785a 100644
+--- a/drivers/input/touchscreen/edt-ft5x06.c
++++ b/drivers/input/touchscreen/edt-ft5x06.c
+@@ -1213,7 +1213,16 @@ static int edt_ft5x06_ts_probe(struct i2c_client *client)
+ 				regulator_set_voltage(tsdata->vcc, 3300000, 3300000);
+ 			dev_info(&client->dev, "using vtouch supply\n");
+ 		} else {
+-			dev_err(&client->dev, "no vtouch supply\n");
++			/* OnePlus Nord 2 (denniz) exposes the same MT6360 LDO2
++			 * under the generic "vcc" name, at 3.0 V. */
++			tsdata->vcc = devm_regulator_get_optional(&client->dev, "vcc");
++			if (!IS_ERR_OR_NULL(tsdata->vcc)) {
++				if (regulator_count_voltages(tsdata->vcc) > 0)
++					regulator_set_voltage(tsdata->vcc, 3000000, 3000000);
++				dev_info(&client->dev, "using vcc supply\n");
++			} else {
++				dev_err(&client->dev, "no vtouch/vcc supply\n");
++			}
+ 		}
+ 	} else {
+ 		tsdata->vcc = devm_regulator_get_optional(&client->dev, "vcc");

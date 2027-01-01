@@ -1,0 +1,19 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] drm/msm: default to a 128 MB VRAM carveout
+
+Cheip OS removes msm.vram from the kernel command line on every boot. With
+scanout from the carveout 16 MB does not hold one 1600x2560 swapchain.
+---
+diff --git a/drivers/gpu/drm/msm/msm_drv.c b/drivers/gpu/drm/msm/msm_drv.c
+index b9ac7c472..9750909b2 100644
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -48,7 +48,7 @@
+ 
+ static void msm_deinit_vram(struct drm_device *ddev);
+ 
+-static char *vram = "16m";
++static char *vram = "128m";
+ MODULE_PARM_DESC(vram, "Configure VRAM size (for devices without IOMMU/GPUMMU)");
+ module_param(vram, charp, 0);
+ 

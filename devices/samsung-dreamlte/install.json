@@ -1,0 +1,18 @@
+{
+  "_": "Draft: there is no ready image yet. The steps are the ones used on the porter's phone, which already ran Linux.",
+  "methods": {
+    "emmc": {
+      "name": { "en": "Install to the internal memory (Heimdall)" },
+      "summary": { "en": "Draft, not for everyday use: the images have to be built by hand. Replaces Android. The kernel goes to the BOOT partition, a rescue system to RECOVERY, Cheip OS to USERDATA." },
+      "requirements": { "en": ["Galaxy S8 SM-G950F (Exynos). Not the Snapdragon SM-G950U, not the S8+", "The bootloader unlocked (OEM unlock in the developer options). It erases the phone and trips Knox for good", "A USB data cable and Heimdall on the computer", "Battery charged to at least 50%", "A backup of the EFS partition: it holds the IMEI and the Wi-Fi and Bluetooth addresses"] },
+      "steps": [
+        { "title": { "en": "Build the images" }, "body": { "en": "Run `build.sh` of `devices/samsung-dreamlte` (its README, Install): it makes `boot.img`, `recovery.img` and `rootfs.tar.gz`." } },
+        { "title": { "en": "Start Download mode" }, "body": { "en": "With the phone off, hold Volume Down + Bixby + Power, then press Volume Up. Connect the cable." } },
+        { "title": { "en": "Write the kernels" }, "body": { "en": "`heimdall flash --BOOT boot.img --RECOVERY recovery.img`. Never write to `BOOTLOADER`, `PARAM`, `EFS`, `CPEFS` or `RADIO`, and leave `SYSTEM` as it is: the phone takes its firmware from there." } },
+        { "title": { "en": "Put the system on USERDATA" }, "body": { "en": "Start the recovery (Volume Up + Bixby + Power) and follow the README, Install: over `ssh root@192.168.7.2` the system goes into an image file on USERDATA." } },
+        { "title": { "en": "Restart" }, "body": { "en": "Press Power in the recovery. The phone starts into Cheip OS in about half a minute." } }
+      ],
+      "revert": { "en": "Start Download mode and flash the stock firmware of your region with Heimdall or Odin." }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] ARM: dts: qcom: mondrianwifi: poll the temperature sensors
+
+The level triggered up/low interrupt fired 350 to 2700 times a second while a
+sensor was above its trip and took about 13% of a core. Tested on the SM-T320:
+no interrupts any more, all zones still read.
+---
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 4a0f087b1..4fb1b89ca 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -1801,3 +1801,15 @@ &venus {
+ 	firmware-name = "qcom/msm8974/mondrianwifi/venus.mdt";
+ 	status = "okay";
+ };
++
++/*
++ * The up/low interrupt is level triggered: while a sensor stays above its trip
++ * it fires up to 2700 times a second and keeps a core busy, just when the
++ * tablet is hot. The thermal zones are polled anyway (250 ms / 1 s), so leave
++ * the interrupt out; the driver supports that.
++ */
++&tsens {
++	/delete-property/ interrupts-extended;
++	/delete-property/ interrupts;
++	/delete-property/ interrupt-names;
++};

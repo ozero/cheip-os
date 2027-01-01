@@ -1,0 +1,503 @@
+From b4321bc589917faff02c69f78b45b1ceaeeb8929 Mon Sep 17 00:00:00 2001
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 10:30:08 +0100
+Subject: [PATCH] ARM: dts: qcom: mondrianwifi: give the cpus their rail and
+ run them up to 1.5GHz
+
+Port of amami's 0112 (MahanHD). VDD_APC is pm8841 s5; on the SM-T320
+its voltage register reads 0xb4 (900mV) as on amami. The unit's fuses
+read speed1-pvs2-v0, and Samsung's downstream table for that bin
+matches Sony's: 1497.6MHz at 885mV. With s5 described as a fixed 900mV
+supply the OPP core enables the CPU up to 1497.6MHz. Tested: 60s
+four-core load at 1497.6MHz, max 61C, no errors.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../qcom-apq8074-samsung-mondrianwifi.dts     | 471 ++++++++++++++++++
+ 1 file changed, 471 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index c26464bf3..c6258143a 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -228,6 +228,477 @@ ch-setting {
+ 	};
+ };
+ 
++&cpu0 {
++	cpu-supply = <&vdd_apc>;
++};
++
++&cpu1 {
++	cpu-supply = <&vdd_apc>;
++};
++
++&cpu2 {
++	cpu-supply = <&vdd_apc>;
++};
++
++&cpu3 {
++	cpu-supply = <&vdd_apc>;
++};
++
++/*
++ * Voltages are the qcom,speedN-pvsM-bin-v0 tables of Sony's stock device
++ * tree, every bin, so the table holds on any unit: qcom-cpufreq-nvmem picks
++ * the one the fuses name (this one's is speed2-pvs4-v0), and the plain
++ * opp-microvolt, the highest any bin needs at each rate, covers a bin
++ * stock has no table for. Each is the least the cores need at that rate:
++ * stock runs them in BHS mode, straight off VDD_APC, at these voltages.
++ * vdd_apc is fixed at 900mV, and the OPP core drops every rate whose
++ * voltage it does not cover: the SM-T320 (speed1-pvs2-v0, read from qfprom)
++ * runs to 1497.6MHz (885mV), matching Samsung's own downstream table for
++ * that bin. The rest, up to 2265.6MHz at 1.025V, needs control of the rail.
++ */
++&cpu_opp_table {
++	opp-300000000 {
++		opp-microvolt = <815000 815000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <785000 785000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <750000 750000 1100000>;
++	};
++
++	opp-422400000 {
++		opp-microvolt = <835000 835000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <805000 805000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <780000 780000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <770000 770000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <760000 760000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <805000 805000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <750000 750000 1100000>;
++	};
++
++	opp-499200000 {
++		opp-microvolt = <845000 845000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <845000 845000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <780000 780000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <770000 770000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <780000 780000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <785000 785000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <750000 750000 1100000>;
++	};
++
++	opp-576000000 {
++		opp-microvolt = <855000 855000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <855000 855000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <825000 825000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <780000 780000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <760000 760000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <825000 825000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <795000 795000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <780000 780000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <760000 760000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <750000 750000 1100000>;
++	};
++
++	opp-652800000 {
++		opp-microvolt = <865000 865000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <865000 865000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <785000 785000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <770000 770000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <755000 755000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <750000 750000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <735000 735000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <725000 725000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <805000 805000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <780000 780000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <770000 770000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <760000 760000 1100000>;
++	};
++
++	opp-729600000 {
++		opp-microvolt = <875000 875000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <845000 845000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <795000 795000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <780000 780000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <765000 765000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <755000 755000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <745000 745000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <735000 735000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <845000 845000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <780000 780000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <770000 770000 1100000>;
++	};
++
++	opp-806400000 {
++		opp-microvolt = <890000 890000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <890000 890000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <855000 855000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <805000 805000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <765000 765000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <755000 755000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <745000 745000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <855000 855000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <825000 825000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <790000 790000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <780000 780000 1100000>;
++	};
++
++	opp-883200000 {
++		opp-microvolt = <900000 900000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <900000 900000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <865000 865000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <785000 785000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <765000 765000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <755000 755000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <865000 865000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <800000 800000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <790000 790000 1100000>;
++	};
++
++	opp-960000000 {
++		opp-microvolt = <915000 915000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <915000 915000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <825000 825000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <795000 795000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <785000 785000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <765000 765000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <845000 845000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <810000 810000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <800000 800000 1100000>;
++	};
++
++	opp-1036800000 {
++		opp-hz = /bits/ 64 <1036800000>;
++		opp-supported-hw = <0x7>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <925000 925000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <925000 925000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <890000 890000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <805000 805000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <795000 795000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <785000 785000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <775000 775000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <890000 890000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <855000 855000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <820000 820000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <810000 810000 1100000>;
++	};
++
++	opp-1113600000 {
++		opp-hz = /bits/ 64 <1113600000>;
++		opp-supported-hw = <0x7>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <940000 940000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <940000 940000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <920000 920000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <900000 900000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <870000 870000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <865000 865000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <805000 805000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <795000 795000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <785000 785000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <900000 900000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <865000 865000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <830000 830000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <820000 820000 1100000>;
++	};
++
++	opp-1190400000 {
++		opp-hz = /bits/ 64 <1190400000>;
++		opp-supported-hw = <0x7>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <950000 950000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <950000 950000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <930000 930000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <880000 880000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <870000 870000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <825000 825000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <805000 805000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <795000 795000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <915000 915000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <840000 840000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <830000 830000 1100000>;
++	};
++
++	opp-1267200000 {
++		opp-hz = /bits/ 64 <1267200000>;
++		opp-supported-hw = <0x7>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <965000 965000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <965000 965000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <945000 945000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <925000 925000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <880000 880000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <870000 870000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <890000 890000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <870000 870000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <825000 825000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <805000 805000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <925000 925000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <890000 890000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <840000 840000 1100000>;
++	};
++
++	opp-1344000000 {
++		opp-hz = /bits/ 64 <1344000000>;
++		opp-supported-hw = <0x7>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <980000 980000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <980000 980000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <960000 960000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <940000 940000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <925000 925000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <890000 890000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <900000 900000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <865000 865000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <850000 850000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <825000 825000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <815000 815000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <940000 940000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <920000 920000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <900000 900000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <870000 870000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <850000 850000 1100000>;
++	};
++
++	opp-1420800000 {
++		opp-hz = /bits/ 64 <1420800000>;
++		opp-supported-hw = <0x7>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <995000 995000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <995000 995000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <975000 975000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <955000 955000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <935000 935000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <920000 920000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <900000 900000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <915000 915000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <875000 875000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <860000 860000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <845000 845000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <825000 825000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <950000 950000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <930000 930000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <880000 880000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <870000 870000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <860000 860000 1100000>;
++	};
++
++	opp-1497600000 {
++		opp-hz = /bits/ 64 <1497600000>;
++		opp-supported-hw = <0x7>;
++		clock-latency-ns = <100000>;
++		opp-microvolt = <1010000 1010000 1100000>;
++		opp-microvolt-speed0-pvs0-v0 = <1010000 1010000 1100000>;
++		opp-microvolt-speed0-pvs1-v0 = <990000 990000 1100000>;
++		opp-microvolt-speed0-pvs2-v0 = <970000 970000 1100000>;
++		opp-microvolt-speed0-pvs3-v0 = <950000 950000 1100000>;
++		opp-microvolt-speed0-pvs4-v0 = <930000 930000 1100000>;
++		opp-microvolt-speed0-pvs5-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed0-pvs6-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed1-pvs0-v0 = <925000 925000 1100000>;
++		opp-microvolt-speed1-pvs1-v0 = <905000 905000 1100000>;
++		opp-microvolt-speed1-pvs2-v0 = <885000 885000 1100000>;
++		opp-microvolt-speed1-pvs3-v0 = <870000 870000 1100000>;
++		opp-microvolt-speed1-pvs4-v0 = <855000 855000 1100000>;
++		opp-microvolt-speed1-pvs5-v0 = <845000 845000 1100000>;
++		opp-microvolt-speed1-pvs6-v0 = <835000 835000 1100000>;
++		opp-microvolt-speed2-pvs0-v0 = <965000 965000 1100000>;
++		opp-microvolt-speed2-pvs1-v0 = <945000 945000 1100000>;
++		opp-microvolt-speed2-pvs2-v0 = <925000 925000 1100000>;
++		opp-microvolt-speed2-pvs3-v0 = <910000 910000 1100000>;
++		opp-microvolt-speed2-pvs4-v0 = <895000 895000 1100000>;
++		opp-microvolt-speed2-pvs5-v0 = <880000 880000 1100000>;
++		opp-microvolt-speed2-pvs6-v0 = <870000 870000 1100000>;
++	};
++};
++
++&pm8841_1 {
++	regulators {
++		compatible = "qcom,pm8841-regulators";
++
++		/*
++		 * VDD_APC, the Krait rail: s5 leads s6-s8. Stock sets it through
++		 * the L2 SAW (msm_spm_set_vdd()); nothing here can do that yet,
++		 * so it is held at the 900mV the bootloader leaves it at
++		 * (CORE_VOLTAGE_BOOTUP in stock's krait-regulator.c; the SM-T320's
++		 * pm8841 s5 voltage register reads 0xb4 = 900mV under lk2nd too).
++		 */
++		vdd_apc: s5 {
++			regulator-min-microvolt = <900000>;
++			regulator-max-microvolt = <900000>;
++			regulator-always-on;
++			regulator-boot-on;
++		};
++	};
++};
++
+ &blsp1_i2c2 {
+ 	clock-frequency = <400000>;
+ 
+-- 
+2.56.1
+

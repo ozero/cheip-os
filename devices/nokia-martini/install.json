@@ -1,0 +1,85 @@
+{
+  "_": "Install steps for the Nokia Lumia 930 (RM-1045, nokia-martini). Initial bring-up: keeps EFIESP/Windows boot chain, image lives inside the stock Data partition. Verified on hardware (RM-1045) on 2026-12-26 via WPInternals -FlashRaw (EFIESP at 0x2D000 + image at 0x50C000); BCD default 'Cheip OS', DisplayOrder kept empty.",
+  "methods": {
+    "emmc": {
+      "name": {
+        "en": "Install to the internal memory (BootShim + lk1st, Data partition)",
+        "it": "Installa nella memoria interna (BootShim + lk1st, partizione Data)"
+      },
+      "summary": {
+        "en": "Keeps Windows Phone's UEFI and EFIESP boot chain. lk1st reads the Cheip OS disk image (GPT with pmOS_boot + pmOS_root) from inside the Data partition. Booting Windows later may reformat Data and destroy the install.",
+        "it": "Mantiene UEFI e EFIESP del Windows Phone. lk1st legge l'immagine Cheip OS (GPT con pmOS_boot + pmOS_root) dentro la partizione Data. Avviare Windows dopo può riformattare Data e distruggere l'installazione."
+      },
+      "requirements": {
+        "en": [
+          "Nokia Lumia 930 RM-1045 (codename martini), already unlocked with WPInternals on Windows",
+          "Full backup off the phone: GPT, EFIESP (files + raw image), DPP, MODEM_FS*, SSD, and ideally a full FFU/image",
+          "USB cable, adb/fastboot, and the output of devices/nokia-martini/build.sh",
+          "Battery above 50%"
+        ],
+        "it": [
+          "Nokia Lumia 930 RM-1045 (martini), già sbloccato con WPInternals su Windows",
+          "Backup completo fuori dal telefono: GPT, EFIESP (file + immagine raw), DPP, MODEM_FS*, SSD e idealmente una FFU/immagine completa",
+          "Cavo USB, adb/fastboot e l'output di devices/nokia-martini/build.sh",
+          "Batteria oltre il 50%"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Back up EFIESP and the stock partitions",
+            "it": "Backup di EFIESP e delle partizioni stock"
+          },
+          "body": {
+            "en": "With the phone in WPInternals mass storage mode, copy EFIESP (including EFI/Microsoft/Boot/BCD and Windows/System32/Boot) and keep raw images of the provisioning partitions off the phone. Never touch the Volume Up flash-mode action: it is the way back to WPInternals/FFU.",
+            "it": "Con il telefono in mass storage WPInternals, copia EFIESP (inclusi EFI/Microsoft/Boot/BCD e Windows/System32/Boot) e conserva fuori dal telefono le immagini raw delle partizioni di provisioning. Non toccare mai l'azione Volume Su per il flash mode: è la via di ritorno a WPInternals/FFU."
+          }
+        },
+        {
+          "title": {
+            "en": "Put BootShim and lk1st on EFIESP",
+            "it": "Scrivi BootShim e lk1st su EFIESP"
+          },
+          "body": {
+            "en": "Write `BootShim.efi` as `EFIESP/Windows/System32/Boot/cheipshim.efi` and the ELF `emmc_appsboot.mbn` (entry 0x7cc00000) as `EFIESP/emmc_appsboot.mbn`. Add a BCD entry named `Cheip OS` pointing to `\\Windows\\System32\\Boot\\cheipshim.efi` (use the bandit-installer BCD writer or site/bcd.mjs; keep a copy of the original BCD). Verify SHA-256 of both files on the phone.",
+            "it": "Scrivi `BootShim.efi` come `EFIESP/Windows/System32/Boot/cheipshim.efi` e l'ELF `emmc_appsboot.mbn` (entry 0x7cc00000) come `EFIESP/emmc_appsboot.mbn`. Aggiungi una voce BCD `Cheip OS` che esegue `\\Windows\\System32\\Boot\\cheipshim.efi` (usa il writer BCD di bandit-installer o site/bcd.mjs; conserva una copia del BCD originale). Verifica lo SHA-256 di entrambi i file sul telefono."
+          }
+        },
+        {
+          "title": {
+            "en": "Test the kernel in RAM (nothing written)",
+            "it": "Prova il kernel in RAM (niente scritto)"
+          },
+          "body": {
+            "en": "Restart holding Volume Down; release inside 3 seconds to let lk1st boot, or keep holding to stay in fastboot. From the PC run `fastboot devices`, then `fastboot boot out/boot.img`. The kernel, initramfs and DTB are loaded in RAM. Connect over USB (`ssh cheip@172.16.42.1`, first password `147147`) and read `dmesg`.",
+            "it": "Riavvia tenendo premuto Volume Giù; rilascialo entro 3 secondi per far partire lk1st, oppure continua a tenerlo premuto per restare in fastboot. Dal PC esegui `fastboot devices`, poi `fastboot boot out/boot.img`. Kernel, initramfs e DTB vengono caricati in RAM. Collegati via USB (`ssh cheip@172.16.42.1`, prima password `147147`) e leggi `dmesg`."
+          }
+        },
+        {
+          "title": {
+            "en": "Write the Cheip OS image inside Data",
+            "it": "Scrivi l'immagine Cheip OS dentro Data"
+          },
+          "body": {
+            "en": "Only after the RAM test and with the backup verified, write the image over the start of Data (LBA 0x50C000; 1,679,818,752 bytes): from Windows `WPinternals.exe -FlashRaw 0x50C000 out/nokia-martini.img` (and `-FlashRaw 0x2D000 efiesp.img` for EFIESP), or from fastboot `fastboot flash Data out/nokia-martini.img`. Do not boot Windows afterwards: it may reformat Data. Verify the written size/checksum before rebooting.",
+            "it": "Solo dopo il test in RAM e con il backup verificato, scrivi l'immagine sopra l'inizio di Data (LBA 0x50C000; 1.679.818.752 byte): da Windows `WPinternals.exe -FlashRaw 0x50C000 out/nokia-martini.img` (e `-FlashRaw 0x2D000 efiesp.img` per EFIESP), oppure da fastboot `fastboot flash Data out/nokia-martini.img`. Non avviare Windows dopo: può riformattare Data. Verifica dimensione/checksum prima di riavviare."
+          }
+        },
+        {
+          "title": {
+            "en": "Boot Cheip OS",
+            "it": "Avvia Cheip OS"
+          },
+          "body": {
+            "en": "With 'Cheip OS' set as the BCD default and DisplayOrder left empty, the UEFI boots lk1st by itself: lk1st reads the GPT inside Data, mounts pmOS_boot (ext2), reads `/extlinux/extlinux.conf` and boots the Cheip OS kernel with `fdt /qcom-msm8974-nokia-martini.dtb`. The kernel command line needs `msm.allow_vram_carveout=1` or the Adreno 330 GPU fails to bind and the screen stays white. Holding Volume Down during a non-forced reboot enters fastboot instead.",
+            "it": "Con 'Cheip OS' come voce predefinita del BCD e DisplayOrder vuoto, l'UEFI avvia lk1st da solo: lk1st legge la GPT dentro Data, monta pmOS_boot (ext2), legge `/extlinux/extlinux.conf` e avvia il kernel Cheip OS con `fdt /qcom-msm8974-nokia-martini.dtb`. La command line del kernel deve contenere `msm.allow_vram_carveout=1`, altrimenti la GPU Adreno 330 non si collega e lo schermo resta bianco. Tenendo premuto Volume Giù durante un riavvio non forzato si entra in fastboot."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Restore the EFIESP backup (BCD + original files) and rewrite a stock/FFU image with WPInternals in flash mode (Volume Up at power-on), or restore a backup of Data. TWRP can be started in RAM with `fastboot boot twrp-3.7.0_9-2-martini.img` without flashing it.",
+        "it": "Ripristina il backup di EFIESP (BCD + file originali) e riscrivi un'immagine stock/FFU con WPInternals in flash mode (Volume Su all'accensione), oppure ripristina un backup di Data. TWRP può essere avviata in RAM con `fastboot boot twrp-3.7.0_9-2-martini.img` senza scriverla."
+      }
+    }
+  }
+}

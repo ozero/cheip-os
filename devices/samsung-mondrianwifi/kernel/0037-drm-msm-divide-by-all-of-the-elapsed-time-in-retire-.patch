@@ -1,0 +1,28 @@
+From 2a49316511256c658034a102e596ad432f20f675 Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:07 +0100
+Subject: [PATCH 37/46] drm msm divide by all of the elapsed time in retire
+ submit
+
+Taken from MahanHD/postmarketos-amami patches/0114-drm-msm-divide-by-all-of-the-elapsed-time-in-retire-submit.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/gpu/drm/msm/msm_gpu.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gpu.c b/drivers/gpu/drm/msm/msm_gpu.c
+index 3947f7ba1..f7521581c 100644
+--- a/drivers/gpu/drm/msm/msm_gpu.c
++++ b/drivers/gpu/drm/msm/msm_gpu.c
+@@ -672,7 +672,8 @@ static void retire_submit(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
+ 	/* Calculate the clock frequency from the number of CP cycles */
+ 	if (elapsed) {
+ 		clock = cycles * 1000;
+-		do_div(clock, elapsed);
++		/* do_div() would take only the low 32 bits of elapsed */
++		clock = div64_u64(clock, elapsed);
+ 	}
+ 
+ 	submit->queue->ctx->elapsed_ns += elapsed;
+-- 
+2.56.1
+

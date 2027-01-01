@@ -1,0 +1,835 @@
+From 1f2cd869a444ec7a3d2bf03fae788c20ee715dd1 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 14:03:02 +0000
+Subject: [PATCH 61/81] WIP: USB-C DisplayPort: S2MM005 drives the Type-C
+ muxes, the USB PHY releases the SuperSpeed lanes, the DP TX follows HPD
+
+S2MM005: after the DP Configure ACK, set the orientation and the DP state
+(pin, HPD) on the muxes of the connector; back to USB on detach.
+USB PHY (8895): a Type-C mux; in DP mode both SS ports get the vendor
+overrides (MPLL, TX, RX off), USB stays at high speed.
+DP TX: a mux and orientation switch; with HPD high it powers up and logs
+the DPCD and the EDID of the sink.
+
+Note: the Type-C class takes the muxes of the port at registration, so the
+S2MM005 now waits for the exynos8895_dp module (about 6 s at boot).
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   |  34 +++
+ drivers/gpu/drm/exynos/exynos8895_dp.c        | 257 +++++++++++++++++-
+ drivers/phy/samsung/phy-exynos5-usbdrd.c      | 186 ++++++++++++-
+ drivers/usb/typec/s2mm005.c                   | 122 ++++++++-
+ 4 files changed, 591 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 960725a32..d6d1ef36e 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -556,7 +556,15 @@ &dp {
+ 	/* the analog SBU-AUX switch (enable, SBU1/SBU2) */
+ 	aux-enable-gpios = <&gpi1 3 GPIO_ACTIVE_LOW>;
+ 	aux-select-gpios = <&gpe7 5 GPIO_ACTIVE_HIGH>;
++	mode-switch;
++	orientation-switch;
+ 	status = "okay";
++
++	port {
++		dp_ss: endpoint {
++			remote-endpoint = <&usbc_ss_dp>;
++		};
++	};
+ };
+ 
+ &hsi2c_30 {
+@@ -572,6 +580,8 @@ typec@33 {
+ 		pinctrl-0 = <&usbpd_irq>;
+ 		pinctrl-names = "default";
+ 		vbus-supply = <&otg_vbus>;
++		/* the same plug orientation the USB PHY reads (low: flipped) */
++		orientation-gpios = <&gpi1 7 GPIO_ACTIVE_LOW>;
+ 
+ 		connector {
+ 			compatible = "usb-c-connector";
+@@ -590,6 +600,23 @@ usbc_hs: endpoint {
+ 						remote-endpoint = <&dwc3_hs>;
+ 					};
+ 				};
++
++				/* SuperSpeed pairs: USB 3.0 or DisplayPort */
++				port@1 {
++					reg = <1>;
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					usbc_ss_phy: endpoint@0 {
++						reg = <0>;
++						remote-endpoint = <&usbdrd_phy_ss>;
++					};
++
++					usbc_ss_dp: endpoint@1 {
++						reg = <1>;
++						remote-endpoint = <&dp_ss>;
++					};
++				};
+ 			};
+ 		};
+ 	};
+@@ -645,8 +672,15 @@ &usbdrd_phy {
+ 	orientation-gpios = <&gpi1 7 GPIO_ACTIVE_LOW>;
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&usb_orientation>;
++	mode-switch;
+ 
+ 	status = "okay";
++
++	port {
++		usbdrd_phy_ss: endpoint {
++			remote-endpoint = <&usbc_ss_phy>;
++		};
++	};
+ };
+ 
+ &acpm_pmic {
+diff --git a/drivers/gpu/drm/exynos/exynos8895_dp.c b/drivers/gpu/drm/exynos/exynos8895_dp.c
+index d324b02f1..e350900c6 100644
+--- a/drivers/gpu/drm/exynos/exynos8895_dp.c
++++ b/drivers/gpu/drm/exynos/exynos8895_dp.c
+@@ -9,9 +9,13 @@
+  * S2MM005 runs the alternate mode and the AUX channel reaches the SBU pins
+  * through an analog switch with two GPIOs (enable and orientation).
+  *
+- * This first step only powers the block, brings up the PHY the way the
+- * vendor kernel does (displayport_reg_init) and runs AUX transfers, all
+- * by hand from debugfs:
++ * For now the driver powers the block, brings up the PHY the way the
++ * vendor kernel does (displayport_reg_init) and runs AUX transfers. As a
++ * Type-C mux and orientation switch it follows the alternate mode the
++ * S2MM005 driver reports: with HPD high it powers up on its own and logs
++ * the DPCD capabilities and the EDID of the monitor. No video yet.
++ *
++ * By hand, from debugfs:
+  *
+  *   echo 1 > /sys/kernel/debug/exynos8895-dp/power   power on, PHY PLL lock
+  *   cat /sys/kernel/debug/exynos8895-dp/dpcd          DPCD 0x000..0x00f
+@@ -35,7 +39,11 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
++#include <linux/usb/typec_dp.h>
++#include <linux/usb/typec_mux.h>
++#include <linux/workqueue.h>
+ #include <drm/display/drm_dp_helper.h>
++#include <drm/drm_edid.h>
+ 
+ #define DP_FUNCTION_EN_1		0x0018
+ #define DP_FUNCTION_EN_2		0x001c
+@@ -135,6 +143,13 @@ struct exynos8895_dp {
+ 	bool locked;		/* PHY PLL locked at the last power on */
+ 	unsigned int lanes;	/* 4: pin C/E, 2: pin D */
+ 	bool flip;		/* reversed cable */
++	/* alternate mode, as the Type-C side reports it */
++	struct typec_mux_dev *mux;
++	struct typec_switch_dev *sw;
++	struct work_struct hpd_work;
++	bool altmode;
++	bool hpd;
++	bool auto_on;		/* powered for the monitor, not by hand */
+ };
+ 
+ static void dp_write(struct exynos8895_dp *dp, u32 reg, u32 val)
+@@ -446,6 +461,233 @@ static int dp_state_show(struct seq_file *s, void *unused)
+ }
+ DEFINE_SHOW_ATTRIBUTE(dp_state);
+ 
++/* AUX transfer with the retries of a DEFER, for the driver's own reads */
++static int dp_aux_xfer(struct exynos8895_dp *dp, u8 request, u32 address,
++		       void *buf, size_t size)
++{
++	struct drm_dp_aux_msg msg = {
++		.request = request,
++		.address = address,
++		.buffer = buf,
++		.size = size,
++	};
++	bool i2c = !(request & DP_AUX_NATIVE_WRITE);
++	int i;
++	ssize_t ret;
++
++	for (i = 0; i < 7; i++) {
++		ret = dp_aux_transfer(&dp->aux, &msg);
++		if (ret < 0)
++			return ret;
++		if ((msg.reply & DP_AUX_NATIVE_REPLY_MASK) ==
++		    DP_AUX_NATIVE_REPLY_DEFER ||
++		    (i2c && (msg.reply & DP_AUX_I2C_REPLY_MASK) ==
++		     DP_AUX_I2C_REPLY_DEFER)) {
++			usleep_range(500, 600);
++			continue;
++		}
++		if (msg.reply)
++			return -EIO;	/* NACK */
++		return 0;
++	}
++	return -EBUSY;
++}
++
++/* EDID block 0 over I2C-over-AUX, 16 bytes at a time, as the vendor does */
++static int dp_read_edid(struct exynos8895_dp *dp, u8 *edid)
++{
++	u8 offset = 0;
++	int i, ret;
++
++	ret = dp_aux_xfer(dp, DP_AUX_I2C_WRITE | DP_AUX_I2C_MOT, DDC_ADDR,
++			  &offset, 1);
++	for (i = 0; !ret && i < EDID_LENGTH; i += DP_AUX_BUF_LEN)
++		ret = dp_aux_xfer(dp, DP_AUX_I2C_READ | DP_AUX_I2C_MOT,
++				  DDC_ADDR, edid + i, DP_AUX_BUF_LEN);
++	/* stop */
++	dp_aux_xfer(dp, DP_AUX_I2C_READ, DDC_ADDR, NULL, 0);
++	return ret;
++}
++
++static void dp_log_edid(struct exynos8895_dp *dp, const u8 *e)
++{
++	static const u8 header[] = { 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0 };
++	char name[14] = "";
++	const u8 *d = e + 54;	/* first detailed timing: the preferred mode */
++	unsigned int i, j, h, v, clk;
++	u16 mfg = (e[8] << 8) | e[9];
++
++	if (memcmp(e, header, sizeof(header))) {
++		dev_warn(dp->dev, "EDID: bad header %8ph\n", e);
++		return;
++	}
++	for (i = 54; i < 126; i += 18)
++		if (!e[i] && !e[i + 1] && e[i + 3] == 0xfc) {
++			for (j = 0; j < 13 && e[i + 5 + j] != 0x0a; j++)
++				name[j] = e[i + 5 + j];
++			name[j] = 0;
++		}
++	clk = (d[0] | d[1] << 8) * 10;
++	h = d[2] | (d[4] & 0xf0) << 4;
++	v = d[5] | (d[7] & 0xf0) << 4;
++	dev_info(dp->dev,
++		 "EDID: %c%c%c %04x \"%s\", preferred %ux%u, %u kHz\n",
++		 '@' + ((mfg >> 10) & 0x1f), '@' + ((mfg >> 5) & 0x1f),
++		 '@' + (mfg & 0x1f), e[10] | e[11] << 8, name, h, v, clk);
++}
++
++/* what the monitor can do, in the log: the first step with a monitor */
++static void dp_probe_sink(struct exynos8895_dp *dp)
++{
++	u8 dpcd[16], count, edid[EDID_LENGTH];
++	int ret;
++
++	ret = dp_aux_xfer(dp, DP_AUX_NATIVE_READ, DP_DPCD_REV, dpcd,
++			  sizeof(dpcd));
++	if (ret) {
++		dev_warn(dp->dev, "no DPCD from the sink: %d\n", ret);
++		return;
++	}
++	dev_info(dp->dev,
++		 "sink: DPCD %d.%d, up to %u Mb/s per lane, %u lanes%s%s\n",
++		 dpcd[DP_DPCD_REV] >> 4, dpcd[DP_DPCD_REV] & 0xf,
++		 drm_dp_bw_code_to_link_rate(dpcd[DP_MAX_LINK_RATE]) / 100,
++		 dpcd[DP_MAX_LANE_COUNT] & DP_MAX_LANE_COUNT_MASK,
++		 (dpcd[DP_MAX_LANE_COUNT] & DP_TPS3_SUPPORTED) ? ", TPS3" : "",
++		 (dpcd[DP_MAX_LANE_COUNT] & DP_ENHANCED_FRAME_CAP) ?
++		 ", enhanced framing" : "");
++	dev_info(dp->dev, "DPCD %16ph\n", dpcd);
++
++	if (!dp_aux_xfer(dp, DP_AUX_NATIVE_READ, DP_SINK_COUNT, &count, 1))
++		dev_info(dp->dev, "sink count %u\n", DP_GET_SINK_COUNT(count));
++
++	ret = dp_read_edid(dp, edid);
++	if (ret) {
++		dev_warn(dp->dev, "no EDID: %d\n", ret);
++		return;
++	}
++	dp_log_edid(dp, edid);
++	print_hex_dump(KERN_INFO, "EDID ", DUMP_PREFIX_OFFSET, 16, 1, edid,
++		       sizeof(edid), false);
++}
++
++static void dp_hpd_work(struct work_struct *work)
++{
++	struct exynos8895_dp *dp = container_of(work, struct exynos8895_dp,
++						hpd_work);
++	bool probe = false;
++
++	scoped_guard(mutex, &dp->lock) {
++		if (dp->altmode && dp->hpd && !dp->powered) {
++			if (!dp_power_on(dp)) {
++				dp->auto_on = true;
++				probe = true;
++			}
++		} else if ((!dp->altmode || !dp->hpd) && dp->powered &&
++			   dp->auto_on) {
++			dp_power_off(dp);
++			dp->auto_on = false;
++		}
++	}
++
++	if (probe)
++		dp_probe_sink(dp);
++}
++
++static int dp_mux_set(struct typec_mux_dev *mux, struct typec_mux_state *state)
++{
++	struct exynos8895_dp *dp = typec_mux_get_drvdata(mux);
++	bool altmode = state->alt && state->alt->svid == USB_TYPEC_DP_SID &&
++		       state->mode >= TYPEC_DP_STATE_C &&
++		       state->mode <= TYPEC_DP_STATE_E;
++	const struct typec_displayport_data *data = altmode ? state->data : NULL;
++
++	scoped_guard(mutex, &dp->lock) {
++		dp->altmode = altmode;
++		if (altmode)
++			dp->lanes = state->mode == TYPEC_DP_STATE_D ? 2 : 4;
++		dp->hpd = data && (data->status & DP_STATUS_HPD_STATE);
++		dev_info(dp->dev, "%s, %u lanes, HPD %s%s\n",
++			 altmode ? "DisplayPort" : "no DisplayPort", dp->lanes,
++			 dp->hpd ? "high" : "low",
++			 data && (data->status & DP_STATUS_IRQ_HPD) ?
++			 ", IRQ_HPD" : "");
++	}
++	schedule_work(&dp->hpd_work);
++	return 0;
++}
++
++static int dp_switch_set(struct typec_switch_dev *sw,
++			 enum typec_orientation orientation)
++{
++	struct exynos8895_dp *dp = typec_switch_get_drvdata(sw);
++
++	guard(mutex)(&dp->lock);
++	dp->flip = orientation == TYPEC_ORIENTATION_REVERSE;
++	return 0;
++}
++
++static void dp_cancel_work(void *data)
++{
++	struct exynos8895_dp *dp = data;
++
++	cancel_work_sync(&dp->hpd_work);
++	mutex_lock(&dp->lock);
++	dp_power_off(dp);
++	mutex_unlock(&dp->lock);
++}
++
++static void dp_mux_unregister(void *data)
++{
++	typec_mux_unregister(data);
++}
++
++static void dp_switch_unregister(void *data)
++{
++	typec_switch_unregister(data);
++}
++
++static int dp_register_typec(struct exynos8895_dp *dp)
++{
++	struct device *dev = dp->dev;
++	int ret;
++
++	if (device_property_present(dev, "mode-switch")) {
++		struct typec_mux_desc desc = {
++			.fwnode = dev_fwnode(dev),
++			.drvdata = dp,
++			.set = dp_mux_set,
++		};
++
++		dp->mux = typec_mux_register(dev, &desc);
++		if (IS_ERR(dp->mux))
++			return dev_err_probe(dev, PTR_ERR(dp->mux),
++					     "failed to register the mux\n");
++		ret = devm_add_action_or_reset(dev, dp_mux_unregister, dp->mux);
++		if (ret)
++			return ret;
++	}
++
++	if (device_property_present(dev, "orientation-switch")) {
++		struct typec_switch_desc desc = {
++			.fwnode = dev_fwnode(dev),
++			.drvdata = dp,
++			.set = dp_switch_set,
++		};
++
++		dp->sw = typec_switch_register(dev, &desc);
++		if (IS_ERR(dp->sw))
++			return dev_err_probe(dev, PTR_ERR(dp->sw),
++					     "failed to register the switch\n");
++		ret = devm_add_action_or_reset(dev, dp_switch_unregister,
++					       dp->sw);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ static int exynos8895_dp_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -491,6 +733,15 @@ static int exynos8895_dp_probe(struct platform_device *pdev)
+ 	drm_dp_aux_init(&dp->aux);
+ 
+ 	platform_set_drvdata(pdev, dp);
++	INIT_WORK(&dp->hpd_work, dp_hpd_work);
++	/* runs after the muxes are unregistered: nothing can queue it then */
++	ret = devm_add_action_or_reset(dev, dp_cancel_work, dp);
++	if (ret)
++		return ret;
++
++	ret = dp_register_typec(dp);
++	if (ret)
++		return ret;
+ 
+ 	dp->debugfs = debugfs_create_dir("exynos8895-dp", NULL);
+ 	debugfs_create_file("power", 0600, dp->debugfs, dp, &dp_power_fops);
+diff --git a/drivers/phy/samsung/phy-exynos5-usbdrd.c b/drivers/phy/samsung/phy-exynos5-usbdrd.c
+index 43c4dbe59..067764c60 100644
+--- a/drivers/phy/samsung/phy-exynos5-usbdrd.c
++++ b/drivers/phy/samsung/phy-exynos5-usbdrd.c
+@@ -26,6 +26,7 @@
+ #include <linux/regulator/consumer.h>
+ #include <linux/soc/samsung/exynos-regs-pmu.h>
+ #include <linux/usb/typec.h>
++#include <linux/usb/typec_dp.h>
+ #include <linux/usb/typec_mux.h>
+ 
+ /* Exynos USB PHY registers */
+@@ -541,6 +542,9 @@ struct exynos5_usbdrd_phy {
+ 	struct gpio_desc *orient_gpio;
+ 	int ss_port;
+ 	bool ss_on;
++	/* DisplayPort alternate mode owns the SuperSpeed pairs */
++	bool dp_lanes;
++	struct typec_mux_dev *mux;
+ 
+ 	struct typec_switch_dev *sw;
+ 	enum typec_orientation orientation;
+@@ -1740,6 +1744,9 @@ static const struct phy_ops exynos850_usbdrd_phy_ops = {
+ #define EXYNOS8895_DRD_PHYRESUME_DIS_BVALID	BIT(10)
+ #define EXYNOS8895_DRD_PHYRESUME_FORCE_QACT	BIT(9)
+ #define EXYNOS8895_DRD_LINKSYSTEM_LINK_SW_RST	BIT(28)
++#define EXYNOS8895_DRD_LINKSYSTEM_PHY_SW_RST	BIT(29)
++#define EXYNOS8895_DRD_PHYPARAM1_PHY_RESET_SEL	BIT(31)
++#define EXYNOS8895_DRD_PHYREG1_CR_DATA_OUT	GENMASK(16, 1)
+ #define EXYNOS8895_DRD_PHYPARAM2		0x50
+ #define EXYNOS8895_DRD_PHYPARAM2_TX_VBOOST	GENMASK(6, 4)
+ #define EXYNOS8895_DRD_PHYPARAM2_LOS_BIAS	GENMASK(2, 0)
+@@ -1811,6 +1818,124 @@ static int exynos8895_cr_write(struct exynos5_usbdrd_phy *phy_drd,
+ 	return ret;
+ }
+ 
++static int exynos8895_cr_read(struct exynos5_usbdrd_phy *phy_drd,
++			      void __iomem *base, u16 addr, u16 *val)
++{
++	u32 phyreg0;
++	int ret;
++
++	phyreg0 = readl(base + EXYNOS5_DRD_PHYREG0) & ~GENMASK(19, 0);
++	phyreg0 |= FIELD_PREP(EXYNOS8895_DRD_PHYREG0_CR_DATA_IN, addr);
++	writel(phyreg0, base + EXYNOS5_DRD_PHYREG0);
++	ret = exynos8895_cr_strobe(base, &phyreg0,
++				   EXYNOS8895_DRD_PHYREG0_CR_CAP_ADDR);
++
++	phyreg0 &= ~EXYNOS8895_DRD_PHYREG0_CR_DATA_IN;
++	writel(phyreg0, base + EXYNOS5_DRD_PHYREG0);
++	ret |= exynos8895_cr_strobe(base, &phyreg0,
++				    EXYNOS8895_DRD_PHYREG0_CR_CAP_DATA);
++	ret |= exynos8895_cr_strobe(base, &phyreg0,
++				    EXYNOS8895_DRD_PHYREG0_CR_READ);
++	*val = FIELD_GET(EXYNOS8895_DRD_PHYREG1_CR_DATA_OUT,
++			 readl(base + EXYNOS5_DRD_PHYREG1));
++	if (ret)
++		dev_warn(phy_drd->dev, "CR port read %#x timed out\n", addr);
++	return ret;
++}
++
++static void exynos8895_cr_update(struct exynos5_usbdrd_phy *phy_drd,
++				 void __iomem *base, u16 addr, u16 mask,
++				 u16 val)
++{
++	u16 reg;
++
++	if (exynos8895_cr_read(phy_drd, base, addr, &reg))
++		return;
++	exynos8895_cr_write(phy_drd, base, addr, (reg & ~mask) | (val & mask));
++}
++
++/*
++ * SuperSpeed overrides of one port for DisplayPort: the vendor kernel
++ * (usb3phy_dp_altmode_set_ss_disable) turns off the MPLL, the transmitter
++ * and the receiver of the USB 3.0 PHY so that its pins do not load the DP
++ * lanes on the same connector pairs. With @release false, the overrides
++ * are taken back.
++ */
++static void exynos8895_usbdrd_ss_override(struct exynos5_usbdrd_phy *phy_drd,
++					  void __iomem *base, bool release)
++{
++	u32 reg;
++
++	reg = readl(base + EXYNOS5_DRD_LINKPORT);
++	if (release)
++		reg |= EXYNOS8895_DRD_LINKPORT_U3_DISABLE;
++	else
++		reg &= ~EXYNOS8895_DRD_LINKPORT_U3_DISABLE;
++	writel(reg, base + EXYNOS5_DRD_LINKPORT);
++
++	/* SUP.MPLL_OVRD_IN_LO: MPLL_EN_OVRD, MPLL_EN = 0 */
++	exynos8895_cr_update(phy_drd, base, 0x0011, 0x0003,
++			     release ? 0x0002 : 0);
++	/* LANE.TX_OVRD_IN_LO: TX_CM_EN, TX_EN and TX_DATA_EN off */
++	exynos8895_cr_update(phy_drd, base, 0x1000, 0x03f0,
++			     release ? 0x02a0 : 0);
++	/*
++	 * LANE.RX_OVRD_IN_LO: RX_LOS_EN on, RX_TERM_EN, RX_DATA_EN and
++	 * RX_PLL_EN off
++	 */
++	exynos8895_cr_update(phy_drd, base, 0x1005, 0x3c3c,
++			     release ? 0x3828 : 0);
++	/* LANE.RX_OVRD_IN_HI: RX_RESET held */
++	exynos8895_cr_update(phy_drd, base, 0x1006, 0x3000,
++			     release ? 0x3000 : 0);
++}
++
++/* both ports to DisplayPort: USB stays at high speed on port 0 */
++static void exynos8895_usbdrd_ss_release(struct exynos5_usbdrd_phy *phy_drd)
++{
++	void __iomem *bases[] = { phy_drd->reg_phy, phy_drd->reg_phy2 };
++	unsigned int i;
++	u32 reg;
++
++	for (i = 0; i < ARRAY_SIZE(bases); i++) {
++		void __iomem *base = bases[i];
++
++		/* the CR port needs the SuperSpeed part powered */
++		reg = readl(base + EXYNOS5_DRD_PHYTEST);
++		if (!(reg & PHYTEST_POWERDOWN_SSP))
++			continue;
++		writel(reg & ~PHYTEST_POWERDOWN_SSP, base + EXYNOS5_DRD_PHYTEST);
++
++		/* then a PHY reset, as the vendor kernel does */
++		reg = readl(base + EXYNOS5_DRD_PHYPARAM1);
++		writel(reg | EXYNOS8895_DRD_PHYPARAM1_PHY_RESET_SEL,
++		       base + EXYNOS5_DRD_PHYPARAM1);
++		reg = readl(base + EXYNOS5_DRD_LINKSYSTEM);
++		writel(reg | EXYNOS8895_DRD_LINKSYSTEM_PHY_SW_RST,
++		       base + EXYNOS5_DRD_LINKSYSTEM);
++		udelay(10);
++		writel(reg & ~EXYNOS8895_DRD_LINKSYSTEM_PHY_SW_RST,
++		       base + EXYNOS5_DRD_LINKSYSTEM);
++		udelay(10);
++		reg = readl(base + EXYNOS5_DRD_PHYPARAM1);
++		writel(reg & ~EXYNOS8895_DRD_PHYPARAM1_PHY_RESET_SEL,
++		       base + EXYNOS5_DRD_PHYPARAM1);
++		udelay(75);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(bases); i++)
++		exynos8895_usbdrd_ss_override(phy_drd, bases[i], true);
++
++	dev_info(phy_drd->dev, "SuperSpeed lanes given to DisplayPort\n");
++}
++
++static void exynos8895_usbdrd_ss_restore(struct exynos5_usbdrd_phy *phy_drd)
++{
++	exynos8895_usbdrd_ss_override(phy_drd, phy_drd->reg_phy, false);
++	exynos8895_usbdrd_ss_override(phy_drd, phy_drd->reg_phy2, false);
++	dev_info(phy_drd->dev, "SuperSpeed lanes back to USB\n");
++}
++
+ /* SuperSpeed tuning for device mode (vendor values for Exynos8895) */
+ static void exynos8895_usbdrd_ss_tune(struct exynos5_usbdrd_phy *phy_drd,
+ 				      void __iomem *base)
+@@ -1915,7 +2040,8 @@ static irqreturn_t exynos8895_usbdrd_orient_irq(int irq, void *data)
+ 
+ 	guard(mutex)(&phy_drd->phy_mutex);
+ 	port = exynos8895_usbdrd_orientation(phy_drd);
+-	if (phy_drd->ss_on && port != phy_drd->ss_port)
++	/* with DisplayPort both ports stay released, whatever the plug */
++	if (phy_drd->ss_on && !phy_drd->dp_lanes && port != phy_drd->ss_port)
+ 		exynos8895_usbdrd_ss_select(phy_drd, port);
+ 
+ 	return IRQ_HANDLED;
+@@ -2169,6 +2295,8 @@ static int exynos8895_usbdrd_phy_power_on(struct phy *phy)
+ 		/* pick up a plug flipped while the PHY was off, then tune */
+ 		exynos8895_usbdrd_ss_select(phy_drd,
+ 					    exynos8895_usbdrd_orientation(phy_drd));
++		if (phy_drd->dp_lanes)
++			exynos8895_usbdrd_ss_release(phy_drd);
+ 	}
+ 
+ 	return 0;
+@@ -2396,6 +2524,42 @@ static int exynos5_usbdrd_orien_sw_set(struct typec_switch_dev *sw,
+ 	return 0;
+ }
+ 
++/*
++ * Type-C mux: in DisplayPort alternate mode (pin assignment C, D or E) the
++ * SuperSpeed pairs carry DP, so both ports of the USB 3.0 PHY let go of
++ * them. Like the vendor kernel, USB then runs at high speed even with pin
++ * assignment D.
++ */
++static int exynos8895_usbdrd_mux_set(struct typec_mux_dev *mux,
++				     struct typec_mux_state *state)
++{
++	struct exynos5_usbdrd_phy *phy_drd = typec_mux_get_drvdata(mux);
++	bool dp = state->alt && state->alt->svid == USB_TYPEC_DP_SID &&
++		  state->mode >= TYPEC_DP_STATE_C &&
++		  state->mode <= TYPEC_DP_STATE_E;
++
++	guard(mutex)(&phy_drd->phy_mutex);
++	if (dp == phy_drd->dp_lanes)
++		return 0;
++	phy_drd->dp_lanes = dp;
++	if (!phy_drd->ss_on)
++		return 0;
++
++	if (dp) {
++		exynos8895_usbdrd_ss_release(phy_drd);
++	} else {
++		exynos8895_usbdrd_ss_restore(phy_drd);
++		exynos8895_usbdrd_ss_select(phy_drd,
++					    exynos8895_usbdrd_orientation(phy_drd));
++	}
++	return 0;
++}
++
++static void exynos8895_usbdrd_mux_unregister(void *data)
++{
++	typec_mux_unregister(data);
++}
++
+ static void exynos5_usbdrd_orien_switch_unregister(void *data)
+ {
+ 	struct exynos5_usbdrd_phy *phy_drd = data;
+@@ -2431,6 +2595,26 @@ static int exynos5_usbdrd_setup_notifiers(struct exynos5_usbdrd_phy *phy_drd)
+ 					     "Failed to register TypeC orientation devm action\n");
+ 	}
+ 
++	if (phy_drd->drv_data->phy_ops == &exynos8895_usbdrd_phy_ops &&
++	    device_property_present(phy_drd->dev, "mode-switch")) {
++		struct typec_mux_desc mux_desc = { };
++
++		mux_desc.drvdata = phy_drd;
++		mux_desc.fwnode = dev_fwnode(phy_drd->dev);
++		mux_desc.set = exynos8895_usbdrd_mux_set;
++
++		phy_drd->mux = typec_mux_register(phy_drd->dev, &mux_desc);
++		if (IS_ERR(phy_drd->mux))
++			return dev_err_probe(phy_drd->dev, PTR_ERR(phy_drd->mux),
++					     "Failed to register the TypeC mux\n");
++
++		ret = devm_add_action_or_reset(phy_drd->dev,
++					       exynos8895_usbdrd_mux_unregister,
++					       phy_drd->mux);
++		if (ret)
++			return ret;
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/usb/typec/s2mm005.c b/drivers/usb/typec/s2mm005.c
+index 00b09410d..ba0a65e2f 100644
+--- a/drivers/usb/typec/s2mm005.c
++++ b/drivers/usb/typec/s2mm005.c
+@@ -19,9 +19,11 @@
+  * allows it, the chip discovers the partner, enters the mode and sends the
+  * DP Configure by itself. The host only reads the VDMs the chip received
+  * and picks the pin assignment. HPD comes from the partner as DP Status
+- * Update and Attention VDMs. For now the driver only logs this; the lane
+- * muxes and the DP controller are not driven yet. The firmware update of
+- * the vendor driver is not done.
++ * Update and Attention VDMs. Once the partner acknowledged the DP
++ * Configure, the muxes of the connector (the USB PHY and the DP
++ * transmitter) get the pin assignment, the plug orientation and HPD, as
++ * with the firmware-run alternate modes of pmic_glink. The firmware update
++ * of the vendor driver is not done.
+  *
+  * Devices without the Rd pull-down on CC (common on cheap USB-C gadgets)
+  * are not seen by the chip. Writing "source" to the port_type attribute of
+@@ -30,6 +32,7 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
+@@ -41,6 +44,7 @@
+ #include <linux/usb/pd_vdo.h>
+ #include <linux/usb/role.h>
+ #include <linux/usb/typec_dp.h>
++#include <linux/usb/typec_mux.h>
+ #include <linux/usb/typec.h>
+ 
+ /* write 1: acknowledge the interrupt */
+@@ -133,6 +137,14 @@ struct s2mm005 {
+ 	u8 dp_pin;		/* pin assignment sent to the firmware, 0 if none */
+ 	bool dp_configured;
+ 	u32 dp_status;
++	/* the muxes of the connector, looked up at the first DP partner */
++	struct fwnode_handle *connector;
++	struct gpio_desc *orientation;
++	struct typec_mux *mux;
++	struct typec_switch *sw;
++	bool muxes_found;
++	bool dp_muxed;		/* the muxes are in DP mode */
++	struct typec_altmode dp_alt;
+ };
+ 
+ static int s2mm005_read(struct s2mm005 *s2mm, u16 reg, void *buf, u16 len)
+@@ -523,8 +535,78 @@ static int s2mm005_read_vdm(struct s2mm005 *s2mm, u16 reg,
+ 	return 0;
+ }
+ 
++static void s2mm005_find_muxes(struct s2mm005 *s2mm)
++{
++	struct typec_mux *mux;
++	struct typec_switch *sw;
++
++	if (s2mm->muxes_found)
++		return;
++
++	mux = fwnode_typec_mux_get(s2mm->connector);
++	if (IS_ERR(mux)) {
++		dev_info(s2mm->dev, "Type-C muxes not ready: %ld\n",
++			 PTR_ERR(mux));
++		return;
++	}
++	sw = fwnode_typec_switch_get(s2mm->connector);
++	if (IS_ERR(sw)) {
++		dev_info(s2mm->dev, "Type-C switches not ready: %ld\n",
++			 PTR_ERR(sw));
++		typec_mux_put(mux);
++		return;
++	}
++	s2mm->mux = mux;
++	s2mm->sw = sw;
++	s2mm->muxes_found = true;
++}
++
++/* the DP state to the muxes, or back to USB with @dp false */
++static void s2mm005_dp_mux(struct s2mm005 *s2mm, bool dp)
++{
++	struct typec_displayport_data data = { };
++	struct typec_mux_state state = { };
++	enum typec_orientation orientation;
++	u8 pin = s2mm->dp_pin;
++	int ret;
++
++	if (!dp && !s2mm->dp_muxed)
++		return;
++	s2mm005_find_muxes(s2mm);
++	if (!s2mm->muxes_found)
++		return;
++
++	if (dp) {
++		orientation = gpiod_get_value_cansleep(s2mm->orientation) > 0 ?
++			      TYPEC_ORIENTATION_REVERSE :
++			      TYPEC_ORIENTATION_NORMAL;
++		typec_set_orientation(s2mm->port, orientation);
++		typec_switch_set(s2mm->sw, orientation);
++
++		data.status = s2mm->dp_status | DP_STATUS_ENABLED;
++		data.conf = DP_CONF_SET_PIN_ASSIGN(pin);
++		state.alt = &s2mm->dp_alt;
++		state.data = &data;
++		state.mode = pin == BIT(DP_PIN_ASSIGN_D) ? TYPEC_DP_STATE_D :
++			     pin == BIT(DP_PIN_ASSIGN_E) ? TYPEC_DP_STATE_E :
++			     TYPEC_DP_STATE_C;
++	} else {
++		state.mode = TYPEC_STATE_USB;
++	}
++
++	ret = typec_mux_set(s2mm->mux, &state);
++	if (ret)
++		dev_err(s2mm->dev, "failed to set the muxes: %d\n", ret);
++	if (!dp) {
++		typec_switch_set(s2mm->sw, TYPEC_ORIENTATION_NONE);
++		typec_set_orientation(s2mm->port, TYPEC_ORIENTATION_NONE);
++	}
++	s2mm->dp_muxed = dp;
++}
++
+ static void s2mm005_dp_reset(struct s2mm005 *s2mm)
+ {
++	s2mm005_dp_mux(s2mm, false);
+ 	if (s2mm->dp)
+ 		dev_info(s2mm->dev, "DisplayPort partner gone\n");
+ 	s2mm->dp = false;
+@@ -575,6 +657,10 @@ static void s2mm005_dp_status(struct s2mm005 *s2mm, u16 reg, const char *what)
+ 		 (status & DP_STATUS_PREFER_MULTI_FUNC) ? ", wants USB too" : "");
+ 	s2mm->dp_status = status;
+ 
++	/* HPD changes once the mode is set up */
++	if (s2mm->dp_configured)
++		s2mm005_dp_mux(s2mm, true);
++
+ 	if (s2mm->dp_pin || !DP_STATUS_CONNECTION(status))
+ 		return;
+ 
+@@ -655,6 +741,8 @@ static void s2mm005_vdm(struct s2mm005 *s2mm, u32 flags)
+ 				      CMDT_RSP_ACK;
+ 		dev_info(s2mm->dev, "DP configure: %s\n",
+ 			 s2mm->dp_configured ? "ACK" : "NAK");
++		if (s2mm->dp_configured && s2mm->dp_pin)
++			s2mm005_dp_mux(s2mm, true);
+ 	}
+ 
+ 	if (flags & S2MM005_VDM_ATTENTION)
+@@ -703,6 +791,15 @@ static void s2mm005_put_role_switch(void *data)
+ 	usb_role_switch_put(data);
+ }
+ 
++static void s2mm005_put_connector(void *data)
++{
++	struct s2mm005 *s2mm = data;
++
++	typec_mux_put(s2mm->mux);
++	typec_switch_put(s2mm->sw);
++	fwnode_handle_put(s2mm->connector);
++}
++
+ static void s2mm005_unregister_port(void *data)
+ {
+ 	typec_unregister_port(data);
+@@ -738,6 +835,17 @@ static int s2mm005_probe(struct i2c_client *client)
+ 	if (ret)
+ 		return ret;
+ 
++	s2mm->dp_alt.svid = USB_TYPEC_DP_SID;
++	s2mm->dp_alt.mode = USB_TYPEC_DP_MODE;
++
++	/* shared with the USB PHY, which reads it for the SuperSpeed port */
++	s2mm->orientation = devm_gpiod_get_optional(dev, "orientation",
++						    GPIOD_IN |
++						    GPIOD_FLAGS_BIT_NONEXCLUSIVE);
++	if (IS_ERR(s2mm->orientation))
++		return dev_err_probe(dev, PTR_ERR(s2mm->orientation),
++				     "failed to get the orientation GPIO\n");
++
+ 	ret = s2mm005_read(s2mm, S2MM005_REG_FUNC_STATE, &raw, sizeof(raw));
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "no answer from the chip\n");
+@@ -773,7 +881,13 @@ static int s2mm005_probe(struct i2c_client *client)
+ 	cap.driver_data = s2mm;
+ 	cap.ops = &s2mm005_ops;
+ 	s2mm->port = typec_register_port(dev, &cap);
+-	fwnode_handle_put(connector);
++	s2mm->connector = connector;
++	ret = devm_add_action_or_reset(dev, s2mm005_put_connector, s2mm);
++	if (ret) {
++		if (!IS_ERR(s2mm->port))
++			typec_unregister_port(s2mm->port);
++		return ret;
++	}
+ 	if (IS_ERR(s2mm->port))
+ 		return dev_err_probe(dev, PTR_ERR(s2mm->port),
+ 				     "failed to register the Type-C port\n");
+-- 
+2.39.5
+

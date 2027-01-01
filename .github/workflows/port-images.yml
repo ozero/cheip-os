@@ -1,6 +1,8 @@
 # One-click images for the ported devices that install with fastboot:
 # boot.img and the system image of each, built from this release's shell
 # and the device's own folder, put in the pre-release "ports".
+# Each device gets the shell of its own arch (device.json): aarch64 or x86.
+# A device flashed with Odin (samsung-santos10wifi) gets its .tar.md5 instead.
 # The porters try them before the installer offers them to everyone.
 #
 # By hand (Actions, Port images, Run workflow), after a release is out.
@@ -26,7 +28,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       list: ${{ steps.m.outputs.list }}
+      arches: ${{ steps.m.outputs.arches }}
     steps:
+      - uses: actions/checkout@v4
       - id: m
         env:
           DEVS: ${{ inputs.devices }}
@@ -34,43 +38,61 @@ jobs:
           # only plain codenames
           list=$(printf '%s\n' $DEVS | grep -E '^[a-z0-9-]+$' | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
           echo "list=$list" >> "$GITHUB_OUTPUT"
+          # the shells to build: one per arch among the devices (aarch64
+          # when device.json says nothing; a missing device fails in image)
+          arches=$(python3 - "$list" <<'PY'
+          import json, os, sys
+          arches = set()
+          for d in json.loads(sys.argv[1]):
+              f = f"devices/{d}/device.json"
+              arches.add(json.load(open(f)).get("arch", "aarch64") if os.path.isfile(f) else "aarch64")
+          print(json.dumps(sorted(a for a in arches if a in ("aarch64", "x86")) or ["aarch64"]))
+          PY
+          )
+          echo "arches=$arches" >> "$GITHUB_OUTPUT"
 
-  shell-aarch64:
+  shell:
+    needs: matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJson(needs.matrix.outputs.arches) }}
     env:
-      CHEIP_ARCH: aarch64
-      CHEIP_FEATURES: device
+      CHEIP_ARCH: ${{ matrix.arch }}
+      # Skia on 64-bit phones, as in the updates
+      CHEIP_FEATURES: ${{ matrix.arch == 'aarch64' && 'device-skia' || 'device' }}
     steps:
       - uses: actions/checkout@v4
       - name: Version
         run: |
           VER="$(tr -d ' \n' < RELEASE)"
           sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
-      - name: Alpine edge aarch64 sysroot
+      - name: Alpine edge sysroot
         run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-musl
+          targets: ${{ matrix.arch == 'x86' && 'i686-unknown-linux-musl' || 'aarch64-unknown-linux-musl' }}
       - uses: Swatinem/rust-cache@v2
         with:
           # fresh caches after the Ubuntu 26.04 runs left broken ones (10/12)
           prefix-key: v2-u2404
           workspaces: shell
-          shared-key: aarch64-release
+          shared-key: ${{ matrix.arch == 'aarch64' && 'aarch64-skia' || 'x86-release' }}
       - name: Build
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
-        run: sh scripts/cross-shell.sh sysroot cheip-shell-aarch64 strip
+        run: sh scripts/cross-shell.sh sysroot "cheip-shell-$CHEIP_ARCH" strip
       - uses: actions/upload-artifact@v4
         with:
-          name: port-shell-aarch64
-          path: cheip-shell-aarch64
+          name: port-shell-${{ matrix.arch }}
+          path: cheip-shell-${{ matrix.arch }}
           retention-days: 3
 
   image:
-    needs: [matrix, shell-aarch64]
+    needs: [matrix, shell]
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -81,9 +103,13 @@ jobs:
       DEV: ${{ matrix.device }}
     steps:
       - uses: actions/checkout@v4
+      - name: Arch
+        run: |
+          test -f "devices/$DEV/device.json" || { echo "::error::no devices/$DEV"; exit 1; }
+          echo "ARCH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("arch", "aarch64"))' "devices/$DEV/device.json")" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
-          name: port-shell-aarch64
+          name: port-shell-${{ env.ARCH }}
           path: prebuilt/
       - name: Version and the shell in the source
         env:
@@ -96,8 +122,8 @@ jobs:
           sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
           sed -i "s/^pkgver=.*/pkgver=$VER/" packaging/cheip-shell/APKBUILD packaging/postmarketos-ui-cheip/APKBUILD
           (cd shell && cargo metadata --format-version 1 > /dev/null)
-          chmod 755 prebuilt/cheip-shell-aarch64 && git add -f prebuilt/cheip-shell-aarch64
-          if gh release download shell-dev -p "cheip-calls-aarch64.tar.gz" -p "cheip-calls-aarch64.tar.gz.sha256" -D prebuilt --clobber 2>/dev/null && (cd prebuilt && sha256sum -c cheip-calls-aarch64.tar.gz.sha256); then git add -f prebuilt/cheip-calls-aarch64.tar.gz; else echo "::warning::no call engine for aarch64"; fi
+          chmod 755 "prebuilt/cheip-shell-$ARCH" && git add -f "prebuilt/cheip-shell-$ARCH"
+          if gh release download shell-dev -p "cheip-calls-$ARCH.tar.gz" -p "cheip-calls-$ARCH.tar.gz.sha256" -D prebuilt --clobber 2>/dev/null && (cd prebuilt && sha256sum -c "cheip-calls-$ARCH.tar.gz.sha256"); then git add -f "prebuilt/cheip-calls-$ARCH.tar.gz"; else echo "::warning::no call engine for $ARCH"; fi
           git -c user.name=ci -c user.email=ci@cheipstudio.org commit -qam "release $VER"
       - name: pmbootstrap
         run: |
@@ -155,7 +181,7 @@ jobs:
             pmbootstrap checksum "$pk" || { echo "::error::checksum $pk"; tail -n 60 "$WORK/log.txt"; exit 1; }
           done
           # a mirror that fails once is tried again
-          pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip $EXTRA || { sleep 60; pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip $EXTRA; } || { tail -n 120 "$WORK/log.txt"; exit 1; }
+          pmbootstrap build --arch "$ARCH" cheip-shell postmarketos-ui-cheip $EXTRA || { sleep 60; pmbootstrap build --arch "$ARCH" cheip-shell postmarketos-ui-cheip $EXTRA; } || { tail -n 120 "$WORK/log.txt"; exit 1; }
       - name: Device kernel and image
         run: |
           set -x
@@ -167,6 +193,12 @@ jobs:
               # built here: the mirror has a kernel of the same version without it
               printf '#!/bin/sh\nif [ "$1" = "-y" ] && [ "$2" = "install" ]; then pmbootstrap -y build --force --arch aarch64 linux-postmarketos-qcom-sm8150 || exit 1; fi\nexec pmbootstrap "$@"\n' > /tmp/pmb && chmod +x /tmp/pmb
               PMB=/tmp/pmb CHEIP_OUT="$PWD/out" sh devices/lg-mh2lm/build.sh || { tail -n 150 "$WORK/log.txt"; exit 1; }
+              ;;
+            samsung-santos10wifi)
+              # flashed with Odin: its build.sh installs, exports and packs
+              # boot.img and system.img into a .tar.md5 for the AP slot
+              CHEIP_INSTALL_PASSWORD="$PMOS_PASSWORD" sh "devices/$DEV/build.sh" "$APORTS" "$PWD" odin || { tail -n 150 "$WORK/log.txt"; exit 1; }
+              mv cheip-santos10wifi.tar.md5 "out/$DEV.tar.md5"
               ;;
             *)
               if [ -f "devices/$DEV/build.sh" ]; then
@@ -188,13 +220,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd out
+          gh release view ports >/dev/null 2>&1 || gh release create ports --prerelease --target main --title "Port images (testing)" --notes "Images of the ported devices for their porters to try. Not for everyone yet: the installer offers them once tested. First password: 147147."
+          if [ -f "$DEV.tar.md5" ]; then
+            # an Odin device: one package, no pieces for the one-click
+            # installer (it flashes with fastboot only)
+            xz -T0 -6 "$DEV.tar.md5"
+            sha256sum "$DEV.tar.md5.xz" > "$DEV.sha256"
+            cat "$DEV.sha256"
+            echo "$VER" > "$DEV.version"
+            gh release upload ports "$DEV.tar.md5.xz" "$DEV.sha256" "$DEV.version" --clobber
+            echo "::notice::$DEV Odin package ($VER) in the release ports"
+            exit 0
+          fi
           cp -L boot.img "$DEV-boot.img"
           xz -T0 -6 -c "$(readlink -f "$DEV.img")" > "$DEV.img.xz"
           sha256sum "$DEV-boot.img" "$DEV.img.xz" > "$DEV.sha256"
           cat "$DEV.sha256"
-          # their own pre-release "ports", always the latest images: it does
-          # not wait for the version's release, the installer links stay the same
-          gh release view ports >/dev/null 2>&1 || gh release create ports --prerelease --target main --title "Port images (testing)" --notes "Images of the ported devices for their porters to try. Not for everyone yet: the installer offers them once tested. First password: 147147."
+          # their own pre-release "ports" (made above), always the latest images:
+          # it does not wait for the version's release, the installer links stay the same
           echo "$VER" > "$DEV.version"
           # the image in pieces for the one-click installer (the browser gets
           # them through the bot's worker, which adds what GitHub lacks: CORS)

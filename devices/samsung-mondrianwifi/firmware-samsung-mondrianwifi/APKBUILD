@@ -1,0 +1,38 @@
+# The files are Samsung/Qualcomm property and not in this repository:
+# take them from your own tablet, see README.md.
+# WCNSS (Pronto) Wi-Fi NV calibration for the SM-T320. The remoteproc blobs
+# (wcnss, adsp, venus, mba) are NOT packaged: msm-firmware-loader picks them
+# up from the apnhlos/modem partitions at boot.
+# Source: /vendor/firmware/wlan/prima/ on ColtOS (Samsung stock blob).
+# Also the Adreno 330 microcode (a330_pm4/a330_pfp) from /system/vendor/firmware
+# of the stock firmware, for the render-only GPU.
+pkgname=firmware-samsung-mondrianwifi
+pkgver=1
+pkgrel=2
+pkgdesc="Samsung Galaxy Tab Pro 8.4 Wi-Fi WCNSS NV calibration and Adreno microcode"
+url="https://github.com/Valera1978/android_vendor_samsung_mondrianwifi"
+arch="armv7"
+license="proprietary"
+options="!check !strip !archcheck !tracedeps pmb:cross-native"
+source="
+	WCNSS_qcom_wlan_nv.bin
+	a330_pm4.fw
+	a330_pfp.fw
+	ice40-mondrianwifi.fw
+"
+
+package() {
+	install -Dm644 "$srcdir"/WCNSS_qcom_wlan_nv.bin \
+		"$pkgdir"/lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin
+	install -Dm644 "$srcdir"/a330_pm4.fw "$srcdir"/a330_pfp.fw \
+		-t "$pkgdir"/lib/firmware/qcom/
+	# IR blaster FPGA: spiword_i2c_r3 from Samsung's drivers/barcode_emul/barcode_emul_ice4_hlte.h
+	install -Dm644 "$srcdir"/ice40-mondrianwifi.fw "$pkgdir"/lib/firmware/ice40xx/mondrianwifi.fw
+}
+
+sha512sums="
+88b748add877495b72554086a5fd9579597f8615b9adc2aa0c37c7e74684bf148384664f968bf962d3c3b448c426bb0b37cd06ad4f8c0e523b51f48664b7798d  WCNSS_qcom_wlan_nv.bin
+999e3e0777b8dffc0e0d20b214c8217dab577a31753b6a29af2fae57293693196e992a905265e35a586a7978c04547aa8c88496dbe6f836b74ed39026eaa5f05  a330_pm4.fw
+a642584990333d62ba6a985eeaddc6898c37a8e80aabb61121f93a90d5076861eb698422101e7b00706b7d3dfc00f9f358ea5e44a70fda7369931eb58b455931  a330_pfp.fw
+05d45c9dbc901d35671e4986003a708e0fd7e18642077e24b2a2cd76068804678921575374c63e7f0e68bc8d89fca9226b8759764e6a9188f73650c7864efea5  ice40-mondrianwifi.fw
+"

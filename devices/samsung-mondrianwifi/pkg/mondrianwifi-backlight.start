@@ -1,0 +1,3 @@
+#!/bin/sh
+# As on the other MSM8974 ports: make sure the backlight is on once the shell runs
+(sleep 25; for f in /sys/class/backlight/*/bl_power; do echo 0 > "$f"; done) &

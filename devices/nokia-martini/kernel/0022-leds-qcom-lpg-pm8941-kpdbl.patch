@@ -1,0 +1,456 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: OpenCode <noreply@opencode.ai>
+Date: Sun, 27 Dec 2026 12:00:00 +0000
+Subject: [PATCH] leds: qcom-lpg: add support for PM8941 KPDBL
+
+The PM8941 keypad backlight (KPDBL) is a separate SPMI peripheral in
+USID 1 with four LPG/GPLED channels at 0xe400..0xe700 and row control
+registers at 0xe200. Add a "qcom,pm8941-kpdbl-lpg" compatible with
+those four channels and enable the keyboard row scanning/module in the
+probe path.
+
+The GPLED channels need the downstream programming: 7/8-bit PWM size,
+glitch removal left enabled, and both the PWM_LO and ramp-generator bits
+set in ENABLE_CONTROL together with PWM source select (0xe6) when
+enabled, plus the KPDBL module bit only while a row is on.
+
+PM8941 GPLED channels evaluate the full 9-bit PWM_VALUE register even
+with a 7/8-bit PWM size, so full brightness must write 0x1ff (setting the
+PWM_VALUE MSB); the duty is scaled from the 7/8-bit range to 9 bits so
+all three keys reach full brightness after a 0->511 cycle.  The GPLED
+channels must be re-applied after enabling the KPDBL module, as the
+downstream driver enables the module before configuring the channels,
+and the boost fallback only writes the enable bit when it is not already
+set.
+
+The rows need VBST (not VPH_PWR) as source and the PM8941 5 V boost
+(S4 / pm8941_5v) enabled while any row is active. The optional vbst
+supply is grabbed from DT and falls back to enabling the boost directly
+when the DT lacks it.
+
+The binding is updated to document the new compatible (without LUT
+nvmem), the vbst-supply, and the SPMI PMIC binding allows the
+"kpdbl-lpg" child node.
+
+Signed-off-by: OpenCode <noreply@opencode.ai>
+---
+--- a/drivers/leds/rgb/leds-qcom-lpg.c
++++ b/drivers/leds/rgb/leds-qcom-lpg.c
+@@ -13,6 +13,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pwm.h>
+ #include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/qcom-pbs.h>
+ 
+@@ -50,6 +51,17 @@
+ #define TRI_LED_EN_CTL		0x46
+ #define TRI_LED_ATC_CTL		0x47
+ 
++#define KPDBL_ROW_SRC_SEL_REG	0x40
++#define  KPDBL_ROW_SRC_SEL_MASK	GENMASK(3, 0)
++#define KPDBL_ENABLE_REG	0x46
++#define  KPDBL_ENABLE_MODULE	BIT(7)
++#define KPDBL_ROW_SRC_REG	0xe5
++#define  KPDBL_ROW_SCAN_EN	BIT(7)
++#define  KPDBL_ROW_SRC_EN_MASK	GENMASK(3, 0)
++#define  KPDBL_ROW_SRC_ALL	(KPDBL_ROW_SCAN_EN | KPDBL_ROW_SRC_EN_MASK)
++#define PM8941_BOOST_ENABLE_REG	0xa046
++#define  PM8941_BOOST_ENABLE	BIT(7)
++
+ #define LPG_LUT_REG(x)		(0x40 + (x) * 2)
+ #define RAMP_CONTROL_REG	0xc8
+ 
+@@ -128,6 +140,9 @@
+ 	bool triled_has_atc_ctl;
+ 	bool triled_has_src_sel;
+ 
++	struct regulator *kpdbl_vbst;
++	bool kpdbl_powered;
++
+ 	struct lpg_channel *channels;
+ 	unsigned int num_channels;
+ };
+@@ -138,6 +153,7 @@
+  * @base:	base address of the PWM channel
+  * @triled_mask: mask in TRILED to enable this channel
+  * @lut_mask:	mask in LUT to start pattern generator for this channel
++ * @gpled:	channel is a PM8941 KPDBL/GPLED channel
+  * @subtype:	PMIC hardware block subtype
+  * @sdam_offset:	channel offset in LPG SDAM
+  * @in_use:	channel is exposed to LED framework
+@@ -167,6 +183,7 @@
+ 	u32 base;
+ 	unsigned int triled_mask;
+ 	unsigned int lut_mask;
++	bool gpled;
+ 	unsigned int subtype;
+ 	u32 sdam_offset;
+ 
+@@ -221,11 +238,13 @@
+  * @sdam_offset:	Channel offset in LPG SDAM
+  * @base:		base address for PWM channel registers
+  * @triled_mask:	bitmask for controlling this channel in TRILED
++ * @gpled:		channel is a PM8941 KPDBL/GPLED channel
+  */
+ struct lpg_channel_data {
+ 	unsigned int sdam_offset;
+ 	unsigned int base;
+ 	u8 triled_mask;
++	bool gpled;
+ };
+ 
+ /**
+@@ -235,6 +254,8 @@
+  * @triled_base:	base address of TRILED
+  * @triled_has_atc_ctl:	true if there is TRI_LED_ATC_CTL register
+  * @triled_has_src_sel:	true if there is TRI_LED_SRC_SEL register
++ * @kpdbl_base:		base address of the KPDBL block (optional)
++ * @kpdbl_vbst:		KPDBL rows are supplied from the VBST boost
+  * @num_channels:	number of channels in LPG
+  * @channels:		list of channel initialization data
+  */
+@@ -244,6 +265,8 @@
+ 	unsigned int triled_base;
+ 	bool triled_has_atc_ctl;
+ 	bool triled_has_src_sel;
++	unsigned int kpdbl_base;
++	bool kpdbl_vbst;
+ 	int num_channels;
+ 	const struct lpg_channel_data *channels;
+ };
+@@ -414,6 +437,7 @@
+ static const unsigned int lpg_clk_rates_hi_res[] = {0, 1024, 32768, 19200000, 76800000};
+ static const unsigned int lpg_pre_divs[] = {1, 3, 5, 6};
+ static const unsigned int lpg_pwm_resolution[] = {6, 9};
++static const unsigned int lpg_pwm_resolution_gpled[] = {7, 8};
+ static const unsigned int lpg_pwm_resolution_hi_res[] = {8, 9, 10, 11, 12, 13, 14, 15};
+ 
+ static int lpg_calc_freq(struct lpg_channel *chan, uint64_t period)
+@@ -448,7 +472,13 @@
+ 	 * reject anything below minimum period.
+ 	 */
+ 
+-	if (chan->subtype == LPG_SUBTYPE_HI_RES_PWM) {
++	if (chan->gpled) {
++		clk_rate_arr = lpg_clk_rates;
++		clk_len = ARRAY_SIZE(lpg_clk_rates);
++		pwm_resolution_arr = lpg_pwm_resolution_gpled;
++		pwm_resolution_count = ARRAY_SIZE(lpg_pwm_resolution_gpled);
++		max_res = BIT(8);
++	} else if (chan->subtype == LPG_SUBTYPE_HI_RES_PWM) {
+ 		clk_rate_arr = lpg_clk_rates_hi_res;
+ 		clk_len = ARRAY_SIZE(lpg_clk_rates_hi_res);
+ 		pwm_resolution_arr = lpg_pwm_resolution_hi_res;
+@@ -528,8 +558,30 @@
+ 	unsigned int max;
+ 	unsigned int val;
+ 	unsigned int clk_rate;
++	u64 denom;
+ 
+-	if (chan->subtype == LPG_SUBTYPE_HI_RES_PWM) {
++	if (chan->gpled) {
++		/*
++		 * PM8941 GPLED channels evaluate the full 9-bit PWM_VALUE
++		 * register range even though PWM_SIZE is limited to 7/8 bits.
++		 * Scale the 7/8-bit duty to 9 bits, otherwise full brightness
++		 * only reaches about half duty (the back key stays dark).
++		 */
++		unsigned int gpled_max;
++		u64 num;
++
++		gpled_max = BIT(lpg_pwm_resolution_gpled[chan->pwm_resolution_sel]) - 1;
++		max = LPG_RESOLUTION_9BIT - 1;
++		clk_rate = lpg_clk_rates[chan->clk_sel];
++
++		num = (u64)duty * clk_rate * max;
++		denom = (u64)NSEC_PER_SEC * lpg_pre_divs[chan->pre_div_sel] *
++			(1 << chan->pre_div_exp) * gpled_max;
++
++		val = div64_u64(num + denom / 2, denom);
++		chan->pwm_value = min(val, max);
++		return;
++	} else if (chan->subtype == LPG_SUBTYPE_HI_RES_PWM) {
+ 		max = BIT(lpg_pwm_resolution_hi_res[chan->pwm_resolution_sel]) - 1;
+ 		clk_rate = lpg_clk_rates_hi_res[chan->clk_sel];
+ 	} else {
+@@ -556,7 +608,11 @@
+ 	/* Specify resolution, based on the subtype of the channel */
+ 	switch (chan->subtype) {
+ 	case LPG_SUBTYPE_LPG:
+-		val |= GENMASK(5, 4);
++		if (chan->gpled)
++			val |= FIELD_PREP(GENMASK(5, 4),
++					  lpg_pwm_resolution_gpled[chan->pwm_resolution_sel] - 6);
++		else
++			val |= GENMASK(5, 4);
+ 		break;
+ 	case LPG_SUBTYPE_PWM:
+ 		val |= FIELD_PREP(PWM_SIZE_SELECT_MASK, chan->pwm_resolution_sel);
+@@ -583,6 +639,10 @@
+ {
+ 	struct lpg *lpg = chan->lpg;
+ 
++	/* KPDBL/GPLED leaves glitch removal enabled like the downstream driver */
++	if (chan->gpled)
++		return;
++
+ 	regmap_update_bits(lpg->map, chan->base + PWM_TYPE_CONFIG_REG,
+ 			   LPG_ENABLE_GLITCH_REMOVAL, 0);
+ }
+@@ -693,6 +753,7 @@
+ }
+ 
+ #define LPG_ENABLE_CONTROL_OUTPUT		BIT(7)
++#define LPG_ENABLE_CONTROL_PWM_LO		BIT(6)
+ #define LPG_ENABLE_CONTROL_BUFFER_TRISTATE	BIT(5)
+ #define LPG_ENABLE_CONTROL_SRC_PWM		BIT(2)
+ #define LPG_ENABLE_CONTROL_RAMP_GEN		BIT(1)
+@@ -704,14 +765,22 @@
+ 
+ 	ctrl = LPG_ENABLE_CONTROL_BUFFER_TRISTATE;
+ 
+-	if (chan->enabled)
++	if (chan->enabled) {
+ 		ctrl |= LPG_ENABLE_CONTROL_OUTPUT;
++		if (chan->gpled)
++			ctrl |= LPG_ENABLE_CONTROL_PWM_LO;
++	}
+ 
+ 	if (chan->pattern_lo_idx != chan->pattern_hi_idx)
+ 		ctrl |= LPG_ENABLE_CONTROL_RAMP_GEN;
+ 	else
+ 		ctrl |= LPG_ENABLE_CONTROL_SRC_PWM;
+ 
++	/* GPLED channels need the ramp generator running in PWM mode too */
++	if (chan->gpled && chan->enabled &&
++	    chan->pattern_lo_idx == chan->pattern_hi_idx)
++		ctrl |= LPG_ENABLE_CONTROL_RAMP_GEN;
++
+ 	regmap_write(lpg->map, chan->base + PWM_ENABLE_CONTROL_REG, ctrl);
+ 
+ 	/*
+@@ -797,6 +866,8 @@
+ 	lpg_enable_glitch(chan);
+ }
+ 
++static void lpg_kpdbl_update(struct lpg *lpg);
++
+ static void lpg_brightness_set(struct lpg_led *led, struct led_classdev *cdev,
+ 			       struct mc_subled *subleds)
+ {
+@@ -845,6 +916,21 @@
+ 	if (triled_mask)
+ 		triled_set(lpg, triled_mask, triled_enabled);
+ 
++	/* Enable/disable the KPDBL module after updating its channels */
++	lpg_kpdbl_update(lpg);
++
++	/*
++	 * The PM8941 GPLED outputs only latch the PWM value/control after the
++	 * KPDBL module is enabled; re-apply the channels now that it is on.
++	 */
++	if (lpg->data->kpdbl_base) {
++		for (i = 0; i < led->num_channels; i++) {
++			chan = led->channels[i];
++			if (chan->gpled && chan->enabled)
++				lpg_apply(chan);
++		}
++	}
++
+ 	/* Trigger start of ramp generator(s) */
+ 	if (lut_mask) {
+ 		lpg_lut_sync(lpg, lut_mask);
+@@ -1482,6 +1568,7 @@
+ 		chan->lpg = lpg;
+ 		chan->base = data->channels[i].base;
+ 		chan->triled_mask = data->channels[i].triled_mask;
++		chan->gpled = data->channels[i].gpled;
+ 		chan->lut_mask = BIT(i);
+ 		chan->sdam_offset = data->channels[i].sdam_offset;
+ 
+@@ -1525,6 +1612,103 @@
+ 	return 0;
+ }
+ 
++static int lpg_init_kpdbl(struct lpg *lpg)
++{
++	unsigned int base = lpg->data->kpdbl_base;
++	unsigned int row_src;
++	int ret;
++
++	if (!base)
++		return 0;
++
++	lpg->kpdbl_vbst = devm_regulator_get_optional(lpg->dev, "vbst");
++	if (IS_ERR(lpg->kpdbl_vbst)) {
++		if (PTR_ERR(lpg->kpdbl_vbst) == -ENODEV)
++			lpg->kpdbl_vbst = NULL;
++		else
++			return dev_err_probe(lpg->dev, PTR_ERR(lpg->kpdbl_vbst),
++					     "failed to get VBST supply\n");
++	}
++
++	/* Select VBST (or VPH_PWR) as source for rows 0..3 */
++	row_src = lpg->data->kpdbl_vbst ? KPDBL_ROW_SRC_SEL_MASK : 0;
++	ret = regmap_update_bits(lpg->map, base + KPDBL_ROW_SRC_SEL_REG,
++				 KPDBL_ROW_SRC_SEL_MASK, row_src);
++	if (ret)
++		return dev_err_probe(lpg->dev, ret,
++				     "failed to select KPDBL row source\n");
++
++	/* Enable row scan and rows 0..3 */
++	ret = regmap_update_bits(lpg->map, base + KPDBL_ROW_SRC_REG,
++				 KPDBL_ROW_SRC_ALL, KPDBL_ROW_SRC_ALL);
++	if (ret)
++		return dev_err_probe(lpg->dev, ret,
++				     "failed to enable KPDBL rows\n");
++
++	/* Keep the module off until a row is turned on */
++	ret = regmap_update_bits(lpg->map, base + KPDBL_ENABLE_REG,
++				 KPDBL_ENABLE_MODULE, 0);
++	if (ret)
++		return dev_err_probe(lpg->dev, ret,
++				     "failed to disable KPDBL module\n");
++
++	return 0;
++}
++
++static void lpg_kpdbl_update(struct lpg *lpg)
++{
++	bool enabled = false;
++	unsigned int val;
++	int ret, i;
++
++	if (!lpg->data->kpdbl_base)
++		return;
++
++	for (i = 0; i < lpg->num_channels; i++)
++		enabled |= lpg->channels[i].enabled;
++
++	if (enabled && !lpg->kpdbl_powered) {
++		if (lpg->kpdbl_vbst) {
++			ret = regulator_enable(lpg->kpdbl_vbst);
++			if (ret)
++				dev_err(lpg->dev, "failed to enable VBST: %d\n", ret);
++			else
++				lpg->kpdbl_powered = true;
++		} else {
++			/* Fallback for DT without vbst-supply (PM8941 5V boost) */
++			ret = regmap_read(lpg->map, PM8941_BOOST_ENABLE_REG, &val);
++			if (!ret && (val & PM8941_BOOST_ENABLE)) {
++				lpg->kpdbl_powered = true;
++			} else {
++				ret = regmap_update_bits(lpg->map, PM8941_BOOST_ENABLE_REG,
++							 PM8941_BOOST_ENABLE,
++							 PM8941_BOOST_ENABLE);
++				if (ret)
++					dev_err(lpg->dev,
++						"failed to enable PM8941 boost: %d\n",
++						ret);
++				else
++					lpg->kpdbl_powered = true;
++			}
++		}
++	}
++
++	ret = regmap_update_bits(lpg->map,
++				 lpg->data->kpdbl_base + KPDBL_ENABLE_REG,
++				 KPDBL_ENABLE_MODULE,
++				 enabled ? KPDBL_ENABLE_MODULE : 0);
++	if (ret)
++		dev_err(lpg->dev, "failed to update KPDBL module enable: %d\n", ret);
++
++	if (!enabled && lpg->kpdbl_powered && lpg->kpdbl_vbst) {
++		ret = regulator_disable(lpg->kpdbl_vbst);
++		if (ret)
++			dev_err(lpg->dev, "failed to disable VBST: %d\n", ret);
++		else
++			lpg->kpdbl_powered = false;
++	}
++}
++
+ static int lpg_init_lut(struct lpg *lpg)
+ {
+ 	const struct lpg_data *data = lpg->data;
+@@ -1629,6 +1813,10 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	ret = lpg_init_kpdbl(lpg);
++	if (ret < 0)
++		return ret;
++
+ 	ret = lpg_init_sdam(lpg);
+ 	if (ret < 0)
+ 		return ret;
+@@ -1694,6 +1882,19 @@
+ 	},
+ };
+ 
++static const struct lpg_data pm8941_kpdbl_lpg_data = {
++	.kpdbl_base = 0xe200,
++	.kpdbl_vbst = true,
++
++	.num_channels = 4,
++	.channels = (const struct lpg_channel_data[]) {
++		{ .base = 0xe400, .gpled = true }, /* row 0 / GPLED1 */
++		{ .base = 0xe500, .gpled = true }, /* row 1 / GPLED2 */
++		{ .base = 0xe600, .gpled = true }, /* row 2 / GPLED3 */
++		{ .base = 0xe700, .gpled = true }, /* row 3 / GPLED4 */
++	},
++};
++
+ static const struct lpg_data pmi8950_pwm_data = {
+ 	.num_channels = 1,
+ 	.channels = (const struct lpg_channel_data[]) {
+@@ -1825,6 +2026,7 @@
+ 	{ .compatible = "qcom,pm8350c-pwm", .data = &pm8350c_pwm_data },
+ 	{ .compatible = "qcom,pm8916-pwm", .data = &pm8916_pwm_data },
+ 	{ .compatible = "qcom,pm8941-lpg", .data = &pm8941_lpg_data },
++	{ .compatible = "qcom,pm8941-kpdbl-lpg", .data = &pm8941_kpdbl_lpg_data },
+ 	{ .compatible = "qcom,pm8994-lpg", .data = &pm8994_lpg_data },
+ 	{ .compatible = "qcom,pmi632-lpg", .data = &pmi632_lpg_data },
+ 	{ .compatible = "qcom,pmi8950-pwm", .data = &pmi8950_pwm_data },
+--- a/Documentation/devicetree/bindings/leds/leds-qcom-lpg.yaml
++++ b/Documentation/devicetree/bindings/leds/leds-qcom-lpg.yaml
+@@ -23,6 +23,7 @@
+           - qcom,pm8150l-lpg
+           - qcom,pm8350c-pwm
+           - qcom,pm8916-pwm
++          - qcom,pm8941-kpdbl-lpg
+           - qcom,pm8941-lpg
+           - qcom,pm8994-lpg
+           - qcom,pmc8180c-lpg
+@@ -53,6 +54,9 @@
+   "#size-cells":
+     const: 0
+ 
++  vbst-supply:
++    description: VBST boost supply feeding the KPDBL rows
++
+   qcom,power-source:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     description:
+@@ -148,6 +152,7 @@
+               - qcom,pm8150b-lpg
+               - qcom,pm8150l-lpg
+               - qcom,pm8916-pwm
++              - qcom,pm8941-kpdbl-lpg
+               - qcom,pm8941-lpg
+               - qcom,pm8994-lpg
+               - qcom,pmc8180c-lpg
+--- a/Documentation/devicetree/bindings/mfd/qcom,spmi-pmic.yaml
++++ b/Documentation/devicetree/bindings/mfd/qcom,spmi-pmic.yaml
+@@ -123,6 +123,10 @@
+     type: object
+     $ref: /schemas/leds/leds-qcom-lpg.yaml#
+ 
++  kpdbl-lpg:
++    type: object
++    $ref: /schemas/leds/leds-qcom-lpg.yaml#
++
+ patternProperties:
+   "^adc@[0-9a-f]+$":
+     type: object

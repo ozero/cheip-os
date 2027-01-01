@@ -2,6 +2,31 @@
 
 Short notes for people, shown on the phone before an update. Technical details live in the git history.
 
+## 0.6.48
+- Quick settings grow down from under the status bar, which stays in its place: no second bar, no black panel, a round lower edge and the wallpaper's own colours
+- Apps open out of their icon and close back into it, slower and smoother; pages and sheets move at the same pace
+- The big widget: each reading opens its own app or page (weather, memory, battery, calendar, music), and every widget opens and closes from its own shape
+- Cheip Bridge (experimental, Settings > Android apps): opens an Android app by itself, with no second system behind it. Many apps do not work yet, and Waydroid stays as it is
+- Calendar: accounts (Nextcloud, Fastmail, iCloud and others), synced both ways
+- Phone: import and export contacts as .vcf files; a number with its country code and without is the same person
+- Camera: autofocus and a real flash, on phones whose camera has them
+- Apps can take the whole screen, and the screen stays on while one plays a video
+- Browser: YouTube videos play when tapped, and Faster pages really is faster
+- The screen no longer waits for the microSD card
+- Files: videos play at the full frame rate also with Dynamic
+- Touch: right in more Linux apps, also with two fingers
+- Android on phones with 3 GB of memory or more: no longer held to the limits of a 1 GB phone
+- The player card on the lock screen and in the shade shows the music of Linux apps too: cover, title, buttons and a line to drag
+- Android: its questions, permission pages and keyboard are seen and can be touched, apps installed inside Android show up on the home, and it keeps its storage and your folders on every phone
+- Bluetooth headphones: new sounds follow them at once, and a mono sound plays on both sides
+- A notification light, on phones that have one: it blinks with the screen off (Settings > Notifications)
+- A second press of the power key while the phone wakes up no longer turns the screen off
+- Browser: closing it while the first page loads no longer turns the GPU off for good
+- 64-bit phones can draw with Skia: 60 frames a second in place of 30 on the Redmi 4A
+- Store: one progress line for the whole install, that no longer goes back
+- Redmi 4A: smoother browser and apps, louder speaker. Pixel 3a XL: camera pictures upright
+- New ports in testing: Lumia 636 (calls, SMS and mobile data on its maintainer's build), Lumia 930, Galaxy S8, Galaxy Z Flip3, Galaxy Tab S3, Galaxy Tab Pro 8.4, Redmi 9A, realme Pad, OnePlus Nord 2 5G
+
 ## 0.6.46
 - Quick settings: the handle has its own place, no longer over the brightness slider
 - Files: the volume keys turn a video up and down, and leaving a video frees the sound for everything else

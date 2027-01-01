@@ -16,8 +16,16 @@ pub mod vault;
 pub mod ctl_camera;
 pub mod calendar;
 pub mod ics;
+pub mod dav;
+pub mod caldav;
+pub mod calcache;
+pub mod accounts;
+pub mod calview;
 pub mod controller;
 pub mod ctl_cal;
+pub mod calsync;
+pub mod ctl_caldav;
+pub mod ctl_accounts;
 pub mod ctl_comm;
 pub mod ctl_files;
 pub mod ctl_settings;
@@ -76,6 +84,7 @@ pub mod player;
 pub mod i18n;
 pub mod perms;
 pub mod store;
+pub mod vcard;
 pub mod style;
 pub mod ctl_style;
 pub mod ctl_clock;
@@ -83,6 +92,7 @@ pub mod ctl_clock;
 pub mod ctl_sleep;
 pub mod ctl_detox;
 pub mod ctl_share;
+pub mod bridge;
 pub mod linux_apps;
 pub mod games;
 pub mod ctl_games;
@@ -90,6 +100,30 @@ pub mod ctl_weather;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ctl_remote;
 pub mod ctl_audio;
+#[cfg(feature = "native")]
+pub mod ctl_mpris;
+/// Web demo: no other apps, the player card is always the shell's own
+#[cfg(not(feature = "native"))]
+pub mod ctl_mpris {
+    use crate::AppWindow;
+    pub fn start() {}
+    pub fn refresh(_ui: &AppWindow) {}
+    pub fn own_started() {}
+    pub fn tick(_ui: &AppWindow) -> bool {
+        false
+    }
+    pub fn toggle(_ui: &AppWindow) -> bool {
+        false
+    }
+    pub fn next(_ui: &AppWindow, _step: i32) -> bool {
+        false
+    }
+    pub fn seek(_ui: &AppWindow, _f: f32) -> bool {
+        false
+    }
+}
+#[cfg(feature = "native")]
+pub mod mpris;
 pub mod sensorproxy;
 pub mod system;
 pub mod update;

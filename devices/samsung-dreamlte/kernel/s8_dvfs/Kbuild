@@ -1,0 +1,1 @@
+obj-m := s8_dvfs.o

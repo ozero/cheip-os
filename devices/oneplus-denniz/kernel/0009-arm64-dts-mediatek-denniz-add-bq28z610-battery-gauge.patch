@@ -1,0 +1,33 @@
+--- a/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6893-oneplus-denniz.dts
+@@ -747,6 +747,30 @@
+ 	};
+ };
+ 
++/* i2c7: BQ28Z610 battery fuel gauge */
++&pio {
++	i2c7_pins: i2c7-pins {
++		pins-bus {
++			pinmux = <0x7c01 0x7d01>; /* GPIO124 SCL7, GPIO125 SDA7 */
++			bias-pull-up = <MTK_PULL_SET_RSEL_011>;
++			drive-strength = <4>;
++		};
++	};
++};
++
++&i2c7 {
++	status = "okay";
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c7_pins>;
++	clock-frequency = <100000>;
++
++	fuel_gauge: fuel-gauge@55 {
++		compatible = "ti,bq28z610";
++		reg = <0x55>;
++		status = "okay";
++	};
++};
++
+ /* i2c5: MT6360 PMIC / charger / Type-C */
+ &i2c5 {
+ 	status = "okay";

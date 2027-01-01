@@ -1,0 +1,57 @@
+From 0c2b31d758d5c893e57cf7f453d925cd874d598c Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:09:21 +0000
+Subject: [PATCH 88/88] WIP: arm64: dts: exynos8895-dreamlte: wireless charging
+
+The receiver on HSI2C29, with the values of the vendor device tree.
+---
+ .../boot/dts/exynos/exynos8895-dreamlte.dts   | 26 +++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+index 88fc69223..b9a996f9d 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8895-dreamlte.dts
+@@ -428,6 +428,12 @@ usbpd_irq: usbpd-irq-pins {
+ 		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+ 	};
+ 
++	wpc_det: wpc-det-pins {
++		samsung,pins = "gpa2-0";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
++	};
++
+ 	key_power: key-power-pins {
+ 		samsung,pins = "gpa2-4";
+ 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+@@ -576,6 +582,26 @@ dp_ss: endpoint {
+ 	};
+ };
+ 
++&hsi2c_29 {
++	status = "okay";
++
++	/*
++	 * Wireless power receiver, powered by the pad. Its enable line (gpe6-2,
++	 * low: on) keeps the pull-down of the bootloader.
++	 */
++	wireless-charger@3b {
++		compatible = "idt,mfc-charger";
++		reg = <0x3b>;
++		detect-gpios = <&gpa2 0 GPIO_ACTIVE_HIGH>;
++		pinctrl-0 = <&wpc_det>;
++		pinctrl-names = "default";
++		/* vendor battery,fod_wpc_data and battery,wc_hv_rpp */
++		idt,wpc-fod = /bits/ 8 <0x96 0x34 0x8e 0x2c 0x96 0x1c
++					0x96 0x19 0x96 0x1b 0x9c 0x0d>;
++		idt,rpp-scale = <0x40>;
++	};
++};
++
+ &hsi2c_30 {
+ 	clock-frequency = <400000>;
+ 
+-- 
+2.39.5
+

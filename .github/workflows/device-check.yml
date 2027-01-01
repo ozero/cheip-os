@@ -30,7 +30,9 @@ jobs:
             [ -d "devices/$d" ] && python3 tools/device_check.py "devices/$d"
           done
       - name: Ports change only their own device folder
-        if: steps.what.outputs.devices != ''
+        # not for the owner's round-* branches, which gather many pull requests
+        # already checked one by one (a fork's branch is never one of them)
+        if: steps.what.outputs.devices != '' && !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'round-'))
         run: |
           if [ "${{ steps.what.outputs.only }}" != yes ] || [ "${{ steps.what.outputs.one }}" != yes ]; then
             echo "::error::A device pull request changes only its own folder, devices/<codename>/. Build scripts and install steps go there too: see docs/OFFICIAL-PORTS.md. Changes to the shared system go in a separate pull request."

@@ -1,0 +1,1595 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Nokia Lumia 930 (RM-1045, codename "martini")
+ *
+ * Mainline Linux (linux-postmarketos-qcom-msm8974 6.16) device tree.
+ *
+ * Wiring comes from:
+ *  - the stock Windows Phone ACPI tables (touch, light sensor, keys, UEFI
+ *    parking mailboxes, framebuffer), as summarised by the Lumia 1520
+ *    mainline port (KorelisLabs/lumia-1520-mainline) and the martini
+ *    references in the LineageOS 18.1 device tree;
+ *  - the Lumia 930 Android 3.4 board file (msm8974-martini.dtsi):
+ *    panel "Aurora" timings/init sequence, touch rails, eMMC bus, keys,
+ *    battery profile and WCN3680 supply;
+ *  - the Lumia 1520 (RM-940) mainline port, which shares the SoC, PMICs
+ *    and Windows Phone firmware.
+ *
+ * The phone boots through the stock Windows Phone UEFI:
+ *   UEFI -> bootmgr -> BootShim -> lk1st (0x7cc00000) -> extlinux -> Linux
+ * It has no microSD slot: the boot and root filesystems live in eMMC.
+ */
+
+/dts-v1/;
+
+#include "qcom-msm8974.dtsi"
+#include "pm8841.dtsi"
+#include "pm8941.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/iio/qcom,spmi-vadc.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/sound/qcom,q6voice.h>
+
+/ {
+	model = "Nokia Lumia 930";
+	compatible = "nokia,martini", "qcom,msm8974";
+	chassis-type = "handset";
+
+	aliases {
+		mmc0 = &sdhc_1;
+		display0 = &framebuffer0;
+	};
+
+	chosen {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		stdout-path = "display0";
+
+		/*
+		 * The UEFI leaves a 1080x1920, 32 bpp framebuffer scanned out
+		 * from 0x00400000. While MDSS + the DSI panel driver own the
+		 * panel this node is unused (simpledrm is blacklisted on the
+		 * command line); it documents the buffer and is the fallback
+		 * when booting with the panel disabled.
+		 */
+		framebuffer0: framebuffer@400000 {
+			compatible = "simple-framebuffer";
+			reg = <0x00400000 0x00800000>;
+			width = <1080>;
+			height = <1920>;
+			stride = <(1080 * 4)>;
+			format = "a8r8g8b8";
+			clocks = <&mmcc MDSS_AHB_CLK>,
+				 <&mmcc MDSS_AXI_CLK>,
+				 <&mmcc MDSS_MDP_CLK>,
+				 <&mmcc MDSS_VSYNC_CLK>;
+			power-domains = <&mmcc MDSS_GDSC>;
+		};
+	};
+
+	reserved-memory {
+		fb_region: framebuffer@400000 {
+			reg = <0x00400000 0x00800000>;
+			no-map;
+		};
+
+		/* Microsoft Parking Protocol mailboxes, one 4 KiB page per CPU */
+		park_mailboxes: memory@301000 {
+			reg = <0x00301000 0x4000>;
+			no-map;
+		};
+
+		/* pstore ramoops: last kernel log across crashes/hangs (same
+		 * region as the mainline MSM8974 Sony/Samsung ports) */
+		ramoops@3e8e0000 {
+			compatible = "ramoops";
+			reg = <0x3e8e0000 0x200000>;
+			console-size = <0x100000>;
+			record-size = <0x10000>;
+			ftrace-size = <0x10000>;
+			pmsg-size = <0x80000>;
+		};
+	};
+
+	/*
+	 * Windows Phone UEFI powers CPUs 1-3 and parks them in firmware loops.
+	 * The qcom,kpss-acc-v2 method resets the phone on this firmware; wake
+	 * them through the UEFI parking mailboxes instead (patch 0001).
+	 * Mailbox addresses from the stock ACPI MADT.
+	 */
+	vreg_boost: vreg-boost {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg-boost";
+		regulator-min-microvolt = <3150000>;
+		regulator-max-microvolt = <3150000>;
+		regulator-always-on;
+		regulator-boot-on;
+		gpio = <&pm8941_gpios 21 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&boost_bypass_n_pin>;
+	};
+
+	vreg_vph_pwr: vreg-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph-pwr";
+		regulator-min-microvolt = <3600000>;
+		regulator-max-microvolt = <3600000>;
+		regulator-always-on;
+	};
+
+	/*
+	 * Camera platform enable, TLMM GPIO 83 (downstream "CAM_PLATFORM_EN"):
+	 * shared by the rear sensor and the flash IC through the regulator
+	 * core's refcount.  Modelled as a fixed regulator so both drivers can
+	 * enable it without racing for the GPIO.
+	 */
+	cam_platform_en: cam-platform-en-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-platform-en";
+		gpio = <&tlmm 83 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_keys_pin_a>;
+
+		key-volume-up {
+			label = "Volume Up";
+			gpios = <&pm8941_gpios 5 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+		};
+
+		key-camera-focus {
+			label = "Camera Focus";
+			gpios = <&pm8941_gpios 4 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_CAMERA_FOCUS>;
+			debounce-interval = <15>;
+		};
+
+		key-camera-snapshot {
+			label = "Camera Snapshot";
+			gpios = <&pm8941_gpios 3 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_CAMERA>;
+			debounce-interval = <15>;
+		};
+	};
+
+	/*
+	 * Nokia BV-5QW pack (2420 mAh) profile for the PM8941 BMS fuel gauge.
+	 * OCV/capacity points are the 23 C column of the stock battery
+	 * characterization (batterydata-nokia-bv5qw.dtsi), 100 % -> 0 %.
+	 */
+	martini_battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <2420000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4350000>;
+		constant-charge-voltage-max-microvolt = <4150000>;
+		charge-term-current-microamp = <150000>;
+		factory-internal-resistance-micro-ohms = <132000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4320000 100>, <4257000 95>, <4200000 90>,
+			<4145000 85>, <4092000 80>, <4053000 75>, <3983000 70>,
+			<3958000 65>, <3922000 60>, <3867000 55>, <3834000 50>,
+			<3813000 45>, <3796000 40>, <3784000 35>, <3773000 30>,
+			<3762000 25>, <3743000 20>, <3711000 15>, <3688000 10>,
+			<3687000 9>, <3686000 8>, <3684000 7>, <3680000 6>,
+			<3668000 5>, <3632000 4>, <3574000 3>, <3502000 2>,
+			<3389000 1>, <3100000 0>;
+	};
+
+	/*
+	 * Adreno 330 (A330) with its shader microcode in /lib/firmware/qcom.
+	 * The GPU sits behind no IOMMU here, like the Nexus 5 and Pantech
+	 * ef65s MSM8974 ports; scanout buffers come from the msm.vram carveout.
+	 */
+
+	kraitcc: clock-controller {
+		compatible = "qcom,krait-cc-v2";
+		#clock-cells = <1>;
+		clocks = <&hfpll0>, <&hfpll1>, <&hfpll2>, <&hfpll3>, <&hfpll_l2>;
+		clock-names = "hfpll0", "hfpll1", "hfpll2", "hfpll3", "hfpll_l2";
+	};
+
+	/*
+	 * Krait CPU OPPs for this unit's eFuse bin (speed2-pvs2-v0, max
+	 * 2150.4 MHz at 1050 mV), from the stock vendor table
+	 * qcom,speed2-pvs2-bin-v0. Each OPP carries a triplet with the
+	 * 1275 mV L2 SAW2 regulator ceiling; required-opps votes the CX
+	 * corner (nom up to 1036.8 MHz, super_turbo above).
+	 */
+	cpu_opp_table: opp-table {
+		compatible = "operating-points-v2-krait-cpu";
+		nvmem-cells = <&pvs>;
+
+		opp-300000000 {
+			opp-hz = /bits/ 64 <300000000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <775000 775000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <72000>;
+		};
+
+		opp-345600000 {
+			opp-hz = /bits/ 64 <345600000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <775000 775000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <83000>;
+		};
+
+		opp-422400000 {
+			opp-hz = /bits/ 64 <422400000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <775000 775000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <102000>;
+		};
+
+		opp-499200000 {
+			opp-hz = /bits/ 64 <499200000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <785000 785000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <121000>;
+		};
+
+		opp-576000000 {
+			opp-hz = /bits/ 64 <576000000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <795000 795000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <141000>;
+		};
+
+		opp-652800000 {
+			opp-hz = /bits/ 64 <652800000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <805000 805000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <161000>;
+		};
+
+		opp-729600000 {
+			opp-hz = /bits/ 64 <729600000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <815000 815000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <181000>;
+		};
+
+		opp-806400000 {
+			opp-hz = /bits/ 64 <806400000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <825000 825000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <202000>;
+		};
+
+		opp-883200000 {
+			opp-hz = /bits/ 64 <883200000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <835000 835000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <223000>;
+		};
+
+		opp-960000000 {
+			opp-hz = /bits/ 64 <960000000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <845000 845000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <245000>;
+		};
+
+		opp-1036800000 {
+			opp-hz = /bits/ 64 <1036800000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_nom>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <855000 855000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <267000>;
+		};
+
+		opp-1113600000 {
+			opp-hz = /bits/ 64 <1113600000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <865000 865000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <289000>;
+		};
+
+		opp-1190400000 {
+			opp-hz = /bits/ 64 <1190400000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <875000 875000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <313000>;
+		};
+
+		opp-1267200000 {
+			opp-hz = /bits/ 64 <1267200000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <890000 890000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <336000>;
+		};
+
+		opp-1344000000 {
+			opp-hz = /bits/ 64 <1344000000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <900000 900000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <360000>;
+		};
+
+		opp-1420800000 {
+			opp-hz = /bits/ 64 <1420800000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <910000 910000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <383000>;
+		};
+
+		opp-1497600000 {
+			opp-hz = /bits/ 64 <1497600000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <925000 925000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <409000>;
+		};
+
+		opp-1574400000 {
+			opp-hz = /bits/ 64 <1574400000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <940000 940000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <435000>;
+		};
+
+		opp-1651200000 {
+			opp-hz = /bits/ 64 <1651200000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <955000 955000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <461000>;
+		};
+
+		opp-1728000000 {
+			opp-hz = /bits/ 64 <1728000000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <970000 970000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <488000>;
+		};
+
+		opp-1804800000 {
+			opp-hz = /bits/ 64 <1804800000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <980000 980000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <516000>;
+		};
+
+		opp-1881600000 {
+			opp-hz = /bits/ 64 <1881600000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <995000 995000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <543000>;
+		};
+
+		opp-1958400000 {
+			opp-hz = /bits/ 64 <1958400000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <1005000 1005000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <573000>;
+		};
+
+		opp-2035200000 {
+			opp-hz = /bits/ 64 <2035200000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <1020000 1020000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <604000>;
+		};
+
+		opp-2112000000 {
+			opp-hz = /bits/ 64 <2112000000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <1035000 1035000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <636000>;
+		};
+
+		opp-2150400000 {
+			opp-hz = /bits/ 64 <2150400000>;
+			clock-latency-ns = <200000>;
+			required-opps = <&rpmpd_opp_super_turbo>;
+			opp-supported-hw = <0x4>;
+			opp-microvolt-speed2-pvs2-v0 = <1050000 1050000 1275000>;
+			opp-microamp-speed2-pvs2-v0 = <656000>;
+		};
+	};
+};
+
+&saw_l2 {
+	/*
+	 * L2/APCS SAW2 drives the shared Krait gang rail. The spm driver
+	 * registers this child as a regulator; CPU OPPs reference it via
+	 * cpu-supply so opp-microvolt scales the rail.
+	 */
+	saw_l2_vreg: regulator {
+		regulator-min-microvolt = <350000>;
+		regulator-max-microvolt = <1275000>;
+	};
+};
+&cpu0 {
+	enable-method = "microsoft,parking-protocol";
+	cpu-release-addr = <0x0 0x00301000>;
+	clocks = <&kraitcc 0>;
+	clock-names = "cpu";
+	clock-latency = <100000>;
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&saw_l2_vreg>;
+	power-domains = <&rpmpd MSM8974_VDDCX_AO>;
+	power-domain-names = "cx";
+	#cooling-cells = <2>;
+};
+
+&cpu1 {
+	enable-method = "microsoft,parking-protocol";
+	cpu-release-addr = <0x0 0x00302000>;
+	clocks = <&kraitcc 1>;
+	clock-names = "cpu";
+	clock-latency = <100000>;
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&saw_l2_vreg>;
+	power-domains = <&rpmpd MSM8974_VDDCX_AO>;
+	power-domain-names = "cx";
+	#cooling-cells = <2>;
+};
+
+&cpu2 {
+	enable-method = "microsoft,parking-protocol";
+	cpu-release-addr = <0x0 0x00303000>;
+	clocks = <&kraitcc 2>;
+	clock-names = "cpu";
+	clock-latency = <100000>;
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&saw_l2_vreg>;
+	power-domains = <&rpmpd MSM8974_VDDCX_AO>;
+	power-domain-names = "cx";
+	#cooling-cells = <2>;
+};
+
+&cpu3 {
+	enable-method = "microsoft,parking-protocol";
+	cpu-release-addr = <0x0 0x00304000>;
+	clocks = <&kraitcc 3>;
+	clock-names = "cpu";
+	clock-latency = <100000>;
+	operating-points-v2 = <&cpu_opp_table>;
+	cpu-supply = <&saw_l2_vreg>;
+	power-domains = <&rpmpd MSM8974_VDDCX_AO>;
+	power-domain-names = "cx";
+	#cooling-cells = <2>;
+};
+
+&qfprom {
+	pvs: pvs@b0 {
+		reg = <0xb0 0x8>;
+	};
+};
+
+/* eMMC (no microSD on the 930) */
+&sdhc_1 {
+	status = "okay";
+	vmmc-supply = <&pm8941_l20>;
+	vqmmc-supply = <&pm8941_s3>;
+};
+
+&sdhc_2 {
+	status = "disabled";
+};
+
+/* USB gadget: SSH/telnet during bring-up, file transfer later */
+&usb {
+	status = "okay";
+	phys = <&usb_hs1_phy>;
+	phy-select = <&tcsr 0xb000 0>;
+	dr_mode = "peripheral";
+};
+
+&usb_hs1_phy {
+	status = "okay";
+	v1p8-supply = <&pm8941_l6>;
+	v3p3-supply = <&pm8941_l24>;
+	qcom,init-seq = /bits/ 8 <0x1 0x64>;
+};
+
+/* Touchscreen: Synaptics RMI4 at blsp1_i2c2 (0xf9924000), addr 0x4b */
+&blsp1_i2c2 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	touchscreen@4b {
+		compatible = "syna,rmi4-i2c";
+		reg = <0x4b>;
+		vdd-supply = <&pm8941_l22>;
+		vio-supply = <&pm8941_l6>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <61 IRQ_TYPE_EDGE_FALLING>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_pin>;
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		rmi4-f01@1 {
+			reg = <0x1>;
+			syna,nosleep-mode = <1>;
+		};
+
+		rmi4-f11@11 {
+			reg = <0x11>;
+			syna,sensor-type = <1>;
+		};
+
+		rmi4-f12@12 {
+			reg = <0x12>;
+			syna,sensor-type = <1>;
+		};
+
+		rmi4-f1a@1a {
+			reg = <0x1a>;
+			linux,keycodes = <158 172 139>;
+		};
+	};
+};
+
+/* Ambient light / proximity: APDS-9930 on blsp1_i2c3 (0xf9925000), 0x39 */
+&blsp1_i2c3 {
+	status = "okay";
+	clock-frequency = <100000>;
+
+	light-sensor@39 {
+		compatible = "avago,apds9930";
+		reg = <0x39>;
+		vdd-supply = <&pm8941_l18>;
+		vddio-supply = <&pm8941_lvs3>;
+	};
+};
+
+/* Wi-Fi / Bluetooth: WCN3680 (Pronto remote processor + iris RF) */
+&pronto {
+	status = "okay";
+	vddmx-supply = <&pm8841_s1>;
+	vddpx-supply = <&pm8941_s3>;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&wcnss_pin_a>;
+
+	iris {
+		vddxo-supply = <&pm8941_l6>;
+		vddrfa-supply = <&pm8941_l11>;
+		vddpa-supply = <&pm8941_l19>;
+		vdddig-supply = <&pm8941_s3>;
+	};
+
+	smd-edge {
+		qcom,remote-pid = <4>;
+		label = "pronto";
+
+		wcnss {
+			status = "okay";
+		};
+	};
+};
+
+&tlmm {
+	touch_pin: touch-pin-state {
+		pins = "gpio61";
+		function = "gpio";
+		bias-pull-up;
+		input-enable;
+	};
+
+	touch-enable-hog {
+		gpio-hog;
+		gpios = <60 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "touch-enable";
+	};
+
+	/* 5-wire WCNSS <-> iris RF interface and Bluetooth control pins */
+	wcnss_pin_a: wcnss-pin-active-state {
+		wlan-pins {
+			pins = "gpio36", "gpio37", "gpio38", "gpio39", "gpio40";
+			function = "wlan";
+			drive-strength = <6>;
+			bias-pull-down;
+		};
+
+		bt-pins {
+			pins = "gpio35", "gpio43", "gpio44";
+			function = "bt";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	/* Secondary MI2S -> TI TAS2552 loudspeaker amplifier (TLMM 79-82) */
+	sec_mi2s_active: sec-mi2s-active-state {
+		pins = "gpio79", "gpio80", "gpio81", "gpio82";
+		function = "sec_mi2s";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	sec_mi2s_sleep: sec-mi2s-sleep-state {
+		pins = "gpio79", "gpio80", "gpio81", "gpio82";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		output-disable;
+	};
+
+	/* BLSP1 QUP5 = the Lumia I2C5, TAS2552 ("VISA") at 0x40 (TLMM 25/26) */
+	blsp1_i2c5_default: blsp1-i2c5-default-state {
+		pins = "gpio25", "gpio26";
+		function = "blsp_i2c5";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	blsp1_i2c5_sleep: blsp1-i2c5-sleep-state {
+		pins = "gpio25", "gpio26";
+		function = "blsp_i2c5";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	/* NFC NXP PN544: IRQ TLMM 59 (pull-down), VEN 57, FIRMWARE 85 */
+	nfc_pin: nfc-pin-state {
+		irq-pin {
+			pins = "gpio59";
+			function = "gpio";
+			bias-pull-down;
+			input-enable;
+		};
+
+		ven-pin {
+			pins = "gpio57";
+			function = "gpio";
+			output-low;
+		};
+
+		firm-pin {
+			pins = "gpio85";
+			function = "gpio";
+			output-low;
+		};
+	};
+
+	/* Rear camera MCLK: TLMM GPIO15 -> CAMSS MCLK0 (9.6 MHz) */
+	cam_rear_default: cam-rear-default-state {
+		mclk-pins {
+			pins = "gpio15";
+			function = "cam_mclk0";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&pm8941_gpios {
+	gpio_keys_pin_a: gpio-keys-active-state {
+		pins = "gpio3", "gpio4", "gpio5";
+		function = "normal";
+		input-enable;
+		bias-pull-up;
+		power-source = <PM8941_GPIO_S3>;
+	};
+
+	/* VIBRA_AMP_EN: external motor driver enable (active high) */
+	vib_pin: vib-en-state {
+		pins = "gpio8";
+		function = "normal";
+		bias-pull-down;
+		power-source = <PM8941_GPIO_S3>;
+	};
+
+	/* WCD9320 MCLK on PM8941 GPIO15: DIV_CLK1, XO/2 = 9.6 MHz */
+	wcd9320_mclk_off: wcd9320-mclk-off-state {
+		pins = "gpio15";
+		function = "normal";
+		input-enable;
+		power-source = <PM8941_GPIO_S3>;
+	};
+
+	wcd9320_mclk_divclk: wcd9320-mclk-divclk-state {
+		pins = "gpio15";
+		function = "func1";
+		output-high;
+		bias-disable;
+		qcom,drive-strength = <PMIC_GPIO_STRENGTH_HIGH>;
+		power-source = <PM8941_GPIO_S3>;
+	};
+
+	/*
+	 * Qi wireless receiver enable: the stock Windows driver keeps PM8941
+	 * GPIO7 low except during a maintenance discharge; low keeps the
+	 * receiver on so the PM8941 DC input is fed when placed on a pad.
+	 */
+	wc_en_hog: wc-en-hog {
+		gpio-hog;
+		gpios = <7 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "wc-en";
+	};
+};
+
+/* Vibration motor behind an external driver enabled by PM8941 GPIO 8 */
+&{/} {
+	vibrator {
+		compatible = "gpio-vibrator";
+		enable-gpios = <&pm8941_gpios 8 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vib_pin>;
+	};
+};
+
+&pm8941_resin {
+	status = "okay";
+	linux,code = <KEY_VOLUMEDOWN>;
+};
+
+/* PM8941 regulators (voltages from mainline hammerhead, same PMIC) */
+&rpm_requests {
+	regulators-0 {
+		compatible = "qcom,rpm-pm8841-regulators";
+
+		pm8841_s1: s1 {
+			regulator-min-microvolt = <675000>;
+			regulator-max-microvolt = <1050000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		pm8841_s2: s2 {
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1050000>;
+			regulator-always-on;
+		};
+
+		pm8841_s3: s3 {
+			regulator-min-microvolt = <1050000>;
+			regulator-max-microvolt = <1050000>;
+			regulator-always-on;
+		};
+
+		pm8841_s4: s4 {
+			regulator-min-microvolt = <815000>;
+			regulator-max-microvolt = <900000>;
+		};
+	};
+
+	regulators-1 {
+		compatible = "qcom,rpm-pm8941-regulators";
+
+		vdd_l1_l3-supply = <&pm8941_s1>;
+		vdd_l2_lvs1_2_3-supply = <&pm8941_s3>;
+		vdd_l4_l11-supply = <&pm8941_s1>;
+		vdd_l5_l7-supply = <&pm8941_s2>;
+		vdd_l6_l12_l14_l15-supply = <&pm8941_s2>;
+		vdd_l8_l16_l18_l19-supply = <&vreg_vph_pwr>;
+		vdd_l9_l10_l17_l22-supply = <&vreg_boost>;
+		vdd_l13_l20_l23_l24-supply = <&vreg_boost>;
+		vdd_l21-supply = <&vreg_boost>;
+
+		pm8941_s1: s1 {
+			regulator-min-microvolt = <1300000>;
+			regulator-max-microvolt = <1300000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		pm8941_s2: s2 {
+			regulator-min-microvolt = <2150000>;
+			regulator-max-microvolt = <2150000>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		pm8941_s3: s3 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		pm8941_l1: l1 {
+			regulator-min-microvolt = <1225000>;
+			regulator-max-microvolt = <1225000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		/* MDSS / DSI panel 1.2 V rail: stays on while the display runs */
+		pm8941_l2: l2 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-always-on;
+		};
+
+		pm8941_l3: l3 {
+			regulator-min-microvolt = <1225000>;
+			regulator-max-microvolt = <1225000>;
+			regulator-always-on;
+		};
+
+		pm8941_l4: l4 {
+			regulator-min-microvolt = <1225000>;
+			regulator-max-microvolt = <1225000>;
+			regulator-always-on;
+		};
+
+		pm8941_l5: l5 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+		};
+
+		/* touch VIO and USB HS PHY 1.8 V */
+		pm8941_l6: l6 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-boot-on;
+			regulator-always-on;
+			regulator-allow-set-load;
+		};
+
+		pm8941_l7: l7 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		pm8941_l8: l8 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+		};
+
+		pm8941_l9: l9 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-always-on;
+		};
+
+		pm8941_l10: l10 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-always-on;
+		};
+
+		/* WCN3680 RF supply */
+		pm8941_l11: l11 {
+			regulator-min-microvolt = <1300000>;
+			regulator-max-microvolt = <1300000>;
+			regulator-always-on;
+		};
+
+		/* DSI PHY 1.8 V */
+		pm8941_l12: l12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		pm8941_l13: l13 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		pm8941_l14: l14 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+		};
+
+		pm8941_l15: l15 {
+			regulator-min-microvolt = <2050000>;
+			regulator-max-microvolt = <2050000>;
+			regulator-always-on;
+		};
+
+		pm8941_l16: l16 {
+			regulator-min-microvolt = <2700000>;
+			regulator-max-microvolt = <2700000>;
+			regulator-always-on;
+		};
+
+		/* camera analog 2.8 V: front sensor (L17) */
+		pm8941_l17: l17 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-always-on;
+		};
+
+		/* ambient light / proximity sensor */
+		pm8941_l18: l18 {
+			regulator-min-microvolt = <2850000>;
+			regulator-max-microvolt = <2850000>;
+			regulator-always-on;
+		};
+
+		pm8941_l19: l19 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-always-on;
+		};
+
+		/* eMMC VMMC */
+		pm8941_l20: l20 {
+			regulator-min-microvolt = <2950000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-system-load = <200000>;
+			regulator-allow-set-load;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		pm8941_l21: l21 {
+			regulator-min-microvolt = <2950000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		/* touch VDD 3.0 V */
+		pm8941_l22: l22 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-always-on;
+		};
+
+		/* camera analog 2.8 V: rear sensor and flash IC (L23) */
+		pm8941_l23: l23 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+
+		/*
+		 * USB HS PHY v3p3 in a RANGE (3.05-3.3 V): the PHY calls
+		 * regulator_set_voltage_triplet() and a fixed voltage is refused.
+		 */
+		pm8941_l24: l24 {
+			regulator-min-microvolt = <3050000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-allow-set-load;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		pm8941_lvs1: lvs1 {
+			regulator-always-on;
+		};
+
+		/* camera I/O rail: 1.8 V switch off S3, front sensor VIO */
+		pm8941_lvs2: lvs2 {
+		};
+
+		pm8941_lvs3: lvs3 {
+			regulator-always-on;
+		};
+	};
+};
+
+/* Display: MDP5 + DSI0 + "Aurora" 1080x1920 AMOLED video-mode panel */
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	status = "okay";
+	vdda-supply = <&pm8941_l2>;
+	vddio-supply = <&pm8941_l12>;
+
+	panel: panel@0 {
+		reg = <0>;
+		compatible = "nokia,martini-panel";
+
+		reset-gpios = <&pm8941_gpios 19 GPIO_ACTIVE_LOW>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+	vddio-supply = <&pm8941_l12>;
+};
+
+&gpu {
+	status = "okay";
+};
+
+/* Adreno 330 OPPs above the three in the SoC dtsi (Snapdragon 800) */
+&gpu_opp_table {
+	opp-450000000 {
+		opp-hz = /bits/ 64 <450000000>;
+	};
+
+	opp-389000000 {
+		opp-hz = /bits/ 64 <389000000>;
+	};
+};
+
+/*
+ * PM8941 SMBB charger. The stock Nokia BV-5QW pack is 2420 mAh; mainline
+ * does not authenticate it via BIF, so stay well below the stock 4.35 V /
+ * 1.8 A limits: target 4.15 V, clamp 4.20 V, 900 mA charge, 500 mA USB input.
+ */
+&smbb {
+	usb-charge-current-limit = <500000>;
+	qcom,fast-charge-safe-current = <1500000>;
+	qcom,fast-charge-current-limit = <900000>;
+	qcom,fast-charge-safe-voltage = <4200000>;
+	qcom,fast-charge-high-threshold-voltage = <4150000>;
+	qcom,fast-charge-low-threshold-voltage = <3400000>;
+	qcom,auto-recharge-threshold-voltage = <4000000>;
+	qcom,minimum-input-voltage = <4450000>;
+	/* Qi wireless charging feeds the PM8941 DC input (600 mA limit). */
+	qcom,dc-current-limit = <600000>;
+	status = "okay";
+};
+
+&pm8941_0 {
+	/* PM8941 BMS1 coulomb counter (10 mOhm sense resistor) */
+	bms@4000 {
+		compatible = "qcom,pm8941-bms";
+		reg = <0x4000>;
+		shunt-resistor-micro-ohms = <10000>;
+		monitored-battery = <&martini_battery>;
+		power-supplies = <&smbb>;
+		io-channels = <&pm8941_vadc VADC_VBAT_SNS>,
+			      <&pm8941_vadc VADC_REF_625MV>,
+			      <&pm8941_vadc VADC_REF_1250MV>;
+		io-channel-names = "vbat", "ref-625mv", "ref-1250mv";
+	};
+
+	/* Codec MCLK divider (PM8941 DIV_CLK1 = 19.2 MHz / 2 = 9.6 MHz) */
+	lumia_mclk_div: mclk-divider-experiment@5b00 {
+		compatible = "lumia,rm940-mclk-div-experiment";
+		reg = <0x5b00>;
+		pinctrl-names = "default", "divclk";
+		pinctrl-0 = <&wcd9320_mclk_off>;
+		pinctrl-1 = <&wcd9320_mclk_divclk>;
+	};
+};
+
+&pm8941_1 {
+	kpdbl_lpg: kpdbl-lpg {
+		compatible = "qcom,pm8941-kpdbl-lpg";
+		vbst-supply = <&pm8941_5v>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			label = "kpdbl-pwm-1";
+			default-state = "off";
+		};
+
+		led@2 {
+			reg = <2>;
+			label = "kpdbl-pwm-2";
+			default-state = "off";
+		};
+
+		led@3 {
+			reg = <3>;
+			label = "kpdbl-pwm-3";
+			default-state = "off";
+		};
+
+		led@4 {
+			reg = <4>;
+			label = "kpdbl-pwm-4";
+			default-state = "off";
+		};
+	};
+};
+
+/* ADSP (Q6 audio DSP) + APR services used by the Lumia Q6 sound card.
+ * The ADSP firmware (adsp.mdt/.bNN from MainOS qcadsp8974.mbn) is in
+ * /lib/firmware; qcom_q6v5_pas is a module and loads it after the root
+ * filesystem is mounted. */
+&remoteproc_adsp {
+	status = "okay";
+
+	smd-edge {
+		apr {
+			compatible = "qcom,apr-v2";
+			qcom,smd-channels = "apr_audio_svc";
+			qcom,domain = <APR_DOMAIN_ADSP>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			q6core: service@3 {
+				compatible = "qcom,q6core";
+				reg = <APR_SVC_ADSP_CORE>;
+			};
+
+			q6afe: service@4 {
+				compatible = "qcom,q6afe";
+				reg = <APR_SVC_AFE>;
+
+				q6afedai: dais {
+					compatible = "qcom,q6afe-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+
+					dai@2 {
+						reg = <SLIMBUS_0_RX>;
+					};
+
+					dai@3 {
+						reg = <SLIMBUS_0_TX>;
+					};
+
+					/* TAS2552 loudspeaker amp on Secondary MI2S DATA1 (TLMM 82) */
+					dai@18 {
+						reg = <SECONDARY_MI2S_RX>;
+						qcom,sd-lines = <1>;
+					};
+				};
+			};
+
+			q6asm: service@7 {
+				compatible = "qcom,q6asm";
+				reg = <APR_SVC_ASM>;
+
+				q6asmdai: dais {
+					compatible = "qcom,q6asm-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+
+					dai@0 {
+						reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+						direction = <Q6ASM_DAI_RX>;
+					};
+
+					dai@1 {
+						reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+						direction = <Q6ASM_DAI_TX>;
+					};
+				};
+			};
+
+			q6adm: service@8 {
+				compatible = "qcom,q6adm";
+				reg = <APR_SVC_ADM>;
+
+				q6routing: routing {
+					compatible = "qcom,q6adm-routing";
+					#sound-dai-cells = <0>;
+				};
+			};
+
+			q6mvm: service@9 {
+				compatible = "qcom,q6mvm";
+				reg = <APR_SVC_ADSP_MVM>;
+
+				q6voicedai: dais {
+					compatible = "qcom,q6voice-dais";
+					#sound-dai-cells = <1>;
+				};
+			};
+
+			q6cvs: service@a {
+				compatible = "qcom,q6cvs";
+				reg = <APR_SVC_ADSP_CVS>;
+			};
+
+			q6cvp: service@b {
+				compatible = "qcom,q6cvp";
+				reg = <APR_SVC_ADSP_CVP>;
+			};
+		};
+	};
+};
+
+&soc {
+	/* BLSP1 QUP5 as I2C: the TAS2552 ("VISA") speaker amplifier at 0x40,
+	 * nSHUTDOWN on PM8941 GPIO20 (930 downstream: I2C5 0x40, same as 1520). */
+	blsp1_i2c5: i2c@f9927000 {
+		compatible = "qcom,i2c-qup-v2.1.1";
+		reg = <0xf9927000 0x1000>;
+		interrupts = <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&gcc GCC_BLSP1_QUP5_I2C_APPS_CLK>, <&gcc GCC_BLSP1_AHB_CLK>;
+		clock-names = "core", "iface";
+		clock-frequency = <400000>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&blsp1_i2c5_default>;
+		pinctrl-1 = <&blsp1_i2c5_sleep>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		visa_amp: speaker-amp@40 {
+			compatible = "nokia,lumia1520-visa";
+			reg = <0x40>;
+			enable-gpios = <&pm8941_gpios 20 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	/* SLIMbus BAM (owned/initialised by the ADSP) */
+	slimbam: dma-controller@fe104000 {
+		compatible = "qcom,bam-v1.4.0";
+		qcom,controlled-remotely;
+		reg = <0xfe104000 0x20000>;
+		num-channels = <31>;
+		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
+		#dma-cells = <1>;
+		qcom,ee = <1>;
+		qcom,num-ees = <2>;
+	};
+
+	/* Krait HFPLLs: L2 plus one per CPU (second reg is the alias) */
+	hfpll_l2: clock-controller@f9016000 {
+		compatible = "qcom,msm8974-hfpll";
+		reg = <0xf9016000 0x30>;
+		#clock-cells = <0>;
+		clock-output-names = "hfpll_l2";
+		clocks = <&xo_board>;
+		clock-names = "xo";
+	};
+
+	hfpll0: clock-controller@f908a000 {
+		compatible = "qcom,msm8974-hfpll";
+		reg = <0xf908a000 0x30>, <0xf900a000 0x30>;
+		#clock-cells = <0>;
+		clock-output-names = "hfpll0";
+		clocks = <&xo_board>;
+		clock-names = "xo";
+	};
+
+	hfpll1: clock-controller@f909a000 {
+		compatible = "qcom,msm8974-hfpll";
+		reg = <0xf909a000 0x30>, <0xf900a000 0x30>;
+		#clock-cells = <0>;
+		clock-output-names = "hfpll1";
+		clocks = <&xo_board>;
+		clock-names = "xo";
+	};
+
+	hfpll2: clock-controller@f90aa000 {
+		compatible = "qcom,msm8974-hfpll";
+		reg = <0xf90aa000 0x30>, <0xf900a000 0x30>;
+		#clock-cells = <0>;
+		clock-output-names = "hfpll2";
+		clocks = <&xo_board>;
+		clock-names = "xo";
+	};
+
+	hfpll3: clock-controller@f90ba000 {
+		compatible = "qcom,msm8974-hfpll";
+		reg = <0xf90ba000 0x30>, <0xf900a000 0x30>;
+		#clock-cells = <0>;
+		clock-output-names = "hfpll3";
+		clocks = <&xo_board>;
+		clock-names = "xo";
+	};
+
+	/* SLIMbus NGD satellite controller: WCD9320 codec */
+	slim_msm: slim-ngd@fe12f000 {
+		compatible = "qcom,slim-ngd-v1.5.0";
+		reg = <0xfe12f000 0x2c000>;
+		interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
+		dmas = <&slimbam 3>, <&slimbam 4>;
+		dma-names = "rx", "tx";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		ngd@1 {
+			reg = <1>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			/* Interface device (SLIMbus ports) */
+			wcd9320_ifd: codec@0,0 {
+				compatible = "slim217,a0";
+				reg = <0 0>;
+			};
+
+			/* Control/register function of the WCD9320 */
+			wcd9320: codec@1,0 {
+				compatible = "slim217,a0";
+				reg = <1 0>;
+				#sound-dai-cells = <1>;
+
+				reset-gpios = <&tlmm 63 GPIO_ACTIVE_LOW>;
+				vdd-spkdrv-supply = <&pm8941_5v>;
+
+				clocks = <&rpmcc RPM_SMD_DIV_A_CLK1>;
+				clock-names = "mclk";
+
+				interrupts-extended = <&tlmm 72 IRQ_TYPE_EDGE_RISING>;
+				irq-gpios = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+
+				vdd-buck-supply = <&pm8941_s2>;
+				vdd-tx-h-supply = <&pm8941_s3>;
+				vdd-rx-h-supply = <&pm8941_s3>;
+				vddpx-1-supply = <&pm8941_s3>;
+				vdd-a-1p2v-supply = <&pm8941_l1>;
+				vddcx-1-supply = <&pm8941_l1>;
+				vddcx-2-supply = <&pm8941_l1>;
+			};
+		};
+	};
+};
+
+&{/} {
+	i2s_spk: audio-amplifier {
+		compatible = "nokia,lumia1520-i2s-spk";
+		nokia,visa = <&visa_amp>;
+		pinctrl-names = "default", "active";
+		pinctrl-0 = <&sec_mi2s_sleep>;
+		pinctrl-1 = <&sec_mi2s_active>;
+		#sound-dai-cells = <0>;
+	};
+
+	lumia_q6_sound: sound {
+		compatible = "nokia,lumia1520-q6-sndcard";
+		model = "Lumia930-Q6";
+		status = "okay";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1 Playback";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		slim-dai-link {
+			link-name = "SLIM Playback";
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_RX>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+			codec {
+				sound-dai = <&wcd9320 0>;
+			};
+		};
+
+		sec-mi2s-dai-link {
+			link-name = "SEC_MI2S Playback";
+			cpu {
+				sound-dai = <&q6afedai SECONDARY_MI2S_RX>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+			codec {
+				sound-dai = <&i2s_spk>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2 Capture";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		slim-tx-dai-link {
+			link-name = "SLIM Capture";
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_TX>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+			codec {
+				sound-dai = <&wcd9320 1>;
+			};
+		};
+
+		voice-dai-link {
+			link-name = "CS-Voice";
+			cpu {
+				sound-dai = <&q6voicedai CS_VOICE>;
+			};
+		};
+	};
+};
+
+/*
+ * NFC: NXP PN544 (HCI) on BLSP1 QUP6 (I2C6, f9928000) at 0x2b, 400 kHz;
+ * IRQ TLMM 59 (active high), VEN TLMM 57, firmware-download TLMM 85.
+ * Stock PEP also enables PM8941 S3 (already used by eMMC) and the BBCLK2
+ * 19.2 MHz clock buffer.
+ */
+&blsp1_i2c6 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	nfc@2b {
+		compatible = "nxp,pn544-i2c";
+		reg = <0x2b>;
+		interrupts-extended = <&tlmm 59 IRQ_TYPE_EDGE_RISING>;
+		enable-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 85 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_pin>;
+	};
+};
+
+/*
+ * Camera: rear "Karma" module (SMIA++ module 0x4541, Toshiba die 0x2170) on
+ * CCI master 0 at 0x10, CSIPHY0/CSID0, 4 lanes, MCLK0 9.6 MHz on TLMM GPIO15.
+ * Windows powers it with L23 2.8 V, L12 1.8 V and GPIO83 high (no reset
+ * GPIO).  The front "Skype_HD" module is also at 0x10 on CCI master 0, so it
+ * cannot be described at the same time as this node; enable it only in a
+ * separate overlay once the rear camera works.
+ *
+ * The flash/torch IC sits on the same CCI master at 0x30 and shares L23/L12
+ * and the camera platform enable with the sensor.
+ */
+&cci {
+	status = "okay";
+};
+
+&cci_i2c0 {
+	clock-frequency = <400000>;
+
+	flash@30 {
+		compatible = "nokia,lumia-flash";
+		reg = <0x30>;
+		vdd-supply = <&pm8941_l23>;
+		vio-supply = <&pm8941_l12>;
+		enable-supply = <&cam_platform_en>;
+	};
+
+	camera@10 {
+		compatible = "nokia,karma";
+		reg = <0x10>;
+
+		/*
+		 * MCLK0 at 9.6 MHz (XO/2): msm8974's MCLK RCG has no M/N
+		 * counter, so 24 MHz is not available (patch 0031).
+		 */
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		assigned-clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		assigned-clock-rates = <9600000>;
+		clock-frequency = <9600000>;
+
+		vana-supply = <&pm8941_l23>;
+		vio-supply = <&pm8941_l12>;
+		vdig-supply = <&cam_platform_en>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_rear_default>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			karma_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <300000000 480000000>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+};
+
+/* CCI master 1 has no devices on the Lumia 930; do not expose an adapter
+ * (userspace I2C scans would otherwise wait for timeouts on it). */
+&cci_i2c1 {
+	status = "disabled";
+};
+
+/*
+ * CAMSS: 3 CSIPHY, 4 CSID, ISPIF and 2 VFE 4.1 on MSM8974 (patch 0028/0029).
+ * The CSID vdda rail is PM8941 L12 at 1.8 V.
+ */
+&camss {
+	status = "okay";
+	vdda-supply = <&pm8941_l12>;
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			/* Data on CSIPHY lanes 0, 2, 3 and 4, clock on 1 */
+			csiphy0_ep: endpoint {
+				clock-lanes = <1>;
+				data-lanes = <0 2 3 4>;
+				remote-endpoint = <&karma_ep>;
+			};
+		};
+	};
+};
+
+/*
+ * MSS modem: the Windows Phone MBA and modem images are SSD-encrypted and
+ * TrustZone decrypts them through the SCM SSD calls before the MBA loads
+ * them.  qcom_q6v5_mss is a module, started only after rmtfs (see the
+ * modem script), because the modem needs its EFS partitions.
+ */
+&remoteproc_mss {
+	status = "okay";
+	mss-supply = <&pm8841_s3>;
+	mx-supply = <&pm8841_s1>;
+	pll-supply = <&pm8941_l12>;
+};
+
+/* The Windows Phone firmware does not allow Linux to drive the APSS watchdog */
+&{/soc/watchdog@f9017000} {
+	status = "disabled";
+};
+
+/*
+ * Still disabled: ADSP/Q6 audio (firmware needs to be in initramfs; no
+ * WCD9320 machine driver upstream), MSS modem, PM8941 BMS fuel gauge.
+ * Wi-Fi/BT (Pronto), the APDS-9930 sensor and the vibrator are enabled
+ * above.
+ */

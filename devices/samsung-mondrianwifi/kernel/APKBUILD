@@ -1,0 +1,233 @@
+maintainer="Luca Weiss <luca@lucaweiss.eu>"
+_flavor="postmarketos-qcom-msm8974"
+pkgname=linux-$_flavor
+pkgver=6.16.12
+pkgrel=106
+pkgdesc="Mainline Kernel fork for MSM8974 devices"
+arch="armv7"
+_carch="arm"
+url="https://github.com/msm8974-mainline/linux"
+license="GPL-2.0-only"
+options="!strip !check !tracedeps
+	pmb:cross-native
+	pmb:kconfigcheck-community
+	"
+makedepends="
+	bison
+	clang
+	findutils
+	flex
+	lld
+	llvm
+	openssl-dev
+	perl
+	postmarketos-installkernel
+	python3
+	xz
+	zstd
+"
+
+_config="config-$_flavor.$arch"
+_tag="v${pkgver/_/-}-msm8974"
+
+# Source
+source="
+	https://github.com/msm8974-mainline/linux/archive/$_tag/linux-$_tag.tar.gz
+	$_config
+	mondrianwifi.config
+	0001-dt-bindings-arm-qcom-Add-Samsung-Galaxy-Tab-Pro-8.4-.patch
+	0002-ARM-dts-qcom-Add-Samsung-Galaxy-Tab-Pro-8.4-Wi-Fi.patch
+	0003-power-smbb-report-battery-voltage-and-capacity.patch
+	0004-arm-dts-msm8974-fix-wcnss-wifi-irq-type.patch
+	0005-wcn36xx-fix-active-scan-type-value.patch
+	0006-wcn36xx-require-wlan-scan-offload-cap.patch
+	0007-drm-msm-mdp5-drop-stale-hwpipe-on-plane-enable.patch
+	0008-arm-dts-msm8974-let-the-gpu-throttle.patch
+	0009-backlight-qcom-wled-fix-wled3-brightness-register-st.patch
+	0010-clk-qcom-hfpll-add-msm8974-data.patch
+	0011-arm-dts-msm8974-wire-up-krait-cpufreq.patch
+	0012-arm-dts-msm8974-let-the-cpu-throttle.patch
+	0013-arm-dts-msm8974-give-each-krait-its-own-cpufreq-poli.patch
+	0014-iio-adc-spmi-iadc-fix-current-scaling-and-sign.patch
+	0015-drm-msm-detach-the-arm-dma-iommu-mapping-first.patch
+	0016-soc-qcom-ocmem-use-a-bit-number-not-a-mask.patch
+	0017-arm-dts-msm8974-drive-the-gpu-iommu-with-arm-smmu.patch
+	0018-iommu-arm-smmu-qcom-add-msm8974.patch
+	0019-drm-msm-let-the-iommu-use-pages-bigger-than-4k.patch
+	0020-iio-qcom-spmi-vadc-scale-the-battery-thermistor.patch
+	0021-power-smbb-report-battery-temperature.patch
+	0022-soc-qcom-spm-add-the-msm8974-l2-saw-and-pc-sequences.patch
+	0023-arm-dts-msm8974-add-the-mpm-wakeup-controller.patch
+	0024-arm-dts-msm8974-route-tsens-through-the-mpm.patch
+	0025-arm-dts-msm8974-route-the-spmi-arbiter-through-the-m.patch
+	0026-irqchip-qcom-mpm-flush-vmpm-at-system-suspend.patch
+	0027-arm-qcom-power-collapse-the-dying-cpu.patch
+	0028-arm-qcom-re-release-a-cpu-that-was-powered-down.patch
+	0029-arm-qcom-let-a-recalled-cpu-leave-the-collapse-loop.patch
+	0030-drm-msm-do-not-shmem-truncate-a-vram-object-on-purge.patch
+	0031-drm-msm-clear-carveout-buffers-when-they-are-allocat.patch
+	0032-drm-msm-a3xx-report-the-gpu-s-error-interrupts.patch
+	0033-drm-msm-a3xx-frame-submissions-the-way-kgsl-does.patch
+	0034-clk-qcom-mmcc-msm8974-keep-the-gpu-memories-on-while.patch
+	0035-drm-msm-a3xx-soft-reset-the-gpu-in-hw-init.patch
+	0036-drm-msm-never-evict-a-vram-carveout-object.patch
+	0037-drm-msm-divide-by-all-of-the-elapsed-time-in-retire-.patch
+	0038-drm-msm-purge-unneeded-carveout-objects-when-the-car.patch
+	0039-power-supply-qcom-smbb-derate-charging-on-a-warm-or-.patch
+	0040-iommu-arm-smmu-qcom-write-the-msm8974-bfb-settings-o.patch
+	0041-clk-qcom-spmi-pmic-div-take-the-output-names-from-th.patch
+	0042-slimbus-qcom-ngd-start-the-controller-when-LPASS-is-.patch
+	0043-ASoC-codecs-add-the-WCD9320-Taiko-codec.patch
+	0044-ASoC-qcom-add-an-MSM8974-QDSP6-machine-driver.patch
+	0045-slimbus-qcom-ngd-free-the-message-queue-buffers-in-e.patch
+	0046-ARM-dts-qcom-mondrianwifi-add-GPU-SMMU-table-ramoops.patch
+	0047-ARM-dts-qcom-mondrianwifi-release-touchscreen-from-r.patch
+	0048-cpufreq-qcom-match-APQ8074-like-MSM8974.patch
+	0049-drm-sysfb-simpledrm-support-interconnect-paths-mondr.patch
+	0050-clk-qcom-mmcc-msm8974-don-t-park-mdp_clk_src-at-regi.patch
+	0051-ARM-dts-qcom-mondrianwifi-route-the-speaker-amp-from-.patch
+	0052-ARM-dts-qcom-mondrianwifi-give-the-cpus-their-rail-and.patch
+	0053-thermal-drivers-qcom-tsens-drop-__init-from-the-init.patch
+	0054-power-supply-add-Maxim-MAX77888-charger-driver.patch
+	0055-ARM-dts-qcom-mondrianwifi-add-the-MAX77888-charger.patch
+	0056-ASoC-wcd9320-implement-the-lineout-PA-DAC-and-class-.patch
+	0057-ASoC-wcd9320-tear-down-the-class-H-state-that-is-bei.patch
+	0058-drm-sysfb-simpledrm-report-a-framebuffer-with-a-pane.patch
+	0059-ARM-dts-qcom-mondrianwifi-describe-the-framebuffer-p.patch
+	0060-drm-msm-allow-a-render-only-Adreno-next-to-another-d.patch
+	0061-ARM-dts-qcom-mondrianwifi-enable-the-GPU.patch
+	0062-ARM-dts-qcom-mondrianwifi-add-the-AK09911-compass.patch
+	0063-ARM-dts-qcom-msm8974-add-BLSP1-I2C5.patch
+	0064-ARM-dts-qcom-mondrianwifi-add-the-GP2AP030A-light-se.patch
+	0065-drm-sysfb-simpledrm-switch-the-panel-backlight-with-.patch
+	0066-ARM-dts-qcom-mondrianwifi-add-the-LP8556-backlight.patch
+	0067-power-reset-syscon-reboot-mode-add-early_magic-debug.patch
+	0068-ASoC-wcd9320-stop-the-jack-poll-during-system-sleep.patch
+	0069-drm-sysfb-simpledrm-keep-the-power-domain-on-during-.patch
+	0070-soc-qcom-msm8974-cpu-rail-through-the-L2-SAW-and-L2-scaling.patch
+	0071-drm-msm-mondrianwifi-dual-dsi-panel.patch
+	0072-media-venus-add-MSM8974.patch
+	0073-drm-msm-default-to-a-128-MB-VRAM-carveout.patch
+	0074-backlight-lp855x-honour-bl_power-mondrianwifi-mount-matrix.patch
+	0075-input-synaptics-rmi4-add-F1A-capacitive-buttons-mondrianwifi.patch
+	0076-ARM-dts-mondrianwifi-clear-the-stored-recovery-flag-on-reboot.patch
+	0077-ARM-dts-mondrianwifi-poll-the-temperature-sensors.patch
+	0078-ARM-dts-mondrianwifi-microphone-headphone-jack-and-light-sensor-supply.patch
+	0079-media-rc-add-the-Samsung-iCE40-IR-transmitter.patch
+	0080-ARM-dts-mondrianwifi-IR-blaster-and-modem-for-GPS.patch
+"
+builddir="$srcdir/linux-${_tag#v}"
+
+prepare() {
+	default_prepare
+	cp "$srcdir/config-$_flavor.$arch" .config
+	ARCH="$_carch" LLVM=1 ./scripts/kconfig/merge_config.sh -m .config "$srcdir"/mondrianwifi.config
+	make ARCH="$_carch" LLVM=1 olddefconfig
+}
+
+build() {
+	unset LDFLAGS
+	make ARCH="$_carch" LLVM=1 \
+		KBUILD_BUILD_VERSION="$((pkgrel + 1 ))-$_flavor"
+}
+
+package() {
+	mkdir -p "$pkgdir"/boot
+	make zinstall modules_install dtbs_install \
+		ARCH="$_carch" \
+		LLVM=1 \
+		INSTALL_PATH="$pkgdir"/boot/ \
+		INSTALL_MOD_PATH="$pkgdir"/usr \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
+	rm "$pkgdir"/usr/lib/modules/*/build
+
+	install -D "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/$_flavor/kernel.release
+}
+
+sha512sums="
+6e67e6c86e36e235bad086ea2984c0885eb2e47264e667aa177df8ed7c29edbb23a866407dc59bdd39cfb95f6677e755a426eff485a93898c01997a6a6fcdd9c  linux-v6.16.12-msm8974.tar.gz
+d23278b82753ee922d66075178ea813df166d25145dcd155ab51cce28afad57a21dc94e8531de976e455126ef8c442e0c9acc8d038337b7269c03fa1a81fef4b  config-postmarketos-qcom-msm8974.armv7
+f5b737cf42a893ce6b132b82c62265b9029600e5b25b7ba0b1f8093c7403009323cb80b73d8fcdf8a6ca8f054c0fd1de2e238c5385748af952ad1b6a26b9146d  mondrianwifi.config
+eae9ea7cb5eaab318f772ed5b270b2d3557a9bea3d9dd70402f1679b8c4d3e7943c43bf1d6cb3455f1ce4ec51e2661dc884c0fa6b03d9665f824535a289bb7ea  0001-dt-bindings-arm-qcom-Add-Samsung-Galaxy-Tab-Pro-8.4-.patch
+85b192e6c09db21efa37632c527cbad0083cd053b0191068268360136f1667d1289fa34379a15431933adb924877c472ee2094e9303f808ea44543af09e627b4  0002-ARM-dts-qcom-Add-Samsung-Galaxy-Tab-Pro-8.4-Wi-Fi.patch
+70e255e1c5c634220efc109c291ce087f13de0194af0f6f430a3f4f0a06f50e1e9ed782cc1f858c1c9d0dd2e42a68c6c146e18b88d5087667aa91dd5cd59a0e0  0003-power-smbb-report-battery-voltage-and-capacity.patch
+b61f2839a2c8494d5616adcabd67dcdd2650e7bf4aebcaa2ca2c999ce4f3b47e49e7578899cc3dbe7ef4fcfc9938fd35144ee15bcb1115418829f6c789561e5a  0004-arm-dts-msm8974-fix-wcnss-wifi-irq-type.patch
+a246acea046c14d994a40f1c2ce1797bf9d785ae8ce2382c6401961c59179a7c5296db51d0a061b7652c62d04bc44ef09e89d4c5dfe86309906153e9c7463fd6  0005-wcn36xx-fix-active-scan-type-value.patch
+c306521d3ee9a5dd1c2fd33986099dbadc5446b240d773761ccdc51c4363af10a9e1f5013cdf5aac7ba1dcab1938db78932947e2181ea61b1406335c5d2a49ec  0006-wcn36xx-require-wlan-scan-offload-cap.patch
+11831134eac53708eadf8a5e7cec133e5cf2a25996b1d7f174efcff2be455d42548a144c3c03d5bba7e18d7c74954276ba7b04f86cd14976b12da7aaf1dcaea4  0007-drm-msm-mdp5-drop-stale-hwpipe-on-plane-enable.patch
+124915adde57850998cf52f71d4ad75325aaf811037fef7ba2daca82de561e524137635b6d79c7ca6060808539fa0b5c7177a6e7cc9bdc4ce68a4e6734687964  0008-arm-dts-msm8974-let-the-gpu-throttle.patch
+717f558b084bf16f2506f54f92998c82bd9334beeecf6c5cd6c74bc24cec177165c4a0db1c50aa1beba82cdb81727c9d0f5475eee08d67df7aa8470c8f750285  0009-backlight-qcom-wled-fix-wled3-brightness-register-st.patch
+d442d255a511e1a710ffd52714c6a48d32a8d2bc8ea19d3f167ff83e64f51c0214bacfe5d689e4c12ff68ab316b8455abdfb4a3169a382cfcb700de7eaa00619  0010-clk-qcom-hfpll-add-msm8974-data.patch
+438415888ef6f6dee0fd8b5586b3fa3e877c5c9d6f1dd076f2a457c5595f2f2cadb50161b0c794efec167aa930192ea5487565707897bcfa83681c91a719475d  0011-arm-dts-msm8974-wire-up-krait-cpufreq.patch
+a9a722efb1ccbc0e0db1ed480ca8376ce86fd175ee097806bec181a1c2bd25a61c744c73dc9a22e57b7eef80185df397b5b2ec4a02b7f92a5935bc19ae5fdbab  0012-arm-dts-msm8974-let-the-cpu-throttle.patch
+ede1efe91927a975c52a66b23af7c339f7fa4a87b0d5165545b855bfa576b1f1f89958aae81daa4ef944ad53517da4ca778451769c427dd99940ea84080e8511  0013-arm-dts-msm8974-give-each-krait-its-own-cpufreq-poli.patch
+01fc8d411da5e4075ae4099a7cc914a796855b1a0ffcb2bc0f9bc21da0f870571bf3655c863c1ee287eda5383265710d91547c5c3d34cd070d4e15cca79a0912  0014-iio-adc-spmi-iadc-fix-current-scaling-and-sign.patch
+380d8beaa22caab60103bf0c615521e9591bf3a8acc6a79999bec1c785b1058c2cfc355fa921877874c73f51ca794d7831d887f693d5305ff0ce95f0327888ca  0015-drm-msm-detach-the-arm-dma-iommu-mapping-first.patch
+1239cfdcdad8138ba6b1a192561b33e9d8c7e055da6eb53539e58aca4949221896769a8a227c6d118ba85c6d427f2010d1c565c04808f1332cd2341371870861  0016-soc-qcom-ocmem-use-a-bit-number-not-a-mask.patch
+7f3a4294a822f4c1ce9b9474c263b6aaac6395871dc810eead064f9ae7e1e45df2e5a1d4b6d1c9174137d5f70415c02aa01a771c2b23d3eeb2b5fe3945ffaaaa  0017-arm-dts-msm8974-drive-the-gpu-iommu-with-arm-smmu.patch
+11665618a3af61e5131330871819a0af158311933216f3d93e4c583de5f949cf0664553118c253bdd74eab8e4452d63952e78eacab3a317bc60fec6ac91d755b  0018-iommu-arm-smmu-qcom-add-msm8974.patch
+9ed50c14ca5ff4d46448b384e820e95d2b579160bcd5b6da2bf1cf521bcf3b11ef61e8eea968e6c7c4758abc284ccee8edf16dcf6a5ef45261409eabe485530f  0019-drm-msm-let-the-iommu-use-pages-bigger-than-4k.patch
+ef4fe17412881533b7073114de32166160e1b956d625865c91f86051c9a4b0b5332a0093d9d6f1d35ba2046c981d5779d811b92f15956da38d5288d35964d97b  0020-iio-qcom-spmi-vadc-scale-the-battery-thermistor.patch
+7dc1448a940173a2afabf2211dd95b16ca7a9842b8774916eb1301ef5be45dabbace61e995c285564c5efebc578e8dafa46a0be1ca49f8c85bd4fd4e0b5c2099  0021-power-smbb-report-battery-temperature.patch
+1bd0100dc09920fddfb04d58e1c43584967aa36c0bca777b37387b0820cb15369db4cbecaa0f64b34007ff36add59f2f22482e1368278ac70ce7c8dc6ef61220  0022-soc-qcom-spm-add-the-msm8974-l2-saw-and-pc-sequences.patch
+0d31f7fd37399671ab824c3d97465a1a760a781f17f041bd2f760b6acaabf103f7474c8574de30b8bd617b2baff2941adc6af6319bc31a4c041734bb1eb16138  0023-arm-dts-msm8974-add-the-mpm-wakeup-controller.patch
+39bf9d32bdca2230b43d96d85d64ba348ca3a53c450796aca930667fe58e19cd21754e472235235c0a82a2c27b348e661202f2d685c99164ab74d29aaa27c468  0024-arm-dts-msm8974-route-tsens-through-the-mpm.patch
+25acbbbff0acceaa25b3a1641962671fd92b1dbe2c43887c117573ef9dceb64a1f38878c7e1ad212bb4d245e5ef6fdab37dd51da9b99a2b008a3174fd57e6ef8  0025-arm-dts-msm8974-route-the-spmi-arbiter-through-the-m.patch
+baf6a0129dfe729c4b36c519b3b0f8f074c5a99f7d0e9dff34840b0c841d46fdce6aeb7f2fa3a27f1c4c0583d61bc0b8b949420825f82406995753e992f96a5f  0026-irqchip-qcom-mpm-flush-vmpm-at-system-suspend.patch
+1de28fb5aa80e4a8e628393bbb8deacc2316c911abc58b5f26a9fe6688b851f10e4a5971986b99b3ec5deafbaac8f20adb00459bba3233c436f068378601b7dd  0027-arm-qcom-power-collapse-the-dying-cpu.patch
+c251b95b91c4ae7f4dfa0e3772aa91641f8dd4a0fcd93aa70fe6a44c755c463d78abbd76afd5ac742b207d3bac61c01fb76a594dc096024890f4c1d4ef61a8d7  0028-arm-qcom-re-release-a-cpu-that-was-powered-down.patch
+d19a19bfdaba6452cf87a87647f78dba08982531217ca06637707b856572b52c623a92e06c53f6fe024248fa03609fb3cc8a275820a95aa424916f4fc8f7fd8e  0029-arm-qcom-let-a-recalled-cpu-leave-the-collapse-loop.patch
+22edbb798ab53611228bc07a611587e37c1fd69118245c179a7adf8edc8bca4f365d818425b0ad186b49f1ac72d7c7aee17f31c59d2969350c12d4bf3cbeff4f  0030-drm-msm-do-not-shmem-truncate-a-vram-object-on-purge.patch
+97b267c30b76d9dd95b1f895784e8bbe9ebbcac5f881dd44e8d681a6d713eaf4bb75426a01d2534a5535d7c6de6b1331f4d2daea15376830dd714505f393dabd  0031-drm-msm-clear-carveout-buffers-when-they-are-allocat.patch
+eb61c8fe1e3452de410ef445234e5022cda24ae3210b979269fb37884ac45c6cc24c0138fc1cee22be620441b875be602ce8377aa0caafee4bcf82987d9fbd28  0032-drm-msm-a3xx-report-the-gpu-s-error-interrupts.patch
+64f5945b8ddb93809173e57f7cf2cd90750affa4e0643c8a4b2ba71a9d59f338b72ec757471bff81d8ac95aebefba73726474292c69bc6f8d70ef2d5c96615b2  0033-drm-msm-a3xx-frame-submissions-the-way-kgsl-does.patch
+3938391e891380beea007fa7bd396a137b65e61cea07319bb6d3c2257852d6efc367cde503828048cf457d6a53fe98941a4a3337397554624dcabaf4f1074e60  0034-clk-qcom-mmcc-msm8974-keep-the-gpu-memories-on-while.patch
+13e45bb6d5f8472ef6f50c06a30072eba3c94d55ca586caa3c8bffe1fcd827595b46b97163bc1bb9cb57dfd396330db3a4acc8d740f506cc4b1815c04255bef5  0035-drm-msm-a3xx-soft-reset-the-gpu-in-hw-init.patch
+5d1fc9e97137159eb8da1ff2dba9eefbb4c35a65a9f3207fb60456b0ae9d054c787d9d261a7f75497429cc264899174c9a89a122ba74321bf2a6edc03257924e  0036-drm-msm-never-evict-a-vram-carveout-object.patch
+53766bb440bd894d4414f01ce859acdba8553e2088ca7dd736ce52ea1a5e5e11e4ca61b226d14151b3ce8d00a039c5bcf8ab85a074538c2df5b38b71c7d792dc  0037-drm-msm-divide-by-all-of-the-elapsed-time-in-retire-.patch
+efd2b7590609376682bc34e35d02d47d32d3af36a3763b5f315264312667c84c401f023e1676ae733eb19b3b7eab9ccd3054e732fb4db0075fc7cce0e6cc4da6  0038-drm-msm-purge-unneeded-carveout-objects-when-the-car.patch
+1cec038e85223b75ba0adb4176b13d502061ee059630c7c221ba5df59564aed0408df2a974fa30500daee7a53dbbb71a48b007e42007651b1f01037808f011a3  0039-power-supply-qcom-smbb-derate-charging-on-a-warm-or-.patch
+3195e229f1627b2682e22f346829375996ebd3b6c3e8e3c51d3520a3e987ffa039e61f5a640ad9b77c0c840440565a5cfe9cd1bca5def03cece0cb19998d5bae  0040-iommu-arm-smmu-qcom-write-the-msm8974-bfb-settings-o.patch
+4ab0e3c484a2be99458dd8461b7126299369a4629e06533068ca37c80f574d4691916cf6526aa11083d6e8cf487b3415800c524d4e9f6ca3bec5f363f7d49645  0041-clk-qcom-spmi-pmic-div-take-the-output-names-from-th.patch
+3ff01dc6966ec381aeff27e7549526cf393e42408f156eb15324ab91da6346f0a9d42087fc501057b32e6785be8275e2595dc3c7ee72941b42ffe43f3336ba86  0042-slimbus-qcom-ngd-start-the-controller-when-LPASS-is-.patch
+7f8179231421a2dbc2a4e7b67faff4b928bd44996b1ae7514a4f4694bc8a99365e1d740c019bb276e2f5287e95613df0dfb874d2de26df2b02af70f7dc32d394  0043-ASoC-codecs-add-the-WCD9320-Taiko-codec.patch
+1d54586afb3c8481818b9ddb30751b3b313846e1b8f2a011f8018f745a0e72cc248e9f4d5a8a1ea902017f40ab149161bc4fe336904b9b57d40dfee3b77ebe54  0044-ASoC-qcom-add-an-MSM8974-QDSP6-machine-driver.patch
+8b7d9e9b4ff70dc07afb16d00c2a65ff9b0cbd96ee894577df28d85269fbae3674322dfcd08e613ca6f545e3a9d6772d4ca83bfea429d9866e5c3b803abeff78  0045-slimbus-qcom-ngd-free-the-message-queue-buffers-in-e.patch
+8d0ba35cbe8f986c823dc3322783ebe23d6575c5e1be0cc6119db2575ea63da378ba1253fe49caebab7e846476e14aed3ab6e10d51ad99c81ace4569eb6b8a5f  0046-ARM-dts-qcom-mondrianwifi-add-GPU-SMMU-table-ramoops.patch
+e88cc607235e0078f8d4195320f2335e245bd3d850315c789e1e9039714926b3cfd1b190f98cba053d8bb4ec4ee9a946db1b16c0744df0aeb0eca2f6816ec310  0047-ARM-dts-qcom-mondrianwifi-release-touchscreen-from-r.patch
+ada574d9871f7067e50db12c75703af690bc5c0d3f9deded344c078e93562484ea59d1007a1cba83a1d4f6a51ea7824ec96fdd59af781b6ecb732161c45ce4b9  0048-cpufreq-qcom-match-APQ8074-like-MSM8974.patch
+4131f17a7e8e3d0e6c26e51c69634e20c9956453627f0da3d665c872184601940f84e5a3ea95f4f3b284e953b794c6f1015c4591d0ba7048adf4b183bbd5d42b  0049-drm-sysfb-simpledrm-support-interconnect-paths-mondr.patch
+860d691e3d1084e2c8355a301a8ba62a7b24160f5aca6a7f555dda3929969da5f890e48565044cdb734e5696862c0488d931c55256e47dda87b7cd671692aaa0  0050-clk-qcom-mmcc-msm8974-don-t-park-mdp_clk_src-at-regi.patch
+0e0ef02d1db5141ad215e75c1284e926ee029715b957c688267086a95e018a2d84b8939b3660db496baee96867827c1bd1041d2ae6afc95a042ee925320e9e8e  0051-ARM-dts-qcom-mondrianwifi-route-the-speaker-amp-from-.patch
+8b864f435e126ab89b5efe896efa1c08821d33770f9f09ee8d0291dd6e5900d8680a29bd806cf42d2a05cf71b38238e263bc22db08222e9ebd3ed3830af5319c  0052-ARM-dts-qcom-mondrianwifi-give-the-cpus-their-rail-and.patch
+e66285c852cafb4bddf1e595645b9d929f06cbf40f57c3814a884b0ba322ef193076d1409f5f35c5da0cef44ccc8c71c500b9c35d3441743fb910b4490c3517a  0053-thermal-drivers-qcom-tsens-drop-__init-from-the-init.patch
+e2e1081442cf350eaf566937c68007633edb8af2b2180399ef51ce651ed26eb673dd46e72d47465aa880233ac703c6fa158aebf51aa37dbe9aded265684f9a92  0054-power-supply-add-Maxim-MAX77888-charger-driver.patch
+bbca5a307038c6b1bd712fc1f91eadd5fbf22b43e775351ff8d41531f4dff87c4502d3ff1e0adb114d1676d74837d34e4c2cb1833e6f7712585d7e8e27d12f61  0055-ARM-dts-qcom-mondrianwifi-add-the-MAX77888-charger.patch
+0783d1ea8ca3f1783e7246db95f23d1b9c87931e3698d6d6b4bd421673d9efdbb835cb146868847567c0965554f3854d48a2e14c445f03e4c6ba19c4d93f9118  0056-ASoC-wcd9320-implement-the-lineout-PA-DAC-and-class-.patch
+ff3ab3e4a5c3b38522208c989e7a771f870b9d8976a29d4f14b2e39189d54df6b22fbe3dfeafa052dfa73b30f99b421e008b77ddb30467b508fb616ad68e0110  0057-ASoC-wcd9320-tear-down-the-class-H-state-that-is-bei.patch
+b11796ee818902ab37cc9e5f9884f61019ba2a2b9cf25613a4f2a2d6bc2d0b22d7b4e11c1cbc1e28b6ac978aebd819076760a68b91f50b808e0bedd1f78e18ed  0058-drm-sysfb-simpledrm-report-a-framebuffer-with-a-pane.patch
+78a2298ac5a1e72c773ca086a1f49ac0f99c20f7545bb0cd6dc760026c36af63f437738604e9869a66688b6f51fe5392aff741d45da8ed1e58d7bdf35518593d  0059-ARM-dts-qcom-mondrianwifi-describe-the-framebuffer-p.patch
+ccf127225f9e8420f96c82e55d3efaffb24ac067fd41e6d29b84e6a31840dcff44090a1069ca10c5c6f896f73c960962718550ca9baabf17cec23dc7b6e39fb7  0060-drm-msm-allow-a-render-only-Adreno-next-to-another-d.patch
+5837b1c3abd510bd6729f535f3e85d2dc01b6ebe779d481f05c5da332162275f5756e01e3d9bb970bc2545ecdfd6db18f0a39ae968ce8f43c83a06f56589527d  0061-ARM-dts-qcom-mondrianwifi-enable-the-GPU.patch
+8c25e5cd86993526a6ac118e3bd71d92785ff0e18bb2200a097cf7edb35061f19b9769efdaf57a96892551ea980439cf59ab30bf8745b3a250b2198aedf34fe2  0062-ARM-dts-qcom-mondrianwifi-add-the-AK09911-compass.patch
+ad1095fb5e4f2888161c31b2881ce8fd52c8a5517b1682c166da69ca9fa2c285cdd28783bb16fe9c15540eb512d6519dbaa9a12f25f8c6e917e2cf781887704e  0063-ARM-dts-qcom-msm8974-add-BLSP1-I2C5.patch
+cd273f1d72d9998a189026de59c90b27657bfcf25f7f9a261dceeca5d76de2395759fc98bf4cd683612dd12040f8e452ac73de4136031cec83dd7019e85c4592  0064-ARM-dts-qcom-mondrianwifi-add-the-GP2AP030A-light-se.patch
+c3ca047cc6f292d88edbfaf2cea61b8efc68b033e325e0f23802b142f48615903b54b058523450040748f0a08067a5ab5ef2f2f56cb45433b70fd565c5baa77c  0065-drm-sysfb-simpledrm-switch-the-panel-backlight-with-.patch
+4b19abcb5b82ab0d7859c0501f9747ea417deb8b793cd869ff563bd4f987c966a2adc74b39a50bf6fb5374f441ada0014f8073a3dc0dc313632a110c363b73a8  0066-ARM-dts-qcom-mondrianwifi-add-the-LP8556-backlight.patch
+dd8e71c6ece93847fd092c8403659004809d514941c5047b2581732157fe451337b54b269946aea1f075e11719c837c813d55034eed4b83c42301e0c071191e3  0067-power-reset-syscon-reboot-mode-add-early_magic-debug.patch
+3263a94f856dd50fd3c3f61c917262d6d240d33e8551f8dbdef81da685882635d934ae7b94ac1cbb7cbc716ac755b71be4c39540b0eb5b2e19b0447918d0a34d  0068-ASoC-wcd9320-stop-the-jack-poll-during-system-sleep.patch
+ad7ac38cdb70d63f5cb33ea901c185d1b1c27f66c6b21ef82f0fa59300d576adc2cc34b4772997fb4208f2e522d566a8737dc973d64c1aec15343afd6bdfeca8  0069-drm-sysfb-simpledrm-keep-the-power-domain-on-during-.patch
+ff48968775198a263b22d6b33268f3c90cdd27ad1b230ee6a1dbde54bde1f117dc1ae404963f353a310de32ad02831247ee4f2caca5c58ab408f3bb391b91318  0070-soc-qcom-msm8974-cpu-rail-through-the-L2-SAW-and-L2-scaling.patch
+73c768a6eb9f92f79819a7a422381f49d7d2d560f7b9bc78bf4957cc6883fb3a057a139713c05ea15e472e10247f5a674e90ed7f4f54d543e1f4756d90dbcda3  0071-drm-msm-mondrianwifi-dual-dsi-panel.patch
+2cd6b275f2b223773c542a0d32a9d2dc5878586106fc97b58b912f8867de8e7b0f520ef328f7c3bb46ba9d5f69ca130e9e695fb760b91db70a06e8807c2744f4  0072-media-venus-add-MSM8974.patch
+70e77373fa87c22ed7c7d018a27ab968bcdea8cfb1a5c6193218e4eac09fc7538b8bf000eefb97ee79ed322f8af2fb9c9cf5c0c11dc21149169110357de3c3f4  0073-drm-msm-default-to-a-128-MB-VRAM-carveout.patch
+0231c9822808797cb0997d7942808ff33bdd4a6c09cf3b92de5c4f01f8bfb7ab24b8f72f706743a8cfa6b427a535a773dccf0b859520d77e1e4880903ab557d3  0074-backlight-lp855x-honour-bl_power-mondrianwifi-mount-matrix.patch
+12baf4f6acc34606953658516cc1b12d57bcbf43080cafdc99ca82b98a3589ca4bb469c8884251bf40b155d35fa9244ef29245d73a00fed709b65ebe61a4d23b  0075-input-synaptics-rmi4-add-F1A-capacitive-buttons-mondrianwifi.patch
+b9fb4501320a7141c3e2d6f83006222a57751ffa6167e76b7cba6c204869625dcffb35f373c606fe67050a06f8f3b833905f5b6eba6550dd047b99e7cb2940da  0076-ARM-dts-mondrianwifi-clear-the-stored-recovery-flag-on-reboot.patch
+e3973c90d408753896ffb16c82c44e56f40a7c9f30b071713b317594a7790b47c30e4160e2d53d7612aa816f70dc59aa7cd776d29c71dc80428f7f893c56fc5c  0077-ARM-dts-mondrianwifi-poll-the-temperature-sensors.patch
+ddd300250b542005a63747df8cfac330d88200c6ec49716710d0d1cef6c609279481cb8cf22bf2e1df5774428323c408ee864ffe5f0bf41ccb072bb56fe9ba2e  0078-ARM-dts-mondrianwifi-microphone-headphone-jack-and-light-sensor-supply.patch
+56b0b787d3b3bd6dc5b80a3f655fca603d0a24b3a475a03c04cdb934be99a314f0f4820416ce25a114020f0927549822e9b80d5aec33f68cac96eafebde2dae4  0079-media-rc-add-the-Samsung-iCE40-IR-transmitter.patch
+1b3bef00d101b38aabdad233c8ab4360c6a04bbfda9f64765a7549740f5013184dc7649abc5345a97d4b4f04f0afa576f8f4f826020b515982b39d928cbd4b48  0080-ARM-dts-mondrianwifi-IR-blaster-and-modem-for-GPS.patch
+"

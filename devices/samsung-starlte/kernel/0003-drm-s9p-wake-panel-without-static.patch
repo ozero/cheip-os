@@ -1,0 +1,81 @@
+From 8f70bd2a9ba95b03500282fa81a2a9a877298149 Mon Sep 17 00:00:00 2001
+From: Ometh Abeyrathne <ometha12@gmail.com>
+Date: Sat, 26 Dec 2026 22:01:00 +0000
+Subject: [PATCH 3/7] drm/s9p: wake panel without static
+
+After DCS sleep the panel's own frame memory holds noise. Sleep-out and
+display-on were sent back to back before a new frame reached that memory.
+Leave display-on to s9p_panel_on(), called after two refreshes, the
+brightness restore, and only then DCS display-on. Also unmask the frame
+trigger when display-off is sent without panel sleep.
+
+Source: ztOS/bigOS kernel/patch-decon-wake.py (author: Ometh Abeyrathne)
+Licence: GPL-2.0-only
+---
+ drivers/gpu/drm/s9p/s9p-decon.c | 28 ++++++++++++++++++++++------
+ 1 file changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/s9p/s9p-decon.c b/drivers/gpu/drm/s9p/s9p-decon.c
+index 9a379fc8c..67faaf109 100644
+--- a/drivers/gpu/drm/s9p/s9p-decon.c
++++ b/drivers/gpu/drm/s9p/s9p-decon.c
+@@ -392,8 +392,10 @@ static void s9p_panel_down(struct s9p_decon *priv)
+ {
+ 	s9p_hw_trigger_mask(priv);
+ 	s9p_decon_dcs(priv, MIPI_DCS_SET_DISPLAY_OFF);
+-	if (!s9p_panel_sleep)
++	if (!s9p_panel_sleep) {
++		s9p_hw_trigger_unmask(priv);	/* frames keep going to the panel */
+ 		return;
++	}
+ 	msleep(PANEL_FRAME_DELAY_MS);
+ 	s9p_decon_dcs(priv, MIPI_DCS_ENTER_SLEEP_MODE);
+ 	msleep(PANEL_SLEEP_DELAY_MS);
+@@ -401,14 +403,24 @@ static void s9p_panel_down(struct s9p_decon *priv)
+ }
+ 
+ /* Panel up: the reverse, with the boost converter's settling time. */
++/* zboot: wake without static. Sleep-out only; display-on comes once a frame
++ * has reached the panel's memory (s9p_panel_on). */
+ static void s9p_panel_up(struct s9p_decon *priv)
+ {
++	if (!s9p_panel_sleep)
++		return;
+ 	s9p_hw_trigger_mask(priv);
+-	if (s9p_panel_sleep) {
+-		s9p_decon_dcs(priv, MIPI_DCS_EXIT_SLEEP_MODE);
+-		msleep(PANEL_SLEEP_DELAY_MS);
+-	}
++	s9p_decon_dcs(priv, MIPI_DCS_EXIT_SLEEP_MODE);
++	msleep(PANEL_SLEEP_DELAY_MS);
++	s9p_hw_trigger_unmask(priv);
++}
++
++static void s9p_panel_on(struct s9p_decon *priv)
++{
++	s9p_hw_trigger_mask(priv);
++	s9p_wait_shadow_idle(priv);
+ 	s9p_decon_dcs(priv, MIPI_DCS_SET_DISPLAY_ON);
++	s9p_hw_trigger_unmask(priv);
+ }
+ 
+ 
+@@ -653,10 +665,14 @@ static void s9p_decon_pipe_enable(struct drm_simple_display_pipe *pipe,
+ 	s9p_decon_program_address(priv, obj->dma_addr);
+ 	s9p_frame_start_irq_set(priv, true);
+ 	priv->enabled = true;
++	/* two refreshes for the client's frame to reach the panel's memory,
++	 * which holds noise after sleep */
++	msleep(40);
+ 	/* sleep-out reloads the panel's registers from its own memory, so the
+-	 * brightness has to be sent again */
++	 * brightness has to be sent again, before it lights up */
+ 	if (priv->bl)
+ 		s9p_panel_brightness(priv, priv->bl->props.brightness);
++	s9p_panel_on(priv);
+ 	drm_crtc_vblank_on(&pipe->crtc);
+ }
+ 
+-- 
+2.53.0
+

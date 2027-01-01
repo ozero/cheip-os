@@ -1,0 +1,40 @@
+From 1c78737dfdf233c118aabce426f40dd09cda02dd Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:06 +0100
+Subject: [PATCH 30/46] drm msm do not shmem truncate a vram object on purge
+
+Taken from MahanHD/postmarketos-amami patches/0089-drm-msm-do-not-shmem-truncate-a-vram-object-on-purge.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/gpu/drm/msm/msm_gem.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index 2f0deaaf2..c4858c08c 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -873,6 +873,22 @@ void msm_gem_purge(struct drm_gem_object *obj)
+ 
+ 	drm_gem_free_mmap_offset(obj);
+ 
++	/*
++	 * A VRAM carveout object - what every buffer is when the display has
++	 * no IOMMU - is made with drm_gem_private_object_init() and has no
++	 * shmem file: put_pages() above has already handed its range back to
++	 * the carveout, and there is nothing for shmem to drop. Without this
++	 * check file_inode(NULL) faults at offsetof(struct file, f_inode) from
++	 * inside the shrinker, i.e. in kswapd, the first time memory gets
++	 * tight while a DONTNEED buffer is cached. put_iova_vmas() has also
++	 * freed the vma vram_node pointed into; a purged object never gets
++	 * pages again, so drop the pointer rather than leave it dangling.
++	 */
++	if (!obj->filp) {
++		msm_obj->vram_node = NULL;
++		return;
++	}
++
+ 	/* Our goal here is to return as much of the memory as
+ 	 * is possible back to the system as we are called from OOM.
+ 	 * To do this we must instruct the shmfs to drop all of its
+-- 
+2.56.1
+

@@ -557,7 +557,7 @@ export component FilesApp inherits Rectangle {
             x: 12px; y: 84px; width: parent.width - 24px; height: parent.height - 100px;
             viewport-height: page.height + 24px;
             page := Rectangle {
-                y: 0; width: parent.width; height: max(vt.preferred-height + 56px, parent.height - 24px);
+                y: 0; width: parent.width; height: max(vt.preferred-height + 56px + (Files.viewer-vcf ? 96px : 0px), parent.height - 24px);
                 border-radius: 16px; background: #fbfbf8;
                 drop-shadow-blur: 8px; drop-shadow-color: #00000030;
                 vt := Text {
@@ -566,6 +566,11 @@ export component FilesApp inherits Rectangle {
                     color: #1d1f1e; font-family: Theme.body; font-size: 15px;
                 }
             }
+        }
+        if Files.viewer == "text" && Files.viewer-vcf: PillButton {
+            x: (parent.width - self.width) / 2; y: parent.height - self.height - 40px; height: 52px;
+            icon: Icons.user; label: @tr("Add to contacts"); solid: true;
+            clicked => { Files.add-contacts(); }
         }
         if Files.viewer == "none": Text {
             y: 280px; width: parent.width;

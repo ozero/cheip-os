@@ -1,0 +1,97 @@
+From 3ea1d5ce8226ab516f5069250d23420d7b4590d2 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 18:26:12 +0000
+Subject: [PATCH 83/83] WIP: soc: samsung: exynos8895: reset reason for S-Boot
+ (INFORM2)
+
+---
+ drivers/soc/samsung/Kconfig             |  8 +++++
+ drivers/soc/samsung/Makefile            |  1 +
+ drivers/soc/samsung/exynos8895-inform.c | 47 +++++++++++++++++++++++++
+ 3 files changed, 56 insertions(+)
+ create mode 100644 drivers/soc/samsung/exynos8895-inform.c
+
+diff --git a/drivers/soc/samsung/Kconfig b/drivers/soc/samsung/Kconfig
+index 117575ec9..24e296612 100644
+--- a/drivers/soc/samsung/Kconfig
++++ b/drivers/soc/samsung/Kconfig
+@@ -37,6 +37,14 @@ config EXYNOS_USI
+ 	  This driver allows one to configure USI for desired protocol, which
+ 	  is usually done in USI node in Device Tree.
+ 
++config EXYNOS8895_INFORM
++	bool "Exynos 8895 reset reason for the Samsung bootloader"
++	depends on ARCH_EXYNOS && OF
++	help
++	  Writes PMU INFORM2 before a reset, so that the bootloader of the
++	  Galaxy S8 restarts the phone on a reboot and leaves it off on a
++	  power-off.
++
+ config EXYNOS8895_CPUPM
+ 	bool "Exynos8895 CPU power-down for cpuidle" if COMPILE_TEST
+ 	depends on ARCH_EXYNOS || COMPILE_TEST
+diff --git a/drivers/soc/samsung/Makefile b/drivers/soc/samsung/Makefile
+index 191c27082..6818f5c1e 100644
+--- a/drivers/soc/samsung/Makefile
++++ b/drivers/soc/samsung/Makefile
+@@ -15,3 +15,4 @@ obj-$(CONFIG_EXYNOS_REGULATOR_COUPLER) += exynos-regulator-coupler.o
+ 
+ obj-$(CONFIG_SAMSUNG_PM_CHECK)	+= s3c-pm-check.o
+ obj-$(CONFIG_EXYNOS8895_CPUPM)	+= exynos8895-cpupm.o
++obj-$(CONFIG_EXYNOS8895_INFORM)	+= exynos8895-inform.o
+diff --git a/drivers/soc/samsung/exynos8895-inform.c b/drivers/soc/samsung/exynos8895-inform.c
+new file mode 100644
+index 000000000..dfe6957b6
+--- /dev/null
++++ b/drivers/soc/samsung/exynos8895-inform.c
+@@ -0,0 +1,47 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Exynos 8895 (Galaxy S8): tell Samsung's bootloader why the SoC resets.
++ *
++ * S-Boot reads PMU INFORM2: with SEC_POWER_RESET it starts the phone again,
++ * with anything else it takes the reset for a power-off (on battery the phone
++ * stays off, on a charger it enters its charging mode). Same register and
++ * values as sec_reboot.c ("LPM mode prevention") of the vendor kernel.
++ *
++ * It is set at boot, so that a panic or a watchdog reset restarts the phone,
++ * and cleared for a real power-off.
++ */
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/of.h>
++#include <linux/reboot.h>
++
++#define EXYNOS8895_PMU_INFORM2	0x16480808
++#define SEC_POWER_OFF		0x0
++#define SEC_POWER_RESET		0x12345678
++
++static void __iomem *inform2;
++
++static int exynos8895_inform_notify(struct notifier_block *nb,
++				    unsigned long action, void *data)
++{
++	writel(action == SYS_RESTART ? SEC_POWER_RESET : SEC_POWER_OFF, inform2);
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block exynos8895_inform_nb = {
++	.notifier_call = exynos8895_inform_notify,
++};
++
++static int __init exynos8895_inform_init(void)
++{
++	if (!of_machine_is_compatible("samsung,exynos8895"))
++		return 0;
++
++	inform2 = ioremap(EXYNOS8895_PMU_INFORM2, 4);
++	if (!inform2)
++		return -ENOMEM;
++
++	writel(SEC_POWER_RESET, inform2);
++	return register_reboot_notifier(&exynos8895_inform_nb);
++}
++late_initcall(exynos8895_inform_init);
+-- 
+2.39.5
+

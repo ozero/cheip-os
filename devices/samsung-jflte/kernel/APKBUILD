@@ -2,7 +2,7 @@ maintainer="Alexandre MINETTE <contact@alex-min.fr>"
 _flavor="postmarketos-qcom-apq8064"
 pkgname=linux-postmarketos-qcom-apq8064
 pkgver=7.2
-pkgrel=103
+pkgrel=104
 _commit="3faa6e7228a2cece06236a16a1999141c1df809a"
 pkgdesc="APQ8064 kernel, s4_staging branch (Cheip OS S4 port)"
 url="https://github.com/apq8064-mainline/linux"
@@ -43,6 +43,7 @@ source="
 	0001-jflte-dts-touchkeys.patch
 	0002-m10mo-torch.patch
 	0003-max77693-input-current-follows-cable.patch
+	0004-jflte-l2-cache-scaling-and-thermal-trips.patch
 "
 builddir="$srcdir/linux-$_commit"
 
@@ -78,4 +79,5 @@ sha512sums="
 def98d02a1b5b7626bdf8cee50f43dde3deb12e8a2dde81c6b3693a38b0901dcafebe167e37cf8c042b6ad37acf4d9343b38d3e7ecb2f169548a52bed4397124  0001-jflte-dts-touchkeys.patch
 cd08eb7cf75830d4fd5e06e0c863c3e887edfd38396bb648df214f1ae43789c1e8511cb0ecf41498a73448bb6e9324ccecd0584d54a0e19c50f498c8c5dd057a  0002-m10mo-torch.patch
 c22fefc9554ff5637dea8bebb22ca2e020def381b4878ddb90f9aab02089f532edfc5581c737bec3a695532a5bf936a5d5171f1079eae5245471c225ef9b33a9  0003-max77693-input-current-follows-cable.patch
+49a534a4c3d04b8c55239642ea206d1fed886ae6582cac5299c4bfafda4bce42c1f630a1045c54d3f5f19419ef162e2e55b8db0fd924eb6d98d5ca8b432bc4fa  0004-jflte-l2-cache-scaling-and-thermal-trips.patch
 "

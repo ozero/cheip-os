@@ -1,0 +1,333 @@
+Subject: [PATCH] drm/panel: helitai: NT36525B, vendor timing, 11-bit backlight
+
+Commands in low-power mode (page 0x23 writes are dropped in HS), LCD bias over suspend, and the
+refresh rate the panel really has (60.2 Hz; the lane rate goes to the host separately, see 0009).
+
+How tested: Redmi 9A (M2006C3LG), Linux 7.4.0-rc7.
+---
+diff --git a/drivers/gpu/drm/panel/panel-helitai.c b/drivers/gpu/drm/panel/panel-helitai.c
+index 29f278c5d4..bdf89210f0 100644
+--- a/drivers/gpu/drm/panel/panel-helitai.c
++++ b/drivers/gpu/drm/panel/panel-helitai.c
+@@ -27,6 +27,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
+ 
+@@ -52,6 +53,9 @@ struct helitai_panel {
+ 	struct gpio_desc *bl_gpio;
+ 	struct backlight_device *backlight;
+ 	bool enabled;
++	bool powered;
++	bool booted;
++	struct regulator *vsp, *vsn;
+ 	enum helitai_model model;
+ };
+ 
+@@ -66,6 +70,15 @@ static inline struct helitai_panel *to_helitai_panel(struct drm_panel *panel)
+  * if a panel does not answer the detection read correctly.
+  */
+ static int helitai_model_override;
++static int helitai_bl_bits = 11;
++module_param_named(bl_bits, helitai_bl_bits, int, 0644);
++MODULE_PARM_DESC(bl_bits, "NT36525B backlight: 11 (stock kernel, 2-byte 0x51) or 8 (1-byte 0x51)");
++static int helitai_bl_max = 2047;
++module_param_named(bl_max, helitai_bl_max, int, 0644);
++MODULE_PARM_DESC(bl_max, "NT36525B: DCS 0x51 level sent for brightness 255");
++static int helitai_bl_pwm30k = 1;
++module_param_named(bl_pwm30k, helitai_bl_pwm30k, int, 0644);
++MODULE_PARM_DESC(bl_pwm30k, "NT36525B 11-bit mode: also program the stock 30 kHz PWM (0x07-0x09)");
+ module_param_named(model, helitai_model_override, int, 0444);
+ MODULE_PARM_DESC(model, "Panel model: 0=auto, 1=FT8006S, 2=NT36525B");
+ 
+@@ -155,15 +168,35 @@ static int nt36525b_init_sequence(struct helitai_panel *ctx)
+ 	err = helitai_write_seq(ctx, 0xfb, (const u8[]){ 0x01 }, 1);
+ 	if (err)
+ 		return err;
+-	err = helitai_write_seq(ctx, 0x07, (const u8[]){ 0x20 }, 1);
+-	if (err)
+-		return err;
+-	err = helitai_write_seq(ctx, 0x08, (const u8[]){ 0x07 }, 1);
+-	if (err)
+-		return err;
+-	err = helitai_write_seq(ctx, 0x09, (const u8[]){ 0x02 }, 1);
+-	if (err)
+-		return err;
++	if (helitai_bl_bits == 11) {
++		/* Stock CONFIG_BACKLIGHT_SUPPORT_2047_FEATURE: 11-bit, PWM 30 kHz. */
++		err = helitai_write_seq(ctx, 0x00, (const u8[]){ 0x68 }, 1);
++		if (err)
++			return err;
++		if (helitai_bl_pwm30k)
++			err = helitai_write_seq(ctx, 0x07, (const u8[]){ 0x00 }, 1);
++		if (err)
++			return err;
++		if (helitai_bl_pwm30k)
++			err = helitai_write_seq(ctx, 0x08, (const u8[]){ 0x01 }, 1);
++		if (err)
++			return err;
++		if (helitai_bl_pwm30k)
++			err = helitai_write_seq(ctx, 0x09, (const u8[]){ 0x00 }, 1);
++		if (err)
++			return err;
++	} else {
++		/* 8-bit variant of the vendor init_setting[] */
++		err = helitai_write_seq(ctx, 0x07, (const u8[]){ 0x20 }, 1);
++		if (err)
++			return err;
++		err = helitai_write_seq(ctx, 0x08, (const u8[]){ 0x07 }, 1);
++		if (err)
++			return err;
++		err = helitai_write_seq(ctx, 0x09, (const u8[]){ 0x02 }, 1);
++		if (err)
++			return err;
++	}
+ 
+ 	err = helitai_write_seq(ctx, 0xff, (const u8[]){ 0x10 }, 1);
+ 	if (err)
+@@ -176,7 +209,7 @@ static int nt36525b_init_sequence(struct helitai_panel *ctx)
+ 	if (err)
+ 		return err;
+ 	/* Brightness stays off until .enable(). */
+-	err = mipi_dsi_dcs_set_display_brightness(ctx->dsi, 0x00);
++	err = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, 0);
+ 	if (err < 0)
+ 		return err;
+ 	err = helitai_write_seq(ctx, 0x53, (const u8[]){ 0x2c }, 1);
+@@ -226,6 +259,39 @@ static void ft8006s_reset(struct helitai_panel *ctx)
+ 	msleep(35);
+ }
+ 
++/* Vendor lcm_suspend_power(): ENN off, 2 ms, ENP off, 5 ms. */
++static void nt36525b_power_off(struct helitai_panel *ctx)
++{
++	if (!ctx->vsp || !ctx->powered)
++		return;
++	regulator_disable(ctx->vsn);
++	msleep(2);
++	regulator_disable(ctx->vsp);
++	msleep(5);
++	ctx->powered = false;
++}
++
++/* Vendor lcm_init(): ENP on, 2 ms, ENN on (5.9 V each), 11 ms before the reset. */
++static int nt36525b_power_on(struct helitai_panel *ctx)
++{
++	int err;
++
++	if (!ctx->vsp || ctx->powered)
++		return 0;
++	err = regulator_enable(ctx->vsp);
++	if (err)
++		return err;
++	msleep(2);
++	err = regulator_enable(ctx->vsn);
++	if (err) {
++		regulator_disable(ctx->vsp);
++		return err;
++	}
++	msleep(11);
++	ctx->powered = true;
++	return 0;
++}
++
+ static void nt36525b_reset(struct helitai_panel *ctx)
+ {
+ 	int i;
+@@ -235,12 +301,12 @@ static void nt36525b_reset(struct helitai_panel *ctx)
+ 		return;
+ 	}
+ 
+-	/* Vendor lcm_init(): two 4 ms low/high pulses. */
++	/* Vendor lcm_init(): low 10 ms, high 10 ms, twice. */
+ 	for (i = 0; i < 2; i++) {
+ 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+-		msleep(4);
++		msleep(10);
+ 		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+-		msleep(4);
++		msleep(10);
+ 	}
+ }
+ 
+@@ -296,6 +362,8 @@ static enum helitai_model helitai_detect(struct helitai_panel *ctx)
+ /* drm_panel callbacks                                                */
+ /* ------------------------------------------------------------------ */
+ 
++
++/* Debug: dump what LK left in the panel before the first reset. */
+ static int helitai_prepare(struct drm_panel *panel)
+ {
+ 	struct helitai_panel *ctx = to_helitai_panel(panel);
+@@ -314,6 +382,23 @@ static int helitai_prepare(struct drm_panel *panel)
+ 	}
+ 
+ 	if (ctx->model == HELITAI_NT36525B) {
++		/*
++		 * First prepare: the panel still shows LK's picture.  Put it to
++		 * sleep the vendor way before the reset, so it is never reset
++		 * or re-initialised while it drives the LC cells.
++		 */
++		if (!ctx->booted) {
++			ctx->booted = true;
++			mipi_dsi_dcs_set_display_off(ctx->dsi);
++			msleep(2);
++			mipi_dsi_dcs_enter_sleep_mode(ctx->dsi);
++			msleep(145);
++		}
++		err = nt36525b_power_on(ctx);
++		if (err) {
++			dev_err(dev, "failed to power the panel: %d\n", err);
++			return err;
++		}
+ 		nt36525b_reset(ctx);
+ 		err = nt36525b_init_sequence(ctx);
+ 	} else {
+@@ -331,6 +416,30 @@ static int helitai_prepare(struct drm_panel *panel)
+ 	return 0;
+ }
+ 
++
++/* Brightness 0..255 from the backlight device -> panel level. NT36525B: 11-bit big-endian as
++ * stock (lcm_setbacklight_cmdq: min 14; stock also scales to 72 %, not done here). */
++static int nt36525b_set_brightness(struct helitai_panel *ctx, int brightness)
++{
++	int level = brightness * helitai_bl_max / 255;
++
++	if (helitai_bl_bits != 11)
++		return helitai_write_seq(ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++					 (const u8[]){ brightness }, 1);
++
++	/* stock caps at 72 % (level * 72 / 100); full range here: 255 -> 2047 */
++	if (level && level <= 14)
++		level = 14;
++	return mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, level);
++}
++
++static int helitai_set_brightness(struct helitai_panel *ctx, int brightness)
++{
++	if (ctx->model == HELITAI_NT36525B)
++		return nt36525b_set_brightness(ctx, brightness);
++	return mipi_dsi_dcs_set_display_brightness(ctx->dsi, brightness);
++}
++
+ static int helitai_enable(struct drm_panel *panel)
+ {
+ 	struct helitai_panel *ctx = to_helitai_panel(panel);
+@@ -343,7 +452,7 @@ static int helitai_enable(struct drm_panel *panel)
+ 	if (ctx->bl_gpio)
+ 		gpiod_set_value_cansleep(ctx->bl_gpio, brightness > 0);
+ 
+-	err = mipi_dsi_dcs_set_display_brightness(ctx->dsi, brightness);
++	err = helitai_set_brightness(ctx, brightness);
+ 	if (err < 0)
+ 		return err;
+ 
+@@ -402,12 +511,14 @@ static int helitai_unprepare(struct drm_panel *panel)
+ 	/* Assert reset (physical low) while the panel is off. */
+ 	if (ctx->reset_gpio)
+ 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	if (ctx->model == HELITAI_NT36525B)
++		nt36525b_power_off(ctx);
+ 
+ 	return 0;
+ }
+ 
+ /*
+- * Both panels are driven with the FT8006S timing.  The DSI bit rate is
++ * FT8006S timing (the NT36525B has its own mode below).  The DSI bit rate is
+  * derived from .clock by the host (pixelclock * bpp / lanes), so 95000 kHz
+  * with 4 lanes at RGB888 gives 570 Mbit/s per lane == the vendor
+  * ft8006s PLL_CLOCK (285 MHz) * 2.
+@@ -434,10 +545,38 @@ static const struct drm_display_mode helitai_mode = {
+ 	.type = DRM_MODE_TYPE_DRIVER,
+ };
+ 
++/*
++ * Vendor nt36525b_vdo_hdp_boe_helitai lcm_get_params(): sync 4/2, back porch
++ * 85/8, front porch 85/10, PLL_CLOCK 277 MHz -> 554 Mbit/s per lane ->
++ * 92.33 MHz pixel clock at RGB888 over 4 lanes, 63.7 Hz on paper.  The LP
++ * transitions on every line stretch a frame to 16.605 ms (vblank timestamps):
++ * .clock is what that gives, 60.22 Hz, and the lane rate goes to the host
++ * separately (hs_rate).  Compositors pace frames by this number.  The NT36525B (a
++ * TDDI) latches its line timing at sleep-out: woken with the FT8006S porches
++ * it gives a grey, dim image even with the same init table as LK.
++ */
++static const struct drm_display_mode nt36525b_mode = {
++	.clock = 87220,
++	.hdisplay = 720,
++	.hsync_start = 720 + 85,
++	.hsync_end = 720 + 85 + 4,
++	.htotal = 720 + 85 + 4 + 85,
++	.vdisplay = 1600,
++	.vsync_start = 1600 + 10,
++	.vsync_end = 1600 + 10 + 2,
++	.vtotal = 1600 + 10 + 2 + 8,
++	.width_mm = 68,
++	.height_mm = 151,
++	.type = DRM_MODE_TYPE_DRIVER,
++};
++
+ static int helitai_get_modes(struct drm_panel *panel,
+ 			     struct drm_connector *connector)
+ {
+-	return drm_connector_helper_get_modes_fixed(connector, &helitai_mode);
++	struct helitai_panel *ctx = to_helitai_panel(panel);
++
++	return drm_connector_helper_get_modes_fixed(connector,
++			ctx->model == HELITAI_NT36525B ? &nt36525b_mode : &helitai_mode);
+ }
+ 
+ static int helitai_backlight_update(struct backlight_device *bl)
+@@ -451,7 +590,7 @@ static int helitai_backlight_update(struct backlight_device *bl)
+ 	if (ctx->bl_gpio)
+ 		gpiod_set_value_cansleep(ctx->bl_gpio, brightness > 0);
+ 
+-	return mipi_dsi_dcs_set_display_brightness(ctx->dsi, brightness);
++	return helitai_set_brightness(ctx, brightness);
+ }
+ 
+ static const struct backlight_ops helitai_backlight_ops = {
+@@ -488,6 +627,22 @@ static int helitai_probe(struct mipi_dsi_device *dsi)
+ 			 ctx->model == HELITAI_NT36525B ? "NT36525B" : "FT8006S");
+ 	}
+ 
++
++	/* LCD bias: on since LK (regulator-boot-on); take a reference to it. */
++	ctx->vsp = devm_regulator_get_optional(dev, "vsp");
++	ctx->vsn = devm_regulator_get_optional(dev, "vsn");
++	if (IS_ERR(ctx->vsp) || IS_ERR(ctx->vsn)) {
++		if (PTR_ERR(ctx->vsp) == -EPROBE_DEFER || PTR_ERR(ctx->vsn) == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		ctx->vsp = ctx->vsn = NULL;
++	} else {
++		ret = regulator_enable(ctx->vsp);
++		if (!ret)
++			ret = regulator_enable(ctx->vsn);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to enable the LCD bias\n");
++		ctx->powered = true;
++	}
+ 	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
+ 	if (IS_ERR(ctx->reset_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+@@ -519,7 +674,15 @@ static int helitai_probe(struct mipi_dsi_device *dsi)
+ 
+ 	dsi->lanes = 4;
+ 	dsi->format = MIPI_DSI_FMT_RGB888;
+-	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE;
++	if (ctx->model == HELITAI_NT36525B)
++		dsi->hs_rate = 553998000;	/* vendor PLL_CLOCK 277 MHz, DDR */
++	/*
++	 * Commands in low-power mode like the vendor driver: the NT36525B drops
++	 * HS writes to its CMD2 page 0x23 (backlight PWM: 11-bit mode, 30 kHz),
++	 * leaving the 8-bit default and a dim backlight.
++	 */
++	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
++			  MIPI_DSI_MODE_LPM;
+ 
+ 	ctx->panel.prepare_prev_first = true;
+ 

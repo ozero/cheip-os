@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+# OpenRC counterpart of gts3-charger.service (offline charging when booted with lk2nd.mode=charger).
+# Disabled by default until tested on a real panel.
+description="Offline charging screen for Galaxy Tab S3"
+
+depend() {
+	need localmount
+}
+
+start() {
+	grep -qw "lk2nd.mode=charger" /proc/cmdline || return 0
+	[ -x /usr/sbin/gts3-charger ] || return 0
+	ebegin "Starting gts3-charger"
+	start-stop-daemon --start --background --exec /usr/sbin/gts3-charger
+	eend $?
+}

@@ -1,0 +1,13 @@
+{
+  "name": "Samsung Galaxy S8 (SM-G950F)",
+  "codename": "samsung-dreamlte",
+  "arch": "aarch64",
+  "soc": "Samsung Exynos 8895",
+  "ram": "4 GB",
+  "status": "port",
+  "maintainer": "zortald",
+  "works": ["boot", "display", "touch", "gpu", "gpu-ui", "wifi", "bluetooth", "audio-speaker", "microphone", "camera-rear", "camera-front", "sensors", "battery", "charging", "cpufreq", "storage", "usb", "power-key"],
+  "missing": ["modem", "calls", "sms", "gps", "nfc", "fingerprint", "headphone-jack", "flashlight", "android-apps", "suspend"],
+  "install": "emmc",
+  "notes": "Cheip OS 0.6.46 on Linux 7.4 plus the patches in kernel/ (they grew from the Galaxy S8+ port exynos8895-mainline). The panel is driven by the kernel at 1440x2960, 60 Hz, the interface by the Mali-G71 with panfrost. Booted by Samsung's own bootloader: BOOT holds the system's kernel, RECOVERY a small rescue system reachable over USB, the root filesystem is an image file on USERDATA. build.sh makes all three; the chip firmware is copied by the phone from its own SYSTEM partition at the first start. There is no ready image and no installer yet. Only the Exynos SM-G950F."
+}

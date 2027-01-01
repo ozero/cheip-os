@@ -8,7 +8,8 @@ Cheip device package.
 
 - TI OMAP4460: 2x Cortex-A9 at 1.2 GHz, PowerVR SGX540.
 - 1 GB RAM, 16 or 32 GB eMMC (no microSD), 720x1280 Super AMOLED.
-- TWL6030 PMIC and regulators, MAX17040 fuel gauge.
+- TWL6030 PMIC and regulators, MAX17040 fuel gauge (shows full once the
+  charger stops by itself at 4.15 V or more).
 - Melfas MMS144 touchscreen on i2c3 (0x48).
 - Broadcom BCM4330 Wi-Fi/Bluetooth on mmc5 (SDIO).
 - CSR GSD4t GPS on UART1 (host-based: the host loads its code).

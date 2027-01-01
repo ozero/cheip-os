@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# OpenRC counterpart of gts3-clock.service (dual-boot with Android).
+# Runs only when /boot/extlinux/extlinux.conf exists.
+description="Load/save shared RTC offset for dual boot"
+
+depend() {
+	need localmount
+	before ntpd chronyd
+}
+
+start() {
+	[ -f /boot/extlinux/extlinux.conf ] || return 0
+	[ -x /usr/sbin/gts3-clock ] || return 0
+	ebegin "Loading shared clock offset"
+	/usr/sbin/gts3-clock load
+	eend $?
+}
+
+stop() {
+	[ -f /boot/extlinux/extlinux.conf ] || return 0
+	[ -x /usr/sbin/gts3-clock ] || return 0
+	ebegin "Saving shared clock offset"
+	/usr/sbin/gts3-clock save
+	eend $?
+}

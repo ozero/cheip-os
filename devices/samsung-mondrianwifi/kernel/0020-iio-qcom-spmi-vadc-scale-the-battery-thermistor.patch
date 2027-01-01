@@ -1,0 +1,223 @@
+From eb07f3d82a1d02fc18d9bc13104f474371b450bc Mon Sep 17 00:00:00 2001
+From: MahanHD <mahanheidari2003@gmail.com>
+Date: Thu, 17 Dec 2026 15:06:06 +0100
+Subject: [PATCH 20/46] iio qcom spmi vadc scale the battery thermistor
+
+Taken from MahanHD/postmarketos-amami patches/0069-iio-qcom-spmi-vadc-scale-the-battery-thermistor.patch (Xperia Z1 Compact, msm8974).
+---
+ drivers/iio/adc/qcom-spmi-vadc.c         |   9 +-
+ drivers/iio/adc/qcom-vadc-common.c       | 142 +++++++++++++++++++++++
+ include/linux/iio/adc/qcom-vadc-common.h |   3 +
+ 3 files changed, 153 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/iio/adc/qcom-spmi-vadc.c b/drivers/iio/adc/qcom-spmi-vadc.c
+index 54b8d4267..6d412fd7c 100644
+--- a/drivers/iio/adc/qcom-spmi-vadc.c
++++ b/drivers/iio/adc/qcom-spmi-vadc.c
+@@ -609,7 +609,14 @@ static const struct vadc_channels vadc_chans[] = {
+ 	VADC_CHAN_NO_SCALE(P_MUX15_1_3, 1)
+ 	VADC_CHAN_NO_SCALE(P_MUX16_1_3, 1)
+ 
+-	VADC_CHAN_NO_SCALE(LR_MUX1_BAT_THERM, 0)
++	/*
++	 * The battery thermistor. Left unscaled, it turned up as
++	 * in_voltage48_raw only, and nothing could read a battery temperature.
++	 * Downstream scales it with its battery-thermistor table, and the
++	 * generic 100k pullup curve is not a substitute: on the Xperia Z1
++	 * Compact it read 40.7C where that table, stock's, reads 43.3C.
++	 */
++	VADC_CHAN_TEMP(LR_MUX1_BAT_THERM, 0, SCALE_BATT_THERM)
+ 	VADC_CHAN_VOLT(LR_MUX2_BAT_ID, 0, SCALE_DEFAULT)
+ 	VADC_CHAN_NO_SCALE(LR_MUX3_XO_THERM, 0)
+ 	VADC_CHAN_NO_SCALE(LR_MUX4_AMUX_THM1, 0)
+diff --git a/drivers/iio/adc/qcom-vadc-common.c b/drivers/iio/adc/qcom-vadc-common.c
+index d5209f32a..2a75cfc78 100644
+--- a/drivers/iio/adc/qcom-vadc-common.c
++++ b/drivers/iio/adc/qcom-vadc-common.c
+@@ -100,6 +100,127 @@ static const struct vadc_map_pt adcmap_100k_104ef_104fb_1875_vref[] = {
+ 	{ 46,	125000 },
+ };
+ 
++/*
++ * The battery thermistor network of Qualcomm's msm8974 reference design,
++ * against the ratiometric voltage on an 1800 mV scale: adcmap_btm_threshold2
++ * from the downstream qpnp-adc-common.c, which downstream kernels, Sony's
++ * stock one for the Xperia Z1 Compact among them, use for LR_MUX1_BAT_THERM
++ * (qcom,scale-function = <1>). Converted from tenths of a degree to
++ * millidegrees.
++ */
++static const struct vadc_map_pt adcmap_batt_therm[] = {
++	{1686,	-30000 },
++	{1679,	-29000 },
++	{1672,	-28000 },
++	{1665,	-27000 },
++	{1658,	-26000 },
++	{1650,	-25000 },
++	{1641,	-24000 },
++	{1633,	-23000 },
++	{1624,	-22000 },
++	{1615,	-21000 },
++	{1605,	-20000 },
++	{1595,	-19000 },
++	{1585,	-18000 },
++	{1574,	-17000 },
++	{1563,	-16000 },
++	{1552,	-15000 },
++	{1540,	-14000 },
++	{1528,	-13000 },
++	{1515,	-12000 },
++	{1502,	-11000 },
++	{1488,	-10000 },
++	{1475,	-9000 },
++	{1461,	-8000 },
++	{1446,	-7000 },
++	{1431,	-6000 },
++	{1416,	-5000 },
++	{1401,	-4000 },
++	{1385,	-3000 },
++	{1368,	-2000 },
++	{1352,	-1000 },
++	{1335,	0 },
++	{1318,	1000 },
++	{1301,	2000 },
++	{1283,	3000 },
++	{1265,	4000 },
++	{1247,	5000 },
++	{1229,	6000 },
++	{1211,	7000 },
++	{1192,	8000 },
++	{1174,	9000 },
++	{1155,	10000 },
++	{1136,	11000 },
++	{1117,	12000 },
++	{1098,	13000 },
++	{1079,	14000 },
++	{1060,	15000 },
++	{1041,	16000 },
++	{1023,	17000 },
++	{1004,	18000 },
++	{985,	19000 },
++	{966,	20000 },
++	{948,	21000 },
++	{929,	22000 },
++	{911,	23000 },
++	{893,	24000 },
++	{875,	25000 },
++	{857,	26000 },
++	{840,	27000 },
++	{823,	28000 },
++	{806,	29000 },
++	{789,	30000 },
++	{772,	31000 },
++	{756,	32000 },
++	{740,	33000 },
++	{724,	34000 },
++	{709,	35000 },
++	{694,	36000 },
++	{679,	37000 },
++	{665,	38000 },
++	{650,	39000 },
++	{636,	40000 },
++	{623,	41000 },
++	{610,	42000 },
++	{597,	43000 },
++	{584,	44000 },
++	{572,	45000 },
++	{560,	46000 },
++	{548,	47000 },
++	{536,	48000 },
++	{525,	49000 },
++	{514,	50000 },
++	{504,	51000 },
++	{494,	52000 },
++	{484,	53000 },
++	{474,	54000 },
++	{465,	55000 },
++	{456,	56000 },
++	{447,	57000 },
++	{438,	58000 },
++	{430,	59000 },
++	{422,	60000 },
++	{414,	61000 },
++	{406,	62000 },
++	{399,	63000 },
++	{391,	64000 },
++	{385,	65000 },
++	{378,	66000 },
++	{371,	67000 },
++	{365,	68000 },
++	{359,	69000 },
++	{353,	70000 },
++	{347,	71000 },
++	{342,	72000 },
++	{336,	73000 },
++	{331,	74000 },
++	{326,	75000 },
++	{321,	76000 },
++	{316,	77000 },
++	{312,	78000 },
++	{307,	79000 },
++};
++
+ static const struct vadc_map_pt adcmap7_die_temp[] = {
+ 	{ 857300, 160000 },
+ 	{ 820100, 140000 },
+@@ -443,6 +564,23 @@ static int qcom_vadc_scale_therm(const struct vadc_linear_graph *calib_graph,
+ 	return 0;
+ }
+ 
++static int qcom_vadc_scale_batt_therm(const struct vadc_linear_graph *calib_graph,
++				      const struct u32_fract *prescale,
++				      bool absolute, u16 adc_code,
++				      int *result_mdec)
++{
++	s64 voltage = 0;
++
++	qcom_vadc_scale_calib(calib_graph, adc_code, absolute, &voltage);
++
++	if (absolute)
++		voltage = div64_s64(voltage, 1000);
++
++	return qcom_vadc_map_voltage_temp(adcmap_batt_therm,
++					  ARRAY_SIZE(adcmap_batt_therm),
++					  voltage, result_mdec);
++}
++
+ static int qcom_vadc_scale_die_temp(const struct vadc_linear_graph *calib_graph,
+ 				    const struct u32_fract *prescale,
+ 				    bool absolute,
+@@ -650,6 +788,10 @@ int qcom_vadc_scale(enum vadc_scale_fn_type scaletype,
+ 		return qcom_vadc_scale_therm(calib_graph, prescale,
+ 					     absolute, adc_code,
+ 					     result);
++	case SCALE_BATT_THERM:
++		return qcom_vadc_scale_batt_therm(calib_graph, prescale,
++						  absolute, adc_code,
++						  result);
+ 	case SCALE_PMIC_THERM:
+ 		return qcom_vadc_scale_die_temp(calib_graph, prescale,
+ 						absolute, adc_code,
+diff --git a/include/linux/iio/adc/qcom-vadc-common.h b/include/linux/iio/adc/qcom-vadc-common.h
+index aa21b032e..b3f0271a8 100644
+--- a/include/linux/iio/adc/qcom-vadc-common.h
++++ b/include/linux/iio/adc/qcom-vadc-common.h
+@@ -89,6 +89,8 @@ struct vadc_linear_graph {
+  * SCALE_PMIC_THERM: Returns result in milli degree's Centigrade.
+  * SCALE_XOTHERM: Returns XO thermistor voltage in millidegC.
+  * SCALE_PMI_CHG_TEMP: Conversion for PMI CHG temp
++ * SCALE_BATT_THERM: Returns temperature in millidegC, using the battery
++ *	thermistor table of the msm8974 reference design.
+  * SCALE_HW_CALIB_DEFAULT: Default scaling to convert raw adc code to
+  *	voltage (uV) with hardware applied offset/slope values to adc code.
+  * SCALE_HW_CALIB_THERM_100K_PULLUP: Returns temperature in millidegC using
+@@ -112,6 +114,7 @@ enum vadc_scale_fn_type {
+ 	SCALE_PMIC_THERM,
+ 	SCALE_XOTHERM,
+ 	SCALE_PMI_CHG_TEMP,
++	SCALE_BATT_THERM,
+ 	SCALE_HW_CALIB_DEFAULT,
+ 	SCALE_HW_CALIB_THERM_100K_PULLUP,
+ 	SCALE_HW_CALIB_XOTHERM,
+-- 
+2.56.1
+

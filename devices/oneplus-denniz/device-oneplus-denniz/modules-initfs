@@ -1,0 +1,3 @@
+# UFS, display, touch, USB gadget configfs, ext4/f2fs and the panel drivers
+# are built into the kernel. Add modules here if any of these are turned into
+# loadable modules later.

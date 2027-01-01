@@ -95,6 +95,24 @@ component SheetAction inherits Rectangle {
     sa := TouchArea { clicked => { root.clicked(); } }
 }
 
+// A row of the Contacts menu: icon, then what it does
+component MenuRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    callback clicked();
+    accessible-role: button; accessible-label: root.label;
+    height: 56px;
+    border-radius: mr.pressed ? 12px : 28px;
+    background: mr.pressed ? Theme.state-pressed : transparent;
+    animate border-radius { duration: 300ms; easing: spring(0.35); }
+    Icon { x: 16px; y: (root.height - 24px) / 2; d: root.icon; size: 24px; tint: Theme.on-surface-variant; }
+    Text {
+        x: 56px; width: root.width - 72px; height: root.height; vertical-alignment: center; overflow: elide;
+        text: root.label; color: Theme.on-surface; font-family: Theme.body; font-size: 16px;
+    }
+    mr := TouchArea { clicked => { root.clicked(); } }
+}
+
 export component PhoneApp inherits Rectangle {
     background: Theme.surface;
     // the contact form: open, the number of the contact edited ("" new), its
@@ -109,6 +127,8 @@ export component PhoneApp inherits Rectangle {
     property <bool> sheet-known: false;
     property <bool> sheet-blocked: false;
     property <bool> confirm-delete: false;
+    // the Contacts menu: import and export a .vcf
+    property <bool> menu-open: false;
     // landscape: a shorter header, the keypad beside the number (not under it)
     property <bool> land: root.width > root.height;
     property <length> top-h: root.land ? 72px : 96px;
@@ -141,14 +161,19 @@ export component PhoneApp inherits Rectangle {
 
     StatusBar { y: 0; width: parent.width; }
     Text {
-        x: 24px + root.cx; y: root.land ? 30px : 40px; width: root.cw - 24px - 68px - (Phone.modem-ok ? 0px : warn.width + 8px);
+        x: 24px + root.cx; y: root.land ? 30px : 40px; width: root.cw - 24px - (Phone.tab == 2 ? 116px : 68px) - (Phone.modem-ok ? 0px : warn.width + 8px);
         text: Phone.tab == 0 ? @tr("Phone") : Phone.tab == 1 ? @tr("Recents") : @tr("Contacts"); overflow: elide;
         color: Theme.on-surface; font-family: Theme.display; font-size: root.land ? 24px : 30px; font-weight: 500;
     }
     AppGear { x: parent.width - 60px; y: root.land ? 26px : 38px; app: "phone"; }
+    if Phone.tab == 2: RoundButton {
+        x: parent.width - 108px; y: root.land ? 26px : 38px; icon: Icons.more;
+        accessible-role: button; accessible-label: @tr("More");
+        clicked => { root.menu-open = true; }
+    }
     warn := Rectangle {
         visible: !Phone.modem-ok;
-        x: parent.width - self.width - 68px; y: root.land ? 30px : 46px; height: 28px;
+        x: parent.width - self.width - (Phone.tab == 2 ? 116px : 68px); y: root.land ? 30px : 46px; height: 28px;
         width: min(wt.preferred-width + 24px, root.width * 0.45);
         border-radius: 14px; background: Theme.container-high;
         wt := Text { x: 12px; width: parent.width - 24px; text: Phone.modem-label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; overflow: elide; horizontal-alignment: center; }
@@ -442,6 +467,23 @@ export component PhoneApp inherits Rectangle {
                 Text { width: parent.width - 16px; horizontal-alignment: center; overflow: elide; text: @tr("Delete ") + root.sheet.name; color: Theme.on-error; font-family: Theme.body; font-size: 14px; font-weight: 600; }
                 yta := TouchArea { clicked => { Phone.remove-contact(root.sheet.number); root.sheet-open = false; root.confirm-delete = false; } }
             }
+        }
+    }
+
+    // ---------- Contacts menu: import and export a .vcf ----------
+    mn := BottomSheet {
+        width: root.width; height: root.height;
+        open: root.menu-open;
+        sheet-height: 196px;
+        closed => { root.menu-open = false; }
+        Text {
+            x: 24px; y: 28px; width: mn.width - 48px; overflow: elide;
+            text: @tr("Contacts"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500;
+        }
+        VerticalLayout {
+            x: 12px; y: 68px; width: mn.width - 24px; spacing: 4px;
+            MenuRow { icon: Icons.download; label: @tr("Import from file"); clicked => { root.menu-open = false; Phone.import-contacts(); } }
+            MenuRow { icon: Icons.share; label: @tr("Export to file"); clicked => { root.menu-open = false; Phone.export-contacts(); } }
         }
     }
 

@@ -1,0 +1,9 @@
+diff --git a/arch/arm64/configs/denniz_defconfig b/arch/arm64/configs/denniz_defconfig
+--- a/arch/arm64/configs/denniz_defconfig
++++ b/arch/arm64/configs/denniz_defconfig
+@@ -904,3 +904,5 @@
+ CONFIG_USB_CONFIGFS_RNDIS=y
+ CONFIG_INPUT_FF_MEMLESS=y
+ CONFIG_INPUT_AW8697=y
++CONFIG_USB_CONFIGFS_NCM=y
++CONFIG_USB_CONFIGFS_F_FS=y

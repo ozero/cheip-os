@@ -1,0 +1,224 @@
+From a4bb6bea6d997393bf15da4f1ccb0ac47628e282 Mon Sep 17 00:00:00 2001
+From: zortald <10535561+zortald@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:38:51 +0000
+Subject: [PATCH 79/81] WIP: media: exynos8895-csis: HS settle per lane rate,
+ more DMA SRAM, abort on DMA error
+
+- HS settle from the sensor link frequency at every stream start, with
+  Samsung's per-mode values for the S8 cameras (719 Mbps: 7, 1092: 11,
+  1368: 14, 1473: 15); the DT samsung,hs-settle for other rates
+- CSIS0 takes the whole 10 KB of SRAM0 while it streams (Samsung splits
+  it 5/5 KB with CSIS1, but only one of them streams at a time here):
+  5 KB is less than one 4032-pixel line at 16 bits, and the DMA FIFO
+  overflowed now and then in 4032x3024 even at the top MIF clock
+- on a DMA error (FIFO full when the memory bus is too slow) abort the
+  rest of the frame as Samsung does and reuse its buffer; without the
+  abort the DMA was seen to stop for good after a burst of errors
+---
+ .../samsung/exynos8895-csis/exynos8895-csis.c | 112 +++++++++++++++++-
+ 1 file changed, 106 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+index 3aeb7cd9e..b6e044e87 100644
+--- a/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
++++ b/drivers/media/platform/samsung/exynos8895-csis/exynos8895-csis.c
+@@ -15,7 +15,10 @@
+  *    (ERR_OVER otherwise): done with assigned-clock-rates in the DT;
+  *  - a DMA left mid-frame never starts again: abort it before streaming;
+  *  - the CAM SysMMU is left disabled (bypass): DMA addresses are physical,
+- *    32 bits.
++ *    32 bits;
++ *  - the D-PHY HS settle time depends on the lane rate: taken from the
++ *    sensor's link frequency at every stream start (Samsung's per-mode
++ *    values), the DT "samsung,hs-settle" for rates not in the table.
+  */
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+@@ -87,6 +90,9 @@
+ #define  CDMA_SW_RESET		BIT(0)
+ #define  CDMA_IP_PROCESSING	BIT(1)
+ #define CDMA_SRAM_SPLIT		0x0c
++#define  CDMA_SRAM_SPLIT_MAX	640	/* 16-byte units: each SRAM is 10 KB */
++#define  CDMA_SRAM1_SPLIT(n)	((n) << 16)
++#define  CDMA_SRAM0_SPLIT(n)	(n)
+ #define CDMA_MATRIX		0x10
+ 
+ #define CSI2_DT_RAW10		0x2b
+@@ -120,7 +126,8 @@ struct csis {
+ 	struct v4l2_subdev *sensor;
+ 	struct media_pad *sensor_pad;
+ 	unsigned int lanes;
+-	u32 hs_settle;
++	u32 hs_settle;		/* DT value, for rates not in csis_settle_table */
++	u32 cur_settle;		/* this stream */
+ 	u32 phy_sctrl0;		/* 0x718: deskew setup, differs above 2 Gbps */
+ 	bool phy_a;		/* CSIS0 ("CSI_ID_A") has other PHY tuning regs */
+ 	bool interleave_vc_dt;
+@@ -139,6 +146,7 @@ struct csis {
+ 	u32 mbus_code;
+ 	unsigned int sequence;
+ 	bool streaming;
++	bool frame_err;		/* DMA error: this frame was aborted */
+ };
+ 
+ struct csis_fmt {
+@@ -252,7 +260,7 @@ static void csis_hw_start(struct csis *c)
+ 	} else {
+ 		csis_write(c, 0x724, 0x0000c000);
+ 	}
+-	csis_write(c, CSIS_PHY_CMN_CTRL, PHY_HSSETTLE(c->hs_settle) |
++	csis_write(c, CSIS_PHY_CMN_CTRL, PHY_HSSETTLE(c->cur_settle) |
+ 		   PHY_CLKSETTLE(1) | PHY_ENABLE_DAT(c->lanes));
+ 
+ 	csis_rmw(c, CSIS_CMN_CTRL, (3 << 8) | (3 << 10) | CMN_DESKEW_ENABLE,
+@@ -275,7 +283,18 @@ static void csis_hw_start(struct csis *c)
+ 
+ 	writel((readl(c->dma_regs + CDMA_ARB_PRI) & ~0xf) | 0x6, c->dma_regs + CDMA_ARB_PRI);
+ 	writel(readl(c->dma_regs + CDMA_CTRL) | CDMA_IP_PROCESSING, c->dma_regs + CDMA_CTRL);
+-	writel(0x01400140, c->dma_regs + CDMA_SRAM_SPLIT);
++	/*
++	 * Matrix 0: CSIS0 writes through SRAM0_0, CSIS1 through SRAM0_1; the
++	 * split is SRAM0_0's share of SRAM0. Samsung halves it (0x140 each).
++	 * Only one of the two streams at a time here, so CSIS0 may take all
++	 * 10 KB: 5 KB is less than one 4032-pixel line at 16 bits (8064
++	 * bytes), and with it the DMA FIFO overflowed now and then even at
++	 * the top MIF clock. CSIS1 (1632-pixel lines) keeps Samsung's split.
++	 */
++	writel(CDMA_SRAM1_SPLIT(CDMA_SRAM_SPLIT_MAX / 2) |
++	       CDMA_SRAM0_SPLIT(c->phy_a ? CDMA_SRAM_SPLIT_MAX :
++				CDMA_SRAM_SPLIT_MAX / 2),
++	       c->dma_regs + CDMA_SRAM_SPLIT);
+ 	writel(0, c->dma_regs + CDMA_MATRIX);
+ 
+ 	csis_set_dma_addr(c, c->next->addr);
+@@ -313,6 +332,7 @@ static irqreturn_t csis_irq(int irq, void *data)
+ 	struct csis *c = data;
+ 	u32 src0 = csis_read(c, CSIS_INT_SRC0);
+ 	u32 dsrc = csis_read(c, CSIS_DMA_INT_SRC);
++	bool new_err = false;
+ 
+ 	csis_write(c, CSIS_INT_SRC0, src0);
+ 	csis_write(c, CSIS_DMA_INT_SRC, dsrc);
+@@ -324,11 +344,36 @@ static irqreturn_t csis_irq(int irq, void *data)
+ 
+ 	if (src0 & INT_ERR_MASK)
+ 		dev_dbg_ratelimited(c->dev, "CSIS errors %#x\n", src0 & INT_ERR_MASK);
+-	if (dsrc & DMA_INT_ERROR)
++	if (dsrc & DMA_INT_ERROR) {
+ 		dev_warn_ratelimited(c->dev, "DMA error %#x (frame %u)\n",
+ 				     csis_read(c, CSIS_DMA_ERR_CODE), c->sequence);
++		/*
++		 * As Samsung: abort the rest of the frame at its first error
++		 * (a FIFO overflow when the memory bus is too slow), the DMA
++		 * starts clean on the next one. The buffer is not returned.
++		 */
++		if (!c->frame_err) {
++			c->frame_err = true;
++			new_err = true;
++			csis_write(c, CSIS_DMA_CMN_CTRL, 1);
++		}
++	}
++	if (dsrc & DMA_INT_ABORT_DONE)
++		csis_write(c, CSIS_DMA_CMN_CTRL, 0);
+ 
+ 	if (dsrc & DMA_INT_FRM_START0) {
++		/*
++		 * An aborted frame may not have ended: reuse its buffer. An
++		 * error seen together with this start may be the new frame's:
++		 * drop that one too.
++		 */
++		if (c->active && c->frame_err) {
++			if (c->active != c->next)
++				list_add(&c->active->list, &c->pending);
++			c->active = NULL;
++			c->sequence++;
++			c->frame_err = new_err;
++		}
+ 		/*
+ 		 * The DMA has latched the address set before this frame:
+ 		 * that buffer is now being written; queue the next one.
+@@ -347,7 +392,13 @@ static irqreturn_t csis_irq(int irq, void *data)
+ 		struct csis_buffer *b = c->active;
+ 
+ 		c->active = NULL;
+-		if (b != c->next) {
++		if (c->frame_err) {
++			/* aborted, incomplete: write the next frame into it */
++			if (b != c->next)
++				list_add(&b->list, &c->pending);
++			c->sequence++;
++			c->frame_err = false;
++		} else if (b != c->next) {
+ 			b->vb.vb2_buf.timestamp = ktime_get_ns();
+ 			b->vb.sequence = c->sequence++;
+ 			b->vb.field = V4L2_FIELD_NONE;
+@@ -421,6 +472,52 @@ static void csis_return_all(struct csis *c, enum vb2_buffer_state state)
+ 	spin_unlock_irqrestore(&c->slock, flags);
+ }
+ 
++/*
++ * HS settle (in the PHY's byte clock periods) by lane rate, from Samsung's
++ * sensor module configs (FIMC_IS_SENSOR_CFG*: fimc-is-device-module-2l2.c,
++ * -3h1.c) on this SoC: the S8 cameras' lane rates and what Samsung uses.
++ */
++static const struct {
++	u32 mbps;
++	u32 settle;
++} csis_settle_table[] = {
++	{  719,  7 },	/* S5K3H1 front, 1632x1224 */
++	{ 1092, 11 },	/* 73C3 mode 7, 2016x1512 */
++	{ 1368, 14 },	/* 73C3 mode 0, 4032x3024 */
++	{ 1473, 15 },	/* S5K3H1 front, 3264x2448 */
++};
++
++static u32 csis_get_settle(struct csis *c)
++{
++	s64 freq;
++	u32 mbps;
++	unsigned int i;
++
++	/* RAW10, DDR: per-lane rate = 2 x link frequency */
++	freq = v4l2_get_link_freq(c->sensor_pad, 10, c->lanes * 2);
++	if (freq <= 0) {
++		dev_dbg(c->dev, "no link frequency (%lld), settle %u\n",
++			freq, c->hs_settle);
++		return c->hs_settle;
++	}
++	mbps = div_u64(freq * 2, 1000000);
++
++	/* within 3 % */
++	for (i = 0; i < ARRAY_SIZE(csis_settle_table); i++) {
++		u32 t = csis_settle_table[i].mbps;
++
++		if (mbps * 100 >= t * 97 && mbps * 100 <= t * 103) {
++			dev_dbg(c->dev, "%u Mbps/lane: settle %u\n", mbps,
++				csis_settle_table[i].settle);
++			return csis_settle_table[i].settle;
++		}
++	}
++
++	dev_info(c->dev, "%u Mbps/lane not in the settle table: DT value %u\n",
++		 mbps, c->hs_settle);
++	return c->hs_settle;
++}
++
+ /* the DMA block and its SRAM are shared by CSIS0 and CSIS1 */
+ static atomic_t csis_dma_owner = ATOMIC_INIT(0);
+ 
+@@ -444,10 +541,13 @@ static int csis_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	if (ret)
+ 		goto err_pipeline;
+ 
++	c->cur_settle = csis_get_settle(c);
++
+ 	spin_lock_irqsave(&c->slock, flags);
+ 	c->next = csis_take_pending(c);
+ 	c->active = NULL;
+ 	c->sequence = 0;
++	c->frame_err = false;
+ 	c->streaming = true;
+ 	spin_unlock_irqrestore(&c->slock, flags);
+ 
+-- 
+2.39.5
+

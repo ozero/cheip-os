@@ -1,0 +1,36 @@
+# Cheip Bridge: an Android app opened with the engine from Alpine edge, as the
+# shell opens it (same sandbox, same variables), in a compositor with no
+# screen. Leaves a picture, the window's name, times and memory.
+name: Bridge test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/bridge-test.yml
+      - tools/bridge_test.sh
+permissions:
+  contents: read
+jobs:
+  bridge:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open an app
+        run: |
+          mkdir -p out && chmod 777 out
+          # Ubuntu's own limit on sandboxes without root; no phone has it
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          docker run --rm --privileged -v "$PWD:/src:ro" -v "$PWD/out:/out" alpine:edge sh /src/tools/bridge_test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bridge-${{ matrix.arch }}
+          path: out/
+          retention-days: 7

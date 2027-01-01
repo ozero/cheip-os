@@ -1,0 +1,55 @@
+#!/sbin/openrc-run
+# Lumia 930 (nokia-martini): load the ADSP before the Cheip shell starts.
+# The ADSP sensor core (qcom_smgr) and the audio card must exist when the
+# shell starts: the shell reads and caches the presence of the accelerometer
+# once at startup, and without the sensor it disables Auto-rotate in Settings
+# ("Needs a sensor driver") even though the quick-settings tile works later.
+# qcom_q6v5_pas must only authenticate after WCNSS (wlan0) is up: concurrent
+# PAS authentication fails on this phone's TrustZone.  WCNSS is brought up by
+# cheip-firmware (before networkmanager), so order after it and never block
+# boot if Wi-Fi did not come up: the fallback stays in 20-martini-audio.start.
+description="Lumia 930 ADSP (audio and sensors) before the Cheip shell"
+
+depend() {
+	need localmount
+	after modules cheip-firmware networkmanager
+	before cheip-shell
+}
+
+start() {
+	ebegin "Starting Lumia 930 ADSP"
+	i=0
+	while [ "$i" -lt 20 ]; do
+		[ -e /sys/class/net/wlan0 ] && break
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ -e /sys/class/net/wlan0 ]; then
+		sleep 1
+		modprobe qcom_q6v5_pas 2>/dev/null
+		i=0
+		while [ "$i" -lt 12 ]; do
+			grep -q qcom-smgr-accel /sys/bus/iio/devices/iio:device*/name 2>/dev/null && break
+			sleep 1
+			i=$((i + 1))
+		done
+	fi
+	# The shell's saved media volume goes through the ALSA softvol "Master"
+	# in 50-martini.conf; create it before cheip-shell starts (the control
+	# stays on the card for this boot).
+	i=0
+	while [ "$i" -lt 45 ]; do
+		[ -e /proc/asound/card0 ] && break
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ -x /usr/libexec/martini-audio-open ]; then
+		i=0
+		while [ "$i" -lt 3 ]; do
+			/usr/libexec/martini-audio-open >/dev/null 2>&1 && break
+			sleep 1
+			i=$((i + 1))
+		done
+	fi
+	eend 0
+}

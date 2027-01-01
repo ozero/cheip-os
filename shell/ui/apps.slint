@@ -1,10 +1,21 @@
 import { Theme } from "theme.slint";
 import { Sys, Shell, Cal, Notes, Cam, EventItem, CalLinkItem, NoteItem, CheckRow, ShareG } from "data.slint";
 import { Kbd } from "kbd.slint";
-import { Icon, Icons, StatusBar, Badge, RoundButton, PillButton, Card, Field, Fab, EmptyState, AppGear, Segmented, CheipLoader, BottomSheet } from "components.slint";
+import { Icon, Icons, StatusBar, Badge, RoundButton, PillButton, Card, Field, Fab, EmptyState, AppGear, Segmented, Switch, CheipLoader, BottomSheet } from "components.slint";
 import { TimePicker } from "clock.slint";
+import { ListView } from "std-widgets.slint";
 
 // ---------- Calendario ----------
+// An account's calendar: a small round mark in the colour it has on the
+// server. That colour is nowhere else
+component CalMark inherits Rectangle {
+    in property <color> server;
+    in property <color> behind: Theme.surface;
+    in property <length> size: 6px;
+    width: root.size; height: root.size; border-radius: root.size / 2;
+    background: Cal.mark(root.server, root.behind, Theme.tertiary);
+}
+
 // One event in the day list: a colored bar, the time, the title, its reminder
 component EventCard inherits Rectangle {
     in property <EventItem> e;
@@ -32,27 +43,57 @@ component EventCard inherits Rectangle {
     HorizontalLayout {
         x: 104px; y: 40px; height: 18px; spacing: 5px; alignment: start;
         width: parent.width - 118px;
-        Icon { d: root.e.readonly ? Icons.link : (root.e.remind > 0 ? Icons.bell : Icons.bell-off); size: 15px; tint: Theme.on-surface-variant; }
+        if !root.e.from-account || root.e.remind > 0: Icon { d: root.e.readonly && !root.e.from-account ? Icons.link : (root.e.remind > 0 ? Icons.bell : Icons.bell-off); size: 15px; tint: Theme.on-surface-variant; }
+        if root.e.from-account: Rectangle { width: 6px; CalMark { server: root.e.color; } }
         Text {
-            text: (root.e.readonly ? root.e.source : root.e.remind-label) + (root.e.place != "" ? "  ·  " + root.e.place : "");
+            text: (root.e.readonly || root.e.from-account ? root.e.source : root.e.remind-label) + (root.e.place != "" ? "  ·  " + root.e.place : "");
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; vertical-alignment: center; overflow: elide;
         }
     }
     ta := TouchArea { clicked => { root.open(); } }
 }
 
+// "Other calendars": each account's calendars with a switch, and the way to
+// the accounts themselves
+component AccountCals inherits VerticalLayout {
+    spacing: 10px;
+    Text {
+        height: 24px; text: @tr("Accounts"); color: Theme.primary; font-family: Theme.body; font-size: 13px; font-weight: 700; vertical-alignment: center;
+    }
+    if Cal.accounts.length == 0: Text {
+        text: @tr("Sign in to a calendar account to see and change its events here.");
+        wrap: word-wrap; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+    }
+    for a in Cal.accounts: VerticalLayout {
+        spacing: 6px;
+        Text { text: a.name; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide; }
+        for c in a.cals: Rectangle {
+            height: 60px; border-radius: 20px; background: Theme.surface;
+            CalMark { x: 20px; size: 12px; server: c.color; }
+            VerticalLayout {
+                x: 52px; width: parent.width - 52px - 84px; alignment: center; spacing: 1px;
+                Text { text: c.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; overflow: elide; }
+                if c.readonly: Text { text: @tr("Read only"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+            }
+            Switch { x: parent.width - 68px; on: c.shown; toggled(v) => { Cal.set-shown(c.id, v); } }
+        }
+    }
+    HorizontalLayout {
+        height: 44px; alignment: end;
+        PillButton { label: @tr("Accounts"); icon: Icons.account; active: true; clicked => { Cal.open-accounts(); } }
+    }
+}
+
 export component CalendarApp inherits Rectangle {
     background: Theme.surface;
-    // the event sheet: -2 closed, -1 new, or the id being edited
-    property <int> editing: -2;
-    property <bool> picking: false;
     property <int> ev-hour: 9;
     property <int> ev-minute: 0;
     property <int> ev-remind: 1;
     property <string> ev-day: "";
-    // a linked calendar's event, shown read only
-    property <bool> viewing: false;
+    // the event shown read only
     property <EventItem> view;
+    // the open sheets are kept in Cal: none from the last time
+    init => { Cal.editing = -2; Cal.viewing = false; Cal.picking = false; Cal.choosing = false; }
     // landscape: the month on the left, the day's events beside it
     property <bool> land: root.width > root.height;
     property <length> gw: root.land ? root.width * 0.55 : root.width;
@@ -66,14 +107,15 @@ export component CalendarApp inherits Rectangle {
     function edit(e: EventItem) {
         if (e.readonly) {
             root.view = e;
-            root.viewing = true;
+            Cal.viewing = true;
             return;
         }
-        root.editing = e.id;
+        Cal.open-event(e);
+        Cal.editing = e.id;
         title.text = e.title;
         root.ev-hour = e.h;
         root.ev-minute = e.m;
-        root.ev-remind = e.remind;
+        root.ev-remind = Cal.ev-remind;
         root.ev-day = e.day;
     }
 
@@ -169,25 +211,32 @@ export component CalendarApp inherits Rectangle {
     Fab {
         x: parent.width - self.width - 20px; y: parent.height - 84px;
         icon: Icons.plus;
-        clicked => { root.editing = -1; root.ev-hour = 9; root.ev-minute = 0; root.ev-remind = Cal.default-remind; root.ev-day = ""; title.text = ""; }
+        clicked => { Cal.editing = -1; root.ev-hour = 9; root.ev-minute = 0; root.ev-remind = Cal.default-remind; root.ev-day = ""; Cal.open-new(); title.text = ""; }
     }
 
     // New or edit event sheet
     // a bottom sheet: swipe it down or tap outside to close
-    BottomSheet {
+    sheet := BottomSheet {
         width: parent.width; height: parent.height;
-        open: root.editing > -2;
-        sheet-height: 396px;
-        closed => { root.editing = -2; }
-        Text { x: 24px; y: 26px; text: root.editing == -1 ? @tr("New event") : @tr("Edit event"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
-        Text { x: 24px; y: 58px; text: root.ev-day != "" ? root.ev-day : Cal.selected-label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
-        if root.editing >= 0: RoundButton {
+        open: Cal.editing > -2;
+        // with accounts there is a calendar to pick: under the time, or
+        // beside it when there is room
+        property <bool> pick: Cal.choices.length > 1;
+        property <bool> beside: self.pick && root.width >= 600px;
+        property <length> more: self.pick && !self.beside ? 68px : 0px;
+        // sideways with the keyboard open: only the title, in full
+        property <bool> tight: root.height < 200px;
+        sheet-height: 396px + self.more;
+        closed => { Cal.editing = -2; }
+        Text { x: 24px; y: 26px; visible: !sheet.tight; text: Cal.editing == -1 ? @tr("New event") : @tr("Edit event"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
+        Text { x: 24px; y: 58px; visible: !sheet.tight; text: root.ev-day != "" ? root.ev-day : Cal.selected-label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
+        if Cal.editing >= 0 && !sheet.tight: RoundButton {
             x: parent.width - 60px; y: 24px; icon: Icons.trash; tint: Theme.error;
-            clicked => { Cal.delete-event(root.editing); root.editing = -2; }
+            clicked => { Cal.delete-event(Cal.editing); Cal.editing = -2; }
         }
-        title := Field { x: 16px; y: 88px; width: parent.width - 32px; placeholder: @tr("Title"); }
+        title := Field { x: 16px; y: sheet.tight ? 32px : 88px; width: parent.width - 32px; placeholder: @tr("Title"); }
         Rectangle {
-            x: 16px; y: 150px; width: parent.width - 32px; height: 60px; border-radius: 20px;
+            x: 16px; y: 150px; width: sheet.beside ? (parent.width - 40px) / 2 : parent.width - 32px; height: 60px; border-radius: 20px;
             background: tt.pressed ? Theme.container-highest : Theme.container-high;
             Icon { x: 18px; d: Icons.clock; size: 22px; tint: Theme.primary; }
             Text { x: 54px; height: parent.height; vertical-alignment: center; text: @tr("Time"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
@@ -196,45 +245,92 @@ export component CalendarApp inherits Rectangle {
                 text: (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute;
                 color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500;
             }
-            tt := TouchArea { clicked => { tp.hour = root.ev-hour; tp.minute = root.ev-minute; tp.picking-min = false; root.picking = true; } }
+            tt := TouchArea { clicked => { tp.hour = root.ev-hour; tp.minute = root.ev-minute; tp.picking-min = false; Cal.picking = true; } }
+        }
+        if sheet.pick: Rectangle {
+            x: sheet.beside ? parent.width / 2 + 4px : 16px; y: sheet.beside ? 150px : 218px; width: sheet.beside ? (parent.width - 40px) / 2 : parent.width - 32px; height: 60px; border-radius: 20px;
+            background: ct.pressed ? Theme.container-highest : Theme.container-high;
+            Icon { x: 18px; d: Icons.calendar; size: 22px; tint: Theme.primary; }
+            cl := Text { x: 54px; height: parent.height; vertical-alignment: center; text: @tr("Calendar"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px; }
+            HorizontalLayout {
+                x: cl.x + cl.width + 16px; width: parent.width - self.x - 20px; height: parent.height;
+                spacing: 8px; alignment: end;
+                if Cal.ev-choice.account != "": Rectangle { width: 10px; CalMark { size: 10px; server: Cal.ev-choice.color; behind: Theme.container-high; } }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: Cal.ev-choice.name; horizontal-alignment: right; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; overflow: elide; }
+                    if Cal.ev-choice.account != "": Text { text: Cal.ev-choice.account; horizontal-alignment: right; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+                }
+            }
+            ct := TouchArea { clicked => { title.leave(); Cal.choosing = true; } }
         }
         HorizontalLayout {
-            x: 20px; y: 224px; width: parent.width - 40px; height: 22px; spacing: 6px; alignment: start;
+            x: 20px; y: 224px + sheet.more; width: parent.width - 40px; height: 22px; spacing: 6px; alignment: start;
             Icon { d: Icons.bell; size: 18px; tint: Theme.primary; }
             Text { text: @tr("Reminder"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; vertical-alignment: center; }
         }
         Segmented {
-            x: 16px; y: 252px; width: parent.width - 32px;
+            x: 16px; y: 252px + sheet.more; width: parent.width - 32px;
             items: ["None", "30 min", "1 hour", "2 hours"];
-            selected: root.ev-remind;
-            picked(i) => { root.ev-remind = i; }
+            selected <=> root.ev-remind;
         }
         HorizontalLayout {
-            y: 320px; height: 52px; padding-left: 16px; padding-right: 16px; spacing: 12px; alignment: end;
-            PillButton { label: @tr("Cancel"); active: true; clicked => { root.editing = -2; } }
+            y: 320px + sheet.more; height: 52px; padding-left: 16px; padding-right: 16px; spacing: 12px; alignment: end;
+            PillButton { label: @tr("Cancel"); active: true; clicked => { Cal.editing = -2; } }
             PillButton {
                 label: @tr("Save"); solid: true;
                 clicked => {
-                    Cal.save-event(root.editing, (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute, title.text, root.ev-remind);
-                    if (title.text != "") { root.editing = -2; }
+                    Cal.save-event(Cal.editing, (root.ev-hour < 10 ? "0" : "") + root.ev-hour + ":" + (root.ev-minute < 10 ? "0" : "") + root.ev-minute, title.text, root.ev-remind, Cal.ev-choice.id);
+                    if (title.text != "") { Cal.editing = -2; }
                 }
             }
         }
     }
 
-    // A linked calendar's event: what it is, read only
+    // The calendar of the event in the sheet
     BottomSheet {
         width: parent.width; height: parent.height;
-        open: root.viewing;
-        sheet-height: 300px;
-        closed => { root.viewing = false; }
+        open: Cal.choosing;
+        // no higher than the screen: the list scrolls by itself
+        sheet-height: min(root.height - 40px, 84px + Cal.choices.length * 64px);
+        closed => { Cal.choosing = false; }
+        Text { x: 24px; y: 26px; width: parent.width - 48px; text: @tr("Calendar"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; overflow: elide; }
+        ListView {
+            x: 0; y: 68px; width: parent.width; height: min(root.height - 40px, 84px + Cal.choices.length * 64px) - 76px;
+            for c in Cal.choices: Rectangle {
+                property <bool> on: c.id == Cal.ev-choice.id;
+                height: 64px;
+                Rectangle {
+                    x: 12px; y: 2px; width: parent.width - 24px; height: 60px; border-radius: 20px;
+                    background: ca.pressed ? Theme.container-highest : parent.on ? Theme.container-high : transparent;
+                    if c.id == "": Icon { x: 14px; d: Icons.phone-device; size: 22px; tint: Theme.primary; }
+                    if c.id != "": CalMark { x: 19px; size: 12px; server: c.color; behind: Theme.container-high; }
+                    VerticalLayout {
+                        x: 50px; width: parent.width - 50px - 48px; alignment: center; spacing: 1px;
+                        Text { text: c.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; overflow: elide; }
+                        if c.account != "": Text { text: c.account; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
+                    }
+                    if parent.on: Icon { x: parent.width - 38px; d: Icons.check; size: 22px; tint: Theme.primary; }
+                    ca := TouchArea { clicked => { Cal.ev-choice = c; Cal.choosing = false; } }
+                }
+            }
+        }
+    }
+
+    // A linked calendar's event, or one only the server can change: what it
+    // is, read only
+    vs := BottomSheet {
+        width: parent.width; height: parent.height;
+        open: Cal.viewing;
+        sheet-height: max(300px, 100px + vl.preferred-height + 100px);
+        closed => { Cal.viewing = false; }
         Text {
             x: 24px; y: 26px; width: parent.width - 48px;
             text: root.view.title; overflow: elide;
             color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500;
         }
         Text { x: 24px; y: 58px; width: parent.width - 48px; text: root.view.day != "" ? root.view.day : Cal.selected-label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide; }
-        VerticalLayout {
+        vl := VerticalLayout {
             x: 24px; y: 100px; width: parent.width - 48px; spacing: 12px; alignment: start;
             HorizontalLayout {
                 spacing: 12px; height: 22px;
@@ -251,13 +347,19 @@ export component CalendarApp inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 12px; height: 22px;
-                Icon { d: Icons.link; size: 20px; tint: Theme.tertiary; }
+                if !root.view.from-account: Icon { d: Icons.link; size: 20px; tint: Theme.tertiary; }
+                if root.view.from-account: Rectangle { width: 20px; CalMark { size: 10px; server: root.view.color; behind: Theme.container-low; } }
                 Text { text: @tr("From {}", root.view.source); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; vertical-alignment: center; overflow: elide; }
+            }
+            if root.view.repeats: HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout { alignment: start; Icon { d: Icons.sync; size: 20px; tint: Theme.tertiary; } }
+                Text { text: @tr("Change repeating events on the server"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
             }
         }
         HorizontalLayout {
-            y: 230px; height: 52px; padding-left: 16px; padding-right: 16px; alignment: end;
-            PillButton { label: @tr("Close"); active: true; clicked => { root.viewing = false; } }
+            y: vs.sheet-height - 70px; height: 52px; padding-left: 16px; padding-right: 16px; alignment: end;
+            PillButton { label: @tr("Close"); active: true; clicked => { Cal.viewing = false; } }
         }
     }
 
@@ -268,7 +370,7 @@ export component CalendarApp inherits Rectangle {
         sheet-height: 620px;
         closed => { Cal.links-open = false; }
         Text { x: 24px; y: 26px; width: parent.width - 120px; text: @tr("Other calendars"); color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; overflow: elide; }
-        if Cal.links.length > 0: RoundButton {
+        if Cal.links.length > 0 || Cal.accounts.length > 0: RoundButton {
             x: parent.width - 60px; y: 20px; icon: Icons.sync; tint: Cal.syncing ? Theme.on-surface-variant.with-alpha(0.4) : Theme.primary;
             clicked => { if (!Cal.syncing) { Cal.refresh-links(); } }
         }
@@ -277,6 +379,7 @@ export component CalendarApp inherits Rectangle {
             content-height: lv.preferred-height + 24px;
             lv := VerticalLayout {
                 padding-left: 16px; padding-right: 16px; spacing: 10px; alignment: start;
+                if Cal.accounts.length > 0: AccountCals { }
                 Text {
                     text: @tr("Add a calendar by its link. Its events come again by themselves and stay read only.");
                     wrap: word-wrap; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
@@ -317,6 +420,8 @@ export component CalendarApp inherits Rectangle {
                     }
                     RoundButton { x: parent.width - 52px; y: (parent.height - self.height) / 2; icon: Icons.trash; tint: Theme.error; clicked => { Cal.remove-link(l.id); } }
                 }
+                // none yet: the way to add one, out of the way
+                if Cal.accounts.length == 0: AccountCals { }
             }
         }
     }
@@ -349,17 +454,17 @@ export component CalendarApp inherits Rectangle {
     }
 
     // Circular time picker, as in the Clock app
-    if root.picking: Rectangle {
+    if Cal.picking: Rectangle {
         background: #00000080;
-        TouchArea { clicked => { root.picking = false; } }
+        TouchArea { clicked => { Cal.picking = false; } }
     }
     tp := TimePicker {
         width: min(parent.width - 32px, parent.width > parent.height ? 620px : 480px); x: (parent.width - self.width) / 2;
         height: min(480px, parent.height - 24px);
-        y: root.picking ? (parent.height - self.height) / 2 : parent.height + 20px;
+        y: Cal.picking ? (parent.height - self.height) / 2 : parent.height + 20px;
         animate y { duration: 480ms; easing: spring(0.3); }
-        cancel => { root.picking = false; }
-        done => { root.picking = false; root.ev-hour = self.hour; root.ev-minute = self.minute; }
+        cancel => { Cal.picking = false; }
+        done => { Cal.picking = false; root.ev-hour = self.hour; root.ev-minute = self.minute; }
     }
 }
 
@@ -723,6 +828,9 @@ export component CameraApp inherits Rectangle {
         if Cam.live: Image {
             width: parent.width; height: parent.height;
             source: Cam.frame; image-fit: cover;
+        }
+        if Cam.live && !Cam.recording: TouchArea {
+            clicked => { Cam.focus(); }
         }
         // rule of thirds
         if Cam.grid: Rectangle {

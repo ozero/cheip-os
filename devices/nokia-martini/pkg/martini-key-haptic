@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Nokia Lumia 930: short haptic tick for the capacitive navigation keys.
+
+The Cheip shell reads KEY_BACK / KEY_HOME / KEY_MENU from the separate
+"Synaptics PLG0169 keys" input device created by rmi_f1a, but its on_key()
+does not pulse the vibrator for those keys.  This small root service listens
+to that input device and plays a short FF_RUMBLE effect on the phone's
+gpio-vibrator when a key is pressed, following the "Touch vibration"
+preference when present.
+
+Also keeps the capacitive key backlight (kpdbl-pwm-1..4) in sync with the
+screen and activity: the shell does not know those LED names, so this
+service turns them on (511) while the screen is on (no /run/cheip-screen-off)
+and there was touch/key activity in the last ~5 s, and off (0) otherwise.
+
+Kept in the device package (inside devices/nokia-martini) so the navigation
+keys get tactile feedback without changing cheip-shell.
+"""
+import fcntl
+import glob
+import json
+import os
+import select
+import struct
+import sys
+import threading
+import time
+
+KEY_BACK = 158
+KEY_HOMEPAGE = 172
+KEY_HOME = 102
+KEY_MENU = 139
+KEYS = {KEY_BACK, KEY_HOMEPAGE, KEY_HOME, KEY_MENU}
+
+EV_SYN = 0
+EV_KEY = 1
+EV_ABS = 3
+BTN_TOUCH = 330
+EV_FF = 0x15
+FF_RUMBLE = 0x50
+EVENT_SIZE = 16  # 32-bit armv7 input_event: two 4-byte longs + 8 bytes
+
+# struct ff_effect: 14-byte header padded to pointer alignment, union with
+# ff_periodic_effect (24 bytes), plus its trailing pointer.  44 on armv7,
+# 48 on 64-bit (same layout cheip-shell uses in shell/src/evdev_lite.rs).
+PTR = struct.calcsize("P")
+FF_EFFECT_SIZE = 16 + ((24 + PTR - 1) // PTR) * PTR + PTR
+EVIOCSFF = (1 << 30) | (FF_EFFECT_SIZE << 16) | (0x45 << 8) | 0x80
+EVIOCRMFF = (1 << 30) | (4 << 16) | (0x45 << 8) | 0x81
+EVIOCGNAME = lambda n: (2 << 30) | (n << 16) | (0x45 << 8) | 0x06
+
+PREFS = "/home/cheip/.local/share/cheip/data.json"
+KEY_DEV_PREFIX = "Synaptics PLG0169 keys"
+TOUCH_DEV_PREFIX = "Synaptics PLG0169-02"
+MOTOR_NAME = "gpio-vibrator"
+# gpio-vibrator is memoryless (driven by input_ff_create_memless, HZ=100):
+# replay.length is rounded up to whole 10 ms ticks, and this ERM motor needs
+# well over one tick to spin up.  At 8 ms the pulse was only 10-25 ms and
+# felt like nothing; 30 ms and 50 ms were too weak, 100 ms felt good,
+# 150/130/120 ms slightly long, so 110 ms.
+PULSE_MS = 110
+
+LEDS_GLOB = "/sys/class/leds/kpdbl-pwm-*/brightness"
+SCREEN_OFF_FLAG = "/run/cheip-screen-off"
+LED_ON = 511
+LED_POLL_S = 0.3
+LED_ACTIVITY_S = 5.0
+
+_last_key_log = 0.0
+_last_err_log = 0.0
+_last_activity = time.monotonic()
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def log_err(msg):
+    global _last_err_log
+    now = time.monotonic()
+    if now - _last_err_log >= 5.0:
+        _last_err_log = now
+        log("err: " + msg)
+
+
+def log_key(code, result):
+    global _last_key_log
+    now = time.monotonic()
+    if now - _last_key_log >= 1.0:
+        _last_key_log = now
+        log(f"key {code} {result}")
+
+
+def touch_activity():
+    global _last_activity
+    now = time.monotonic()
+    was_idle = now - _last_activity > LED_ACTIVITY_S
+    _last_activity = now
+    return was_idle
+
+
+def _name_via_ioctl(dev):
+    try:
+        fd = os.open(dev, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        buf = bytearray(256)
+        fcntl.ioctl(fd, EVIOCGNAME(len(buf)), buf, True)
+        return buf.split(b"\0", 1)[0].decode("utf-8", "replace")
+    except (OSError, OverflowError):
+        return None
+    finally:
+        os.close(fd)
+
+
+def find_event(prefix):
+    for path in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        try:
+            with open(path) as f:
+                name = f.read().strip()
+        except OSError:
+            continue
+        if name.startswith(prefix):
+            return "/dev/input/" + path.split("/")[4]
+    # sysfs layout can differ (e.g. device/name missing): ask evdev directly
+    for dev in sorted(glob.glob("/dev/input/event*")):
+        name = _name_via_ioctl(dev)
+        if name and name.startswith(prefix):
+            return dev
+    return None
+
+
+def touch_vibration_enabled():
+    try:
+        with open(PREFS) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return True
+    # Cheip stores preferences as strings; accept a nested "prefs" dict too.
+    prefs = data.get("prefs", data) if isinstance(data, dict) else {}
+    v = prefs.get("p_touchvib", prefs.get("touchvib", "1"))
+    return str(v) != "0"
+
+
+class Motor:
+    def __init__(self):
+        self.fd = None
+        self.effect = None
+        self.path = None
+
+    def open(self):
+        path = find_event(MOTOR_NAME)
+        if not path:
+            log_err("motor device not found")
+            return False
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+        except OSError as e:
+            log_err(f"open {path}: {e}")
+            return False
+        eff = bytearray(FF_EFFECT_SIZE)
+        struct.pack_into("<H", eff, 0, FF_RUMBLE)
+        struct.pack_into("<h", eff, 2, -1)
+        struct.pack_into("<H", eff, 10, PULSE_MS)  # replay.length
+        struct.pack_into("<H", eff, 16, 0xFFFF)    # strong magnitude
+        struct.pack_into("<H", eff, 18, 0xFFFF)    # weak magnitude
+        try:
+            fcntl.ioctl(fd, EVIOCSFF, eff, True)
+        except (OSError, OverflowError) as e:
+            log_err(f"EVIOCSFF {path}: {e}")
+            os.close(fd)
+            return False
+        self.fd = fd
+        self.path = path
+        self.effect = struct.unpack_from("<h", eff, 2)[0]
+        log(f"motor open {path} effect={self.effect} pulse={PULSE_MS}ms")
+        return True
+
+    def play(self):
+        if self.fd is None and not self.open():
+            return False
+        ev = bytearray(EVENT_SIZE)
+        struct.pack_into("<HHi", ev, 8, EV_FF, self.effect & 0xFFFF, 1)
+        try:
+            os.write(self.fd, ev)
+        except OSError as e:
+            log_err(f"EV_FF write {self.path}: {e}")
+            self.close()
+            return False
+        return True
+
+    def close(self):
+        if self.fd is not None:
+            try:
+                fcntl.ioctl(self.fd, EVIOCRMFF, self.effect)
+            except (OSError, OverflowError):
+                pass
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+        self.fd = None
+        self.effect = None
+        self.path = None
+
+
+def handle_key(motor, code, value):
+    if code not in KEYS or value != 1:
+        return
+    if not touch_vibration_enabled():
+        log_key(code, "skipped (touch vibration off)")
+        return
+    ok = motor.play()
+    log_key(code, "played" if ok else "motor error")
+
+
+def watch_keys(fd, motor):
+    buf = b""
+    while True:
+        r, _, _ = select.select([fd], [], [], 1.0)
+        if not r:
+            continue
+        try:
+            chunk = os.read(fd, EVENT_SIZE * 16)
+        except OSError as e:
+            log_err(f"read keys: {e}")
+            return
+        if not chunk:
+            return
+        buf += chunk
+        while len(buf) >= EVENT_SIZE:
+            ev, buf = buf[:EVENT_SIZE], buf[EVENT_SIZE:]
+            kind, code, value = struct.unpack_from("<HHi", ev, 8)
+            if kind == EV_KEY:
+                if value == 1:
+                    touch_activity()
+                handle_key(motor, code, value)
+
+
+def watch_touch(fd):
+    buf = b""
+    while True:
+        r, _, _ = select.select([fd], [], [], 1.0)
+        if not r:
+            continue
+        try:
+            chunk = os.read(fd, EVENT_SIZE * 64)
+        except OSError as e:
+            log_err(f"read touch: {e}")
+            return
+        if not chunk:
+            return
+        buf += chunk
+        while len(buf) >= EVENT_SIZE:
+            ev, buf = buf[:EVENT_SIZE], buf[EVENT_SIZE:]
+            kind, code, _ = struct.unpack_from("<HHi", ev, 8)
+            if kind in (EV_ABS, EV_SYN) or (kind == EV_KEY and code == BTN_TOUCH):
+                if touch_activity() and not os.path.exists(SCREEN_OFF_FLAG):
+                    log("touch activity")
+
+
+def touch_loop():
+    last_path = None
+    while True:
+        dev = find_event(TOUCH_DEV_PREFIX)
+        if not dev:
+            time.sleep(2.0)
+            continue
+        try:
+            fd = os.open(dev, os.O_RDONLY | os.O_CLOEXEC)
+        except OSError as e:
+            log_err(f"open {dev}: {e}")
+            time.sleep(2.0)
+            continue
+        if dev != last_path:
+            log(f"watching touch {dev}")
+            last_path = dev
+        try:
+            watch_touch(fd)
+        except Exception as e:
+            log_err(f"touch watch {dev}: {e}")
+        finally:
+            os.close(fd)
+        time.sleep(0.5)
+
+
+def apply_leds(value):
+    val = str(value)
+    total = 0
+    ok = 0
+    for path in sorted(glob.glob(LEDS_GLOB)):
+        total += 1
+        try:
+            with open(path) as f:
+                if f.read().strip() == val:
+                    ok += 1
+                    continue
+            with open(path, "w") as f:
+                f.write(val)
+            ok += 1
+        except OSError:
+            pass
+    return ok, total
+
+
+def screen_led_loop():
+    last_off = None
+    last_present = None
+    last_value = None
+    while True:
+        screen_off = os.path.exists(SCREEN_OFF_FLAG)
+        # startup with the screen on, or screen turning on, counts as activity
+        if last_off is None or (last_off and not screen_off):
+            touch_activity()
+        if screen_off:
+            value = 0
+        elif time.monotonic() - _last_activity <= LED_ACTIVITY_S:
+            value = LED_ON
+        else:
+            value = 0
+        ok, total = apply_leds(value)
+        present = total > 0
+        if last_off != screen_off or last_value != value or last_present != present:
+            log(
+                f"leds {ok}/{total} at {value}"
+                f" (screen {'off' if screen_off else 'on'})"
+            )
+            last_off = screen_off
+            last_present = present
+            last_value = value
+        time.sleep(LED_POLL_S)
+
+
+def main():
+    motor = Motor()
+    threading.Thread(target=screen_led_loop, name="screen-leds", daemon=True).start()
+    threading.Thread(target=touch_loop, name="touch", daemon=True).start()
+    log(f"started keys={find_event(KEY_DEV_PREFIX)} touch={find_event(TOUCH_DEV_PREFIX)} motor={find_event(MOTOR_NAME)}")
+    while True:
+        dev = find_event(KEY_DEV_PREFIX)
+        if not dev:
+            time.sleep(2.0)
+            continue
+        try:
+            fd = os.open(dev, os.O_RDONLY | os.O_CLOEXEC)
+        except OSError as e:
+            log_err(f"open {dev}: {e}")
+            time.sleep(2.0)
+            continue
+        log(f"watching {dev}")
+        try:
+            watch_keys(fd, motor)
+        finally:
+            os.close(fd)
+        time.sleep(0.5)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

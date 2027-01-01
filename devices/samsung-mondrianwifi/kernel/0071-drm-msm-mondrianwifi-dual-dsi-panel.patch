@@ -1,0 +1,1701 @@
+From: koenieee <1816404+koenieee@users.noreply.github.com>
+Subject: [PATCH] drm/msm: mondrianwifi: drive the dual DSI R63319 panel
+
+Also carries the device tree nodes for the panel and for Venus.
+---
+diff --git a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+index 56151d78e..979de8315 100644
+--- a/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
++++ b/arch/arm/boot/dts/qcom/qcom-apq8074-samsung-mondrianwifi.dts
+@@ -24,6 +24,7 @@
+ #include "qcom-msm8974.dtsi"
+ #include "pm8841.dtsi"
+ #include "pm8941.dtsi"
++#include <dt-bindings/clock/qcom,dsi-phy-28nm.h>
+ #include <dt-bindings/input/input.h>
+ #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+ #include <dt-bindings/soc/qcom,apr.h>
+@@ -1647,3 +1648,142 @@ spk_en_pin: spk-en-state {
+ 		bias-disable;
+ 	};
+ };
++
++/* Display: Renesas R63319, dual-DSI video mode, both links clocked from DSI0 */
++
++&mdss {
++	status = "okay";
++};
++
++&mdss_dsi0 {
++	vdda-supply = <&pm8941_l2>;
++	vdd-supply = <&pm8941_l22>;
++	vddio-supply = <&pm8941_l12>;
++
++	qcom,dual-dsi-mode;
++	qcom,master-dsi;
++	qcom,sync-dual-dsi;
++
++	status = "okay";
++
++	panel: panel@0 {
++		compatible = "samsung,mondrian-r63319";
++		backlight = <&backlight>;
++		reg = <0>;
++
++		enable-gpios = <&pm8941_gpios 14 GPIO_ACTIVE_HIGH>;
++		reset-gpios = <&pm8941_gpios 9 GPIO_ACTIVE_LOW>;
++
++		pinctrl-0 = <&panel_pins>, <&backlight_en_pin>;
++		pinctrl-names = "default";
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			port@0 {
++				reg = <0>;
++				panel_in0: endpoint {
++					remote-endpoint = <&mdss_dsi0_out>;
++				};
++			};
++
++			port@1 {
++				reg = <1>;
++				panel_in1: endpoint {
++					remote-endpoint = <&mdss_dsi1_out>;
++				};
++			};
++		};
++	};
++};
++
++&mdss_dsi0_out {
++	remote-endpoint = <&panel_in0>;
++	data-lanes = <0 1 2 3>;
++};
++
++&mdss_dsi0_phy {
++	vddio-supply = <&pm8941_l12>;
++
++	status = "okay";
++};
++
++&mdss_dsi1 {
++	vdda-supply = <&pm8941_l2>;
++	vdd-supply = <&pm8941_l22>;
++	vddio-supply = <&pm8941_l12>;
++
++	qcom,dual-dsi-mode;
++	qcom,sync-dual-dsi;
++
++	/* Both links are clocked from the DSI0 PLL */
++	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
++				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
++
++	status = "okay";
++};
++
++&mdss_dsi1_out {
++	remote-endpoint = <&panel_in1>;
++	data-lanes = <0 1 2 3>;
++};
++
++&mdss_dsi1_phy {
++	vddio-supply = <&pm8941_l12>;
++
++	status = "okay";
++};
++
++&pm8941_gpios {
++	panel_pins: panel-state {
++		pins = "gpio9", "gpio14";
++		function = "normal";
++		bias-disable;
++		power-source = <PM8941_GPIO_S3>;
++	};
++
++	backlight_en_pin: backlight-en-state {
++		pins = "gpio19";
++		function = "normal";
++		bias-disable;
++		output-high;
++		power-source = <PM8941_GPIO_S3>;
++	};
++};
++
++/*
++ * APQ8074AB (v2.2): the vendor kernel also has 389 and 450 MHz. The RPM owns
++ * the GPU clock and scales VDD_GFX with it, there is no voltage to set here.
++ */
++&gpu_opp_table {
++	opp-389000000 {
++		opp-hz = /bits/ 64 <389000000>;
++	};
++
++	opp-450000000 {
++		opp-hz = /bits/ 64 <450000000>;
++	};
++};
++
++/* The vendor kernel lets this board run hotter before it slows down. */
++&cpu_alert0 {
++	temperature = <85000>;
++};
++
++&cpu_alert1 {
++	temperature = <85000>;
++};
++
++&cpu_alert2 {
++	temperature = <85000>;
++};
++
++&cpu_alert3 {
++	temperature = <85000>;
++};
++
++&venus {
++	firmware-name = "qcom/msm8974/mondrianwifi/venus.mdt";
++	status = "okay";
++};
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index a4078a287..e46f6f8d2 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2410,7 +2410,7 @@ mdss_dsi1: dsi@fd922e00 {
+ 				reg-names = "dsi_ctrl";
+ 
+ 				interrupt-parent = <&mdss>;
+-				interrupts = <4>;
++				interrupts = <5>;
+ 
+ 				assigned-clocks = <&mmcc BYTE1_CLK_SRC>,
+ 						  <&mmcc PCLK1_CLK_SRC>;
+@@ -2511,6 +2511,20 @@ cci_i2c1: i2c-bus@1 {
+ 			};
+ 		};
+ 
++		venus: video-codec@fdc00000 {
++			compatible = "qcom,msm8974-venus";
++			reg = <0xfdc00000 0xff000>;
++			interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
++			power-domains = <&mmcc VENUS0_GDSC>;
++			clocks = <&mmcc VENUS0_VCODEC0_CLK>,
++				 <&mmcc VENUS0_AHB_CLK>,
++				 <&mmcc VENUS0_AXI_CLK>,
++				 <&mmcc VENUS0_OCMEMNOC_CLK>;
++			clock-names = "core", "iface", "bus", "mbus";
++			memory-region = <&venus_region>;
++			status = "disabled";
++		};
++
+ 		gpu: gpu@fdb00000 {
+ 			compatible = "qcom,adreno-330.1", "qcom,adreno";
+ 			reg = <0xfdb00000 0x10000>;
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_cfg.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_cfg.c
+index df464f7c0..32a888a08 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_cfg.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_cfg.c
+@@ -228,9 +228,9 @@ static const struct mdp5_cfg_hw msm8x74v2_config = {
+ 		.base = { 0x03100, 0x03500, 0x03900, 0x03d00, 0x04100 },
+ 		.instances = {
+ 				{ .id = 0, .pp = 0, .dspp = 0,
+-				  .caps = MDP_LM_CAP_DISPLAY, },
++				  .caps = MDP_LM_CAP_DISPLAY | MDP_LM_CAP_PAIR, },
+ 				{ .id = 1, .pp = 1, .dspp = 1,
+-				  .caps = MDP_LM_CAP_DISPLAY, },
++				  .caps = MDP_LM_CAP_DISPLAY | MDP_LM_CAP_PAIR, },
+ 				{ .id = 2, .pp = 2, .dspp = 2,
+ 				  .caps = MDP_LM_CAP_DISPLAY, },
+ 				{ .id = 3, .pp = -1, .dspp = -1,
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
+index 0f653e62b..a9d0e438d 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_crtc.c
+@@ -5,6 +5,7 @@
+  * Author: Rob Clark <robdclark@gmail.com>
+  */
+ 
++#include <linux/delay.h>
+ #include <linux/sort.h>
+ 
+ #include <drm/drm_atomic.h>
+@@ -38,6 +39,13 @@ struct mdp5_crtc {
+ 	 */
+ 	u32 flushed_mask;
+ 
++	/* dual-DSI: the two halves are flushed through two CTLs; keep the
++	 * masks apart so wait_for_flush_done can check CTL0 (right) and
++	 * r_ctl/CTL1 (left) separately.
++	 */
++	u32 dual_r_mask;
++	u32 dual_l_mask;
++
+ #define PENDING_CURSOR 0x1
+ #define PENDING_FLIP   0x2
+ 	atomic_t pending;
+@@ -102,6 +110,81 @@ static u32 crtc_flush(struct drm_crtc *crtc, u32 flush_mask)
+ 	return mdp5_ctl_commit(ctl, pipeline, flush_mask, start);
+ }
+ 
++/*
++ * dual-DSI: the bootloader leaves its own split display running (both
++ * INTF timing generators on). Stop them before this driver flushes its
++ * CTLs, or DSI1 streams video while the panel's init commands are sent
++ * and the panel never wakes up. mdp5_vid_encoder_enable() restarts them.
++ */
++static void mdp5_crtc_stop_bootloader_tg(struct drm_crtc *crtc)
++{
++	struct mdp5_kms *mdp5_kms = get_kms(crtc);
++
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(1), 0);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(2), 0);
++	/* let the current frame drain */
++	usleep_range(20000, 25000);
++}
++
++/*
++ * dual-DSI column-split: flush the two halves through two CTLs. The
++ * right half (r_hwpipe -> LM0) goes out via this CRTC's CTL on INTF1,
++ * the left half (hwpipe -> LM1) via the borrowed r_ctl on INTF2. Both
++ * CTLs are committed with the same start so the two links begin the
++ * frame together.
++ */
++static u32 crtc_flush_dual(struct drm_crtc *crtc)
++{
++	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
++	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
++	struct mdp5_pipeline *pipeline = &mdp5_cstate->pipeline;
++	struct drm_plane *plane;
++	u32 r_mask = 0, l_mask = 0;
++	bool start = !mdp5_cstate->defer_start;
++	static bool once;
++
++	mdp5_cstate->defer_start = false;
++
++	if (!mdp5_crtc->enabled)
++		mdp5_crtc_stop_bootloader_tg(crtc);
++
++	drm_atomic_crtc_for_each_plane(plane, crtc) {
++		struct mdp5_plane_state *pstate =
++			to_mdp5_plane_state(plane->state);
++
++		if (!plane->state->visible)
++			continue;
++		if (pstate->r_hwpipe)
++			r_mask |= pstate->r_hwpipe->flush_mask;
++		if (pstate->hwpipe)
++			l_mask |= pstate->hwpipe->flush_mask;
++	}
++
++	if (mdp5_dsi_left0)
++		swap(r_mask, l_mask);
++
++	r_mask |= mdp_ctl_flush_mask_lm(pipeline->mixer->lm);
++	l_mask |= mdp_ctl_flush_mask_lm(pipeline->r_mixer->lm);
++
++	if (!once) {
++		once = true;
++		pr_debug("DUALDSI flush (crtc enabled=%d)", mdp5_crtc->enabled);
++		pr_debug("DUALDSI flush: right=%08x via CTL%d/INTF1, left=%08x via CTL%d/INTF2\n",
++			r_mask, mdp5_ctl_get_ctl_id(mdp5_cstate->ctl), l_mask,
++			mdp5_ctl_get_ctl_id(pipeline->r_ctl));
++	}
++
++	/* right half -> CTL -> INTF1 */
++	mdp5_ctl_commit(mdp5_cstate->ctl, pipeline, r_mask, start);
++	/* left half -> r_ctl -> INTF2 */
++	mdp5_ctl_commit(pipeline->r_ctl, pipeline, l_mask, start);
++
++	mdp5_crtc->dual_r_mask = r_mask;
++	mdp5_crtc->dual_l_mask = l_mask;
++
++	return r_mask | l_mask;
++}
++
+ /*
+  * flush updates, to make sure hw is updated to new scanout fb,
+  * so that we can safely queue unref to current fb (ie. next
+@@ -118,6 +201,10 @@ static u32 crtc_flush_all(struct drm_crtc *crtc)
+ 	if (WARN_ON(!mdp5_cstate->ctl))
+ 		return 0;
+ 
++	if (mdp5_cstate->pipeline.dual_dsi && mdp5_cstate->pipeline.r_ctl &&
++	    mdp5_cstate->pipeline.r_mixer)
++		return crtc_flush_dual(crtc);
++
+ 	drm_atomic_crtc_for_each_plane(plane, crtc) {
+ 		if (!plane->state->visible)
+ 			continue;
+@@ -248,23 +335,50 @@ static void blend_setup(struct drm_crtc *crtc)
+ 
+ 		pstate = to_mdp5_plane_state(plane->state);
+ 		pstates[pstate->stage] = pstate;
+-		stage[pstate->stage][PIPE_LEFT] = mdp5_plane_pipe(plane);
+-		/*
+-		 * if we have a right mixer, stage the same pipe as we
+-		 * have on the left mixer
+-		 */
+-		if (r_mixer)
+-			r_stage[pstate->stage][PIPE_LEFT] =
++
++		if (pipeline->dual_dsi) {
++			/*
++			 * dual-DSI column split: the left mixer feeds DSI0
++			 * (right half of the frame) and the right mixer feeds
++			 * DSI1 (left half). mode_set() split the plane over two
++			 * hwpipes: the hwpipe fetches the left half, the right
++			 * hwpipe the right half. Hand the right hwpipe to the
++			 * left mixer and the left hwpipe to the right mixer.
++			 */
++			right_pipe = mdp5_plane_right_pipe(plane);
++			stage[pstate->stage][PIPE_LEFT] =
++				right_pipe ? right_pipe :
++					    mdp5_plane_pipe(plane);
++			if (r_mixer)
++				r_stage[pstate->stage][PIPE_LEFT] =
++					    mdp5_plane_pipe(plane);
++			if (mdp5_dsi_left0 && right_pipe && r_mixer)
++				swap(stage[pstate->stage][PIPE_LEFT],
++				     r_stage[pstate->stage][PIPE_LEFT]);
++			pr_debug("DUALDSI blend: stage=%d main=%d right=%d -> LM0=%d LM1=%d r_mixer=%d\n",
++				pstate->stage, mdp5_plane_pipe(plane),
++				right_pipe, stage[pstate->stage][PIPE_LEFT],
++				r_mixer ? r_stage[pstate->stage][PIPE_LEFT] : -1,
++				r_mixer ? 1 : 0);
++		} else {
++			stage[pstate->stage][PIPE_LEFT] = mdp5_plane_pipe(plane);
++			/*
++			 * if we have a right mixer, stage the same pipe as we
++			 * have on the left mixer
++			 */
++			if (r_mixer)
++				r_stage[pstate->stage][PIPE_LEFT] =
+ 						mdp5_plane_pipe(plane);
+-		/*
+-		 * if we have a right pipe (i.e, the plane comprises of 2
+-		 * hwpipes, then stage the right pipe on the right side of both
+-		 * the layer mixers
+-		 */
+-		right_pipe = mdp5_plane_right_pipe(plane);
+-		if (right_pipe) {
+-			stage[pstate->stage][PIPE_RIGHT] = right_pipe;
+-			r_stage[pstate->stage][PIPE_RIGHT] = right_pipe;
++			/*
++			 * if we have a right pipe (i.e, the plane comprises of 2
++			 * hwpipes, then stage the right pipe on the right side of both
++			 * the layer mixers
++			 */
++			right_pipe = mdp5_plane_right_pipe(plane);
++			if (right_pipe) {
++				stage[pstate->stage][PIPE_RIGHT] = right_pipe;
++				r_stage[pstate->stage][PIPE_RIGHT] = right_pipe;
++			}
+ 		}
+ 
+ 		plane_cnt++;
+@@ -545,6 +659,9 @@ static void mdp5_crtc_atomic_enable(struct drm_crtc *crtc,
+ 
+ 	pm_runtime_get_sync(dev);
+ 
++	if (mdp5_cstate->pipeline.dual_dsi)
++		mdp5_crtc_stop_bootloader_tg(crtc);
++
+ 	if (mdp5_crtc->lm_cursor_enabled) {
+ 		/*
+ 		 * Restore LM cursor state, as it might have been lost
+@@ -749,12 +866,57 @@ static int mdp5_crtc_atomic_check(struct drm_crtc *crtc,
+ 	if (mode->hdisplay > hw_cfg->lm.max_width)
+ 		need_right_mixer = true;
+ 
++	/*
++	 * dual-DSI column-split panel (SM-T320 1600x2560, two 800-wide DSI
++	 * links): the frame is split across two LMs (one per DSI half), so a
++	 * right mixer is always required even though the mode fits in a single
++	 * LM. Hard-coded until the panel can advertise this to the CRTC.
++	 */
++	if (mdp5_is_dual_dsi_mode(mode))
++		need_right_mixer = true;
++
+ 	ret = mdp5_crtc_setup_pipeline(crtc, crtc_state, need_right_mixer);
+ 	if (ret) {
+ 		DRM_DEV_ERROR(dev->dev, "couldn't assign mixers %d\n", ret);
+ 		return ret;
+ 	}
+ 
++	mdp5_cstate->pipeline.dual_dsi = mdp5_is_dual_dsi_mode(mode);
++
++	if (mdp5_cstate->pipeline.dual_dsi) {
++		struct mdp5_pipeline *pipeline = &mdp5_cstate->pipeline;
++		struct drm_encoder *encoder;
++
++		/*
++		 * The left half goes out through INTF2 with its own CTL.
++		 * One CRTC owns one CTL through the encoder path (the
++		 * encoder atomic_check overwrites cstate->ctl), so borrow
++		 * the CTL that modeset_init assigned to INTF2. crtc-1
++		 * stays dormant and never touches it.
++		 */
++		drm_for_each_encoder(encoder, dev) {
++			struct mdp5_encoder *mdp5_encoder =
++				to_mdp5_encoder(encoder);
++
++			if (mdp5_encoder->intf &&
++			    mdp5_encoder->intf->type == INTF_DSI &&
++			    mdp5_encoder->intf->num != pipeline->intf->num) {
++				pipeline->r_intf = mdp5_encoder->intf;
++				pipeline->r_ctl = mdp5_encoder->ctl;
++				break;
++			}
++		}
++
++		if (pipeline->r_ctl)
++			DRM_DEV_DEBUG(dev->dev,
++				"dual-DSI: left half via CTL%d/INTF%d\n",
++				mdp5_ctl_get_ctl_id(pipeline->r_ctl),
++				pipeline->r_intf->num);
++		else
++			DRM_DEV_ERROR(dev->dev, "dual-DSI: no CTL for INTF%d\n",
++				pipeline->intf->num + 1);
++	}
++
+ 	/* assign a stage based on sorted zpos property */
+ 	sort(pstates, cnt, sizeof(pstates[0]), pstate_cmp, NULL);
+ 
+@@ -1233,7 +1395,9 @@ static void mdp5_crtc_wait_for_flush_done(struct drm_crtc *crtc)
+ 	struct drm_device *dev = crtc->dev;
+ 	struct mdp5_crtc *mdp5_crtc = to_mdp5_crtc(crtc);
+ 	struct mdp5_crtc_state *mdp5_cstate = to_mdp5_crtc_state(crtc->state);
++	struct mdp5_pipeline *pipeline = &mdp5_cstate->pipeline;
+ 	struct mdp5_ctl *ctl = mdp5_cstate->ctl;
++	bool dual = pipeline->dual_dsi && pipeline->r_ctl;
+ 	int ret;
+ 
+ 	/* Should not call this function if crtc is disabled. */
+@@ -1244,10 +1408,24 @@ static void mdp5_crtc_wait_for_flush_done(struct drm_crtc *crtc)
+ 	if (ret)
+ 		return;
+ 
+-	ret = wait_event_timeout(dev->vblank[drm_crtc_index(crtc)].queue,
+-		((mdp5_ctl_get_commit_status(ctl) &
+-		mdp5_crtc->flushed_mask) == 0),
+-		msecs_to_jiffies(50));
++	if (dual) {
++		/*
++		 * dual-DSI: the right half flushed through CTL0, the left
++		 * half through CTL1 (pipeline->r_ctl). The combined mask
++		 * never clears on CTL0, so wait on both CTLs separately.
++		 */
++		ret = wait_event_timeout(dev->vblank[drm_crtc_index(crtc)].queue,
++			(mdp5_ctl_get_commit_status(ctl) &
++			 mdp5_crtc->dual_r_mask) == 0 &&
++			(mdp5_ctl_get_commit_status(pipeline->r_ctl) &
++			 mdp5_crtc->dual_l_mask) == 0,
++			msecs_to_jiffies(50));
++	} else {
++		ret = wait_event_timeout(dev->vblank[drm_crtc_index(crtc)].queue,
++			((mdp5_ctl_get_commit_status(ctl) &
++			  mdp5_crtc->flushed_mask) == 0),
++			msecs_to_jiffies(50));
++	}
+ 	if (ret <= 0)
+ 		dev_warn(dev->dev, "vblank time out, crtc=%d\n", mdp5_crtc->id);
+ 
+@@ -1271,6 +1449,15 @@ void mdp5_crtc_set_pipeline(struct drm_crtc *crtc)
+ 	mdp_irq_update(&mdp5_kms->base);
+ 
+ 	mdp5_ctl_set_pipeline(mdp5_cstate->ctl, &mdp5_cstate->pipeline);
++
++	/*
++	 * dual-DSI: program the borrowed right CTL for INTF2 so the left
++	 * half can be flushed through it (see crtc_flush_dual).
++	 */
++	if (mdp5_cstate->pipeline.dual_dsi && mdp5_cstate->pipeline.r_ctl &&
++	    mdp5_cstate->pipeline.r_intf)
++		mdp5_ctl_set_pipeline_right(mdp5_cstate->pipeline.r_ctl,
++					     mdp5_cstate->pipeline.r_intf);
+ }
+ 
+ struct mdp5_ctl *mdp5_crtc_get_ctl(struct drm_crtc *crtc)
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_ctl.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_ctl.c
+index fc183fe37..9cc350a8c 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_ctl.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_ctl.c
+@@ -157,7 +157,12 @@ static void set_ctl_op(struct mdp5_ctl *ctl, struct mdp5_pipeline *pipeline)
+ 		break;
+ 	}
+ 
+-	if (pipeline->r_mixer)
++	/*
++	 * Source split (PACK_3D) interleaves the frame for a single panel.
++	 * A dual-DSI column-split panel instead uses SPLIT_DISPLAY + two
++	 * CTLs, so do not enable PACK_3D for it.
++	 */
++	if (pipeline->r_mixer && !pipeline->dual_dsi)
+ 		ctl_op |= MDP5_CTL_OP_PACK_3D_ENABLE |
+ 			  MDP5_CTL_OP_PACK_3D(1);
+ 
+@@ -172,14 +177,54 @@ int mdp5_ctl_set_pipeline(struct mdp5_ctl *ctl, struct mdp5_pipeline *pipeline)
+ 	struct mdp5_interface *intf = pipeline->intf;
+ 
+ 	/* Virtual interfaces need not set a display intf (e.g.: Writeback) */
+-	if (!mdp5_cfg_intf_is_virtual(intf->type))
++	if (!mdp5_cfg_intf_is_virtual(intf->type)) {
+ 		set_display_intf(mdp5_kms, intf);
+ 
++		/*
++		 * Source split (PACK_3D): the right mixer's output goes to
++		 * the next DSI interface (e.g. INTF2/DSI1 for a dual-DSI
++		 * panel). Route it as well, like downstream's split display
++		 * does with two CTLs.
++		 */
++		if (pipeline->r_mixer && intf->type == INTF_DSI &&
++		    intf->num + 1 < 4) {
++			struct mdp5_interface r_intf = *intf;
++
++			r_intf.num = intf->num + 1;
++			set_display_intf(mdp5_kms, &r_intf);
++		}
++	}
++
+ 	set_ctl_op(ctl, pipeline);
+ 
+ 	return 0;
+ }
+ 
++/*
++ * Program a CTL for the second DSI interface (INTF2) of a dual-DSI
++ * column-split panel. set_ctl_op() derives INTF_NUM from the pipeline's
++ * intf, so hand it a single-intf pipeline for the right intf. The INTF2
++ * routing (DISP_INTF_SEL) is already done by mdp5_ctl_set_pipeline().
++ */
++int mdp5_ctl_set_pipeline_right(struct mdp5_ctl *ctl,
++				struct mdp5_interface *r_intf)
++{
++	struct mdp5_pipeline r_pipeline = { .intf = r_intf };
++
++	set_ctl_op(ctl, &r_pipeline);
++
++	/*
++	 * Arm the CTL-flush trigger for this CTL's timing bit, like
++	 * mdp5_ctl_set_pipeline() effectively does for CTL0: mdp5_ctl_commit()
++	 * only adds MDP5_CTL_FLUSH_CTL when pending_ctl_trigger intersects
++	 * the flush mask, so without this the OP register written above
++	 * (INTF_NUM = INTF2) is never latched at vsync.
++	 */
++	ctl->pending_ctl_trigger = mdp_ctl_flush_mask_encoder(r_intf);
++
++	return 0;
++}
++
+ static bool start_signal_needed(struct mdp5_ctl *ctl,
+ 				struct mdp5_pipeline *pipeline)
+ {
+@@ -394,7 +439,7 @@ int mdp5_ctl_blend(struct mdp5_ctl *ctl, struct mdp5_pipeline *pipeline,
+ 	ctl_write(ctl, REG_MDP5_CTL_LAYER_REG(ctl->id, mixer->lm), blend_cfg);
+ 	ctl_write(ctl, REG_MDP5_CTL_LAYER_EXT_REG(ctl->id, mixer->lm),
+ 		  blend_ext_cfg);
+-	if (r_mixer) {
++	if (r_mixer && !(pipeline->dual_dsi && pipeline->r_ctl)) {
+ 		ctl_write(ctl, REG_MDP5_CTL_LAYER_REG(ctl->id, r_mixer->lm),
+ 			  r_blend_cfg);
+ 		ctl_write(ctl, REG_MDP5_CTL_LAYER_EXT_REG(ctl->id, r_mixer->lm),
+@@ -403,9 +448,33 @@ int mdp5_ctl_blend(struct mdp5_ctl *ctl, struct mdp5_pipeline *pipeline,
+ 	spin_unlock_irqrestore(&ctl->hw_lock, flags);
+ 
+ 	ctl->pending_ctl_trigger = mdp_ctl_flush_mask_lm(mixer->lm);
+-	if (r_mixer)
++	if (r_mixer && !(pipeline->dual_dsi && pipeline->r_ctl))
+ 		ctl->pending_ctl_trigger |= mdp_ctl_flush_mask_lm(r_mixer->lm);
+ 
++	/*
++	 * dual-DSI column split: the left mixer (r_mixer) is scanned out
++	 * by the borrowed second CTL on INTF2, not by this CTL. Program
++	 * that CTL's blend layer for r_mixer so it fetches the left half;
++	 * otherwise the second CTL never reads the mixer and INTF2
++	 * starves (underrun). r_mixer is deliberately kept off this CTL
++	 * as well: blending it here would composite both halves onto
++	 * INTF1.
++	 */
++	if (r_mixer && pipeline->dual_dsi && pipeline->r_ctl) {
++		struct mdp5_ctl *r_ctl = pipeline->r_ctl;
++
++		spin_lock_irqsave(&r_ctl->hw_lock, flags);
++		ctl_write(r_ctl, REG_MDP5_CTL_LAYER_REG(r_ctl->id, r_mixer->lm),
++			  r_blend_cfg);
++		ctl_write(r_ctl,
++			  REG_MDP5_CTL_LAYER_EXT_REG(r_ctl->id, r_mixer->lm),
++			  r_blend_ext_cfg);
++		spin_unlock_irqrestore(&r_ctl->hw_lock, flags);
++
++		r_ctl->pending_ctl_trigger |=
++			mdp_ctl_flush_mask_lm(r_mixer->lm);
++	}
++
+ 	DBG("lm%d: blend config = 0x%08x. ext_cfg = 0x%08x", mixer->lm,
+ 		blend_cfg, blend_ext_cfg);
+ 	if (r_mixer)
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_ctl.h b/drivers/gpu/drm/msm/disp/mdp5/mdp5_ctl.h
+index 9020e8efc..7cd385e65 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_ctl.h
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_ctl.h
+@@ -30,6 +30,8 @@ int mdp5_ctl_get_ctl_id(struct mdp5_ctl *ctl);
+ struct mdp5_interface;
+ struct mdp5_pipeline;
+ int mdp5_ctl_set_pipeline(struct mdp5_ctl *ctl, struct mdp5_pipeline *p);
++int mdp5_ctl_set_pipeline_right(struct mdp5_ctl *ctl,
++				struct mdp5_interface *r_intf);
+ int mdp5_ctl_set_encoder_state(struct mdp5_ctl *ctl, struct mdp5_pipeline *p,
+ 			       bool enabled);
+ 
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_encoder.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_encoder.c
+index eaba3b2d7..99e9281f9 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_encoder.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_encoder.c
+@@ -16,6 +16,36 @@ static struct mdp5_kms *get_kms(struct drm_encoder *encoder)
+ 	return to_mdp5_kms(to_mdp_kms(priv->kms));
+ }
+ 
++static void mdp5_vid_encoder_prog_intf(struct mdp5_kms *mdp5_kms, int n,
++			 struct drm_display_mode *mode,
++		 u32 vsync_period, u32 vsync_len,
++		 u32 display_v_start, u32 display_v_end,
++		 u32 hsync_start_x, u32 hsync_end_x,
++		 u32 dtv_hsync_skew, u32 ctrl_pol, u32 format)
++{
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_HSYNC_CTL(n),
++			MDP5_INTF_HSYNC_CTL_PULSEW(mode->hsync_end - mode->hsync_start) |
++			MDP5_INTF_HSYNC_CTL_PERIOD(mode->htotal));
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_VSYNC_PERIOD_F0(n), vsync_period);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_VSYNC_LEN_F0(n), vsync_len);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_DISPLAY_HCTL(n),
++			MDP5_INTF_DISPLAY_HCTL_START(hsync_start_x) |
++			MDP5_INTF_DISPLAY_HCTL_END(hsync_end_x));
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_DISPLAY_VSTART_F0(n), display_v_start);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_DISPLAY_VEND_F0(n), display_v_end);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_BORDER_COLOR(n), 0);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_UNDERFLOW_COLOR(n), 0xff);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_HSYNC_SKEW(n), dtv_hsync_skew);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_POLARITY_CTL(n), ctrl_pol);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_ACTIVE_HCTL(n),
++			MDP5_INTF_ACTIVE_HCTL_START(0) |
++			MDP5_INTF_ACTIVE_HCTL_END(0));
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_ACTIVE_VSTART_F0(n), 0);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_ACTIVE_VEND_F0(n), 0);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_PANEL_FORMAT(n), format);
++	mdp5_write(mdp5_kms, REG_MDP5_INTF_FRAME_LINE_COUNT_EN(n), 0x3);
++}
++
+ static void mdp5_vid_encoder_mode_set(struct drm_encoder *encoder,
+ 				      struct drm_display_mode *mode,
+ 				      struct drm_display_mode *adjusted_mode)
+@@ -24,6 +54,10 @@ static void mdp5_vid_encoder_mode_set(struct drm_encoder *encoder,
+ 	struct mdp5_kms *mdp5_kms = get_kms(encoder);
+ 	struct drm_device *dev = encoder->dev;
+ 	struct drm_connector *connector;
++	struct mdp5_pipeline *pipeline = mdp5_crtc_get_pipeline(encoder->crtc);
++	struct drm_display_mode link_mode;
++	bool split = pipeline && pipeline->dual_dsi &&
++		     mdp5_encoder->intf->type == INTF_DSI;
+ 	int intf = mdp5_encoder->intf->num;
+ 	uint32_t dtv_hsync_skew, vsync_period, vsync_len, ctrl_pol;
+ 	uint32_t display_v_start, display_v_end;
+@@ -33,7 +67,27 @@ static void mdp5_vid_encoder_mode_set(struct drm_encoder *encoder,
+ 
+ 	mode = adjusted_mode;
+ 
+-	DBG("set mode: " DRM_MODE_FMT, DRM_MODE_ARG(mode));
++	/*
++	 * dual-DSI column-split panel (e.g. SM-T320 1600x2560): each DSI
++	 * link carries one half (800 px) of the frame. The DSI hosts run
++	 * their pixel clock at half the mode clock in bonded mode, so the
++	 * interface timing generator (fed by the per-link pixel clock) must
++	 * be programmed with the per-link (halved horizontal) timing, not
++	 * the full mode timing. Program both intfs of the DSI pair with it.
++	 */
++	if (split) {
++		link_mode = *mode;
++		link_mode.clock /= 2;
++		link_mode.hdisplay /= 2;
++		link_mode.hsync_start = link_mode.hdisplay +
++			(adjusted_mode->hsync_start - adjusted_mode->hdisplay) / 2;
++		link_mode.hsync_end = link_mode.hdisplay +
++			(adjusted_mode->hsync_end - adjusted_mode->hdisplay) / 2;
++		link_mode.htotal /= 2;
++		mode = &link_mode;
++	}
++
++	DBG("set mode: " DRM_MODE_FMT " (split=%d)", DRM_MODE_ARG(mode), split);
+ 
+ 	ctrl_pol = 0;
+ 
+@@ -90,30 +144,55 @@ static void mdp5_vid_encoder_mode_set(struct drm_encoder *encoder,
+ 
+ 	spin_lock_irqsave(&mdp5_encoder->intf_lock, flags);
+ 
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_HSYNC_CTL(intf),
+-			MDP5_INTF_HSYNC_CTL_PULSEW(mode->hsync_end - mode->hsync_start) |
+-			MDP5_INTF_HSYNC_CTL_PERIOD(mode->htotal));
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_VSYNC_PERIOD_F0(intf), vsync_period);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_VSYNC_LEN_F0(intf), vsync_len);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_DISPLAY_HCTL(intf),
+-			MDP5_INTF_DISPLAY_HCTL_START(hsync_start_x) |
+-			MDP5_INTF_DISPLAY_HCTL_END(hsync_end_x));
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_DISPLAY_VSTART_F0(intf), display_v_start);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_DISPLAY_VEND_F0(intf), display_v_end);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_BORDER_COLOR(intf), 0);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_UNDERFLOW_COLOR(intf), 0xff);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_HSYNC_SKEW(intf), dtv_hsync_skew);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_POLARITY_CTL(intf), ctrl_pol);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_ACTIVE_HCTL(intf),
+-			MDP5_INTF_ACTIVE_HCTL_START(0) |
+-			MDP5_INTF_ACTIVE_HCTL_END(0));
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_ACTIVE_VSTART_F0(intf), 0);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_ACTIVE_VEND_F0(intf), 0);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_PANEL_FORMAT(intf), format);
+-	mdp5_write(mdp5_kms, REG_MDP5_INTF_FRAME_LINE_COUNT_EN(intf), 0x3);  /* frame+line? */
++	/*
++	 * dual-DSI: the bootloader leaves both timing generators running
++	 * (its own split display). Stop them before INTF2 is routed to
++	 * DSI1, otherwise DSI1 streams stale video while the panel's init
++	 * commands are sent and the (left, PWM master) controller misses
++	 * them. They are started again in mdp5_vid_encoder_enable().
++	 */
++	if (split) {
++		mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(intf), 0);
++		if (intf + 1 < 4)
++			mdp5_write(mdp5_kms,
++				   REG_MDP5_INTF_TIMING_ENGINE_EN(intf + 1), 0);
++	}
++
++	mdp5_vid_encoder_prog_intf(mdp5_kms, intf, mode, vsync_period,
++			vsync_len, display_v_start, display_v_end,
++			hsync_start_x, hsync_end_x, dtv_hsync_skew,
++			ctrl_pol, format);
++	if (split && intf + 1 < 4)
++		mdp5_vid_encoder_prog_intf(mdp5_kms, intf + 1, mode,
++				vsync_period, vsync_len, display_v_start,
++				display_v_end, hsync_start_x, hsync_end_x,
++				dtv_hsync_skew, ctrl_pol, format);
+ 
+ 	spin_unlock_irqrestore(&mdp5_encoder->intf_lock, flags);
+ 
++	if (split) {
++		/*
++		 * dual-DSI column split: route the two layer mixers to the
++		 * two DSI interfaces via SPLIT_DISPLAY. Values match the
++		 * downstream split-display config for video mode (see
++		 * community/valera-msm8974 mdss_mdp_ctl.c): the main intf
++		 * is not INTF2, so UPPER=0 and LOWER=BIT(8).
++		 */
++		mdp5_write(mdp5_kms, MDP5_REG_SPLIT_DISPLAY_LOWER_PIPE_CTRL,
++			   BIT(8));
++		mdp5_write(mdp5_kms, MDP5_REG_SPLIT_DISPLAY_UPPER_PIPE_CTRL, 0);
++		mdp5_write(mdp5_kms, MDP5_REG_SPLIT_DISPLAY_EN,
++			   MDP5_SPLIT_DISPLAY_ENABLE);
++
++		/* TEMPORARY debug: verify the writes land (expect 0x1/0x0/0x100)
++		 * Remove once split-display is confirmed working.
++		 */
++		pr_debug("DUALDSI split regs: EN=0x%x UPPER=0x%x LOWER=0x%x\n",
++			mdp5_read(mdp5_kms, MDP5_REG_SPLIT_DISPLAY_EN),
++			mdp5_read(mdp5_kms, MDP5_REG_SPLIT_DISPLAY_UPPER_PIPE_CTRL),
++			mdp5_read(mdp5_kms, MDP5_REG_SPLIT_DISPLAY_LOWER_PIPE_CTRL));
++	}
++
+ 	mdp5_crtc_set_pipeline(encoder->crtc);
+ }
+ 
+@@ -132,12 +211,26 @@ static void mdp5_vid_encoder_disable(struct drm_encoder *encoder)
+ 		return;
+ 
+ 	mdp5_ctl_set_encoder_state(ctl, pipeline, false);
++	if (pipeline && pipeline->dual_dsi && pipeline->r_ctl)
++		mdp5_ctl_set_encoder_state(pipeline->r_ctl, pipeline, false);
+ 
+ 	spin_lock_irqsave(&mdp5_encoder->intf_lock, flags);
+ 	mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(intfn), 0);
++	if (pipeline && pipeline->r_mixer && intf->type == INTF_DSI &&
++	    intfn + 1 < 4)
++		mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(intfn + 1), 0);
+ 	spin_unlock_irqrestore(&mdp5_encoder->intf_lock, flags);
+ 	mdp5_ctl_commit(ctl, pipeline, mdp_ctl_flush_mask_encoder(intf), true);
+ 
++	if (pipeline && pipeline->dual_dsi && pipeline->r_ctl &&
++	    pipeline->r_intf)
++		mdp5_ctl_commit(pipeline->r_ctl, pipeline,
++				 mdp_ctl_flush_mask_encoder(pipeline->r_intf),
++				 true);
++
++	if (pipeline && pipeline->dual_dsi)
++		mdp5_write(mdp5_kms, MDP5_REG_SPLIT_DISPLAY_EN, 0);
++
+ 	/*
+ 	 * Wait for a vsync so we know the ENABLE=0 latched before
+ 	 * the (connector) source of the vsync's gets disabled,
+@@ -166,11 +259,40 @@ static void mdp5_vid_encoder_enable(struct drm_encoder *encoder)
+ 
+ 	spin_lock_irqsave(&mdp5_encoder->intf_lock, flags);
+ 	mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(intfn), 1);
++	/*
++	 * Source split (PACK_3D): the slave intf (intf+1, e.g. INTF2/DSI1)
++	 * carries the right half and needs its own timing engine running,
++	 * otherwise the CTL never completes a frame on either link.
++	 *
++	 * dual-DSI with SPLIT_DISPLAY_EN is different: the hardware slaves
++	 * INTF2 to INTF1's timing engine. ColtOS (working split) has
++	 * INTF2 TIMING_ENGINE_EN = 0 with FRAME_COUNT equal to INTF1;
++	 * downstream mdss only enables the master's engine. Starting the
++	 * slave engine separately runs it out of phase -> underflows.
++	 */
++	if (pipeline && pipeline->r_mixer && !pipeline->dual_dsi &&
++	    intf->type == INTF_DSI && intfn + 1 < 4)
++		mdp5_write(mdp5_kms, REG_MDP5_INTF_TIMING_ENGINE_EN(intfn + 1), 1);
+ 	spin_unlock_irqrestore(&mdp5_encoder->intf_lock, flags);
+ 	mdp5_ctl_commit(ctl, pipeline, mdp_ctl_flush_mask_encoder(intf), true);
+ 
++	/*
++	 * dual-DSI: INTF2's timing was programmed via prog_intf(intf+1)
++	 * but only CTL0 gets a flush above; CTL1 (pipeline->r_ctl) needs
++	 * its own commit with MDP5_CTL_FLUSH_TIMING_2 so its timing (and
++	 * OP/INTF_NUM, armed by mdp5_ctl_set_pipeline_right()) latch.
++	 */
++	if (pipeline && pipeline->dual_dsi && pipeline->r_ctl &&
++	    pipeline->r_intf)
++		mdp5_ctl_commit(pipeline->r_ctl, pipeline,
++				 mdp_ctl_flush_mask_encoder(pipeline->r_intf),
++				 true);
++
+ 	mdp5_ctl_set_encoder_state(ctl, pipeline, true);
+ 
++	if (pipeline && pipeline->dual_dsi && pipeline->r_ctl)
++		mdp5_ctl_set_encoder_state(pipeline->r_ctl, pipeline, true);
++
+ 	mdp5_encoder->enabled = true;
+ }
+ 
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+index 3fcca7a3d..9550b4f35 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+@@ -19,6 +19,12 @@
+ #include "msm_mmu.h"
+ #include "mdp5_kms.h"
+ 
++bool mdp5_dual_dsi = true;
++module_param_named(dual_dsi, mdp5_dual_dsi, bool, 0644);
++/* TEMPORARY: 1 = left half of the frame on DSI0, right half on DSI1 */
++bool mdp5_dsi_left0 = true;
++module_param_named(dsi_left0, mdp5_dsi_left0, bool, 0644);
++
+ static int mdp5_hw_init(struct msm_kms *kms)
+ {
+ 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(kms));
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h
+index 36b6842df..5092e726e 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.h
+@@ -112,6 +112,19 @@ struct mdp5_pipeline {
+ 	struct mdp5_interface *intf;
+ 	struct mdp5_hw_mixer *mixer;
+ 	struct mdp5_hw_mixer *r_mixer;	/* right mixer */
++	/*
++	 * dual-DSI column-split panel (e.g. SM-T320 1600x2560, two 800-wide
++	 * DSI links): the frame is split into a left and a right half, each
++	 * carried by one DSI link. Set from the CRTC atomic_check.
++	 *
++	 * r_intf/r_ctl: the left half goes out through a second CTL that
++	 * drives INTF2, flushed separately from intf/ctl (right half). One
++	 * CRTC only owns one CTL through the encoder path, so r_ctl borrows
++	 * the CTL that modeset_init assigned to INTF2; crtc-1 stays dormant.
++	 */
++	bool dual_dsi;
++	struct mdp5_interface *r_intf;
++	struct mdp5_ctl *r_ctl;
+ };
+ 
+ struct mdp5_crtc_state {
+@@ -168,6 +181,35 @@ struct mdp5_encoder {
+ };
+ #define to_mdp5_encoder(x) container_of(x, struct mdp5_encoder, base)
+ 
++/*
++ * dual-DSI column-split panels: the panel is driven by two DSI links,
++ * each carrying one 800-pixel-wide half of a 1600x2560 frame. Detected
++ * from the mode until the panel can advertise this to the CRTC.
++ */
++extern bool mdp5_dsi_left0;
++extern bool mdp5_dual_dsi;	/* TEMPORARY bisect switch, msm.dual_dsi */
++static inline bool mdp5_is_dual_dsi_mode(const struct drm_display_mode *mode)
++{
++	return mdp5_dual_dsi && mode && mode->hdisplay == 1600 &&
++	       mode->vdisplay == 2560;
++}
++
++/*
++ * MDP5 split-display registers. Not present in mdp5.xml; offsets taken
++ * from community/valera-msm8974 drivers/video/msm/mdss/mdss_mdp_hwio.h
++ * minus 0x100: downstream mdss_mdp maps mmio at 0xfd900000 and calls the
++ * registers 0x3f4/0x3f8/0x4f0, while mainline mdp_phys starts at
++ * 0xfd900100 (qcom-msm8974.dtsi). mdp5_write() adds 0xfd900100, so the
++ * downstream offsets must be shifted down by 0x100 to hit the same
++ * physical registers (0xfd9003f4 / 0xfd9003f8 / 0xfd9004f0).
++ * Used for dual-DSI column-split panels (SPLIT_DISPLAY routes the two
++ * layer mixers to the two DSI interfaces).
++ */
++#define MDP5_REG_SPLIT_DISPLAY_EN			0x2f4
++#define MDP5_REG_SPLIT_DISPLAY_UPPER_PIPE_CTRL		0x2f8
++#define MDP5_REG_SPLIT_DISPLAY_LOWER_PIPE_CTRL		0x3f0
++#define MDP5_SPLIT_DISPLAY_ENABLE			BIT(0)
++
+ static inline void mdp5_write(struct mdp5_kms *mdp5_kms, u32 reg, u32 data)
+ {
+ 	WARN_ON(mdp5_kms->enable_count <= 0);
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_mixer.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_mixer.c
+index 2822b533f..7fce912f2 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_mixer.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_mixer.c
+@@ -73,7 +73,7 @@ int mdp5_mixer_assign(struct drm_atomic_state *s, struct drm_crtc *crtc,
+ 
+ 			pair_idx = get_right_pair_idx(mdp5_kms, cur->lm);
+ 			if (pair_idx < 0)
+-				return -EINVAL;
++				continue;
+ 
+ 			if (new_state->hwmixer_to_crtc[pair_idx])
+ 				continue;
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_pipe.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_pipe.c
+index 99b2c30b1..4681b64f5 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_pipe.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_pipe.c
+@@ -94,9 +94,6 @@ int mdp5_pipe_assign(struct drm_atomic_state *s, struct drm_plane *plane,
+ 	if (mdp5_kms->smp) {
+ 		int ret;
+ 
+-		/* We don't support SMP and 2 hwpipes/plane together */
+-		WARN_ON(r_hwpipe);
+-
+ 		DBG("%s: alloc SMP blocks", (*hwpipe)->name);
+ 		ret = mdp5_smp_assign(mdp5_kms->smp, &new_global_state->smp,
+ 				(*hwpipe)->pipe, blkcfg);
+@@ -104,6 +101,20 @@ int mdp5_pipe_assign(struct drm_atomic_state *s, struct drm_plane *plane,
+ 			return -ENOMEM;
+ 
+ 		(*hwpipe)->blkcfg = blkcfg;
++
++		/*
++		 * The right pipe fetches through its own SMP clients: without
++		 * blocks it has nowhere to put pixels and its INTF underruns.
++		 */
++		if (r_hwpipe) {
++			ret = mdp5_smp_assign(mdp5_kms->smp,
++					      &new_global_state->smp,
++					      (*r_hwpipe)->pipe, blkcfg);
++			if (ret)
++				return -ENOMEM;
++
++			(*r_hwpipe)->blkcfg = blkcfg;
++		}
+ 	}
+ 
+ 	DBG("%s: assign to plane %s for caps %x",
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
+index fbcf17f7f..7450a6a12 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_plane.c
+@@ -207,6 +207,17 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
+ 		return -ERANGE;
+ 	}
+ 
++	/*
++	 * dual-DSI column-split panel (SM-T320 1600x2560): the frame is
++	 * carried by two DSI links, each showing one 800-pixel half. Force
++	 * the plane onto two hwpipes so mdp5_plane_mode_set() splits the
++	 * fetch into a left and a right half, like source split does for
++	 * panels wider than a single LM.
++	 */
++	if (plane->type != DRM_PLANE_TYPE_CURSOR && crtc_state &&
++	    mdp5_is_dual_dsi_mode(&crtc_state->adjusted_mode))
++		need_right_hwpipe = true;
++
+ 	min_scale = FRAC_16_16(1, 8);
+ 	max_scale = FRAC_16_16(8, 1);
+ 
+@@ -313,6 +324,13 @@ static int mdp5_plane_atomic_check_with_state(struct drm_crtc_state *crtc_state,
+ 				 */
+ 				mdp5_state->r_hwpipe = NULL;
+ 
++			if (crtc_state &&
++			    mdp5_is_dual_dsi_mode(&crtc_state->adjusted_mode))
++				pr_debug("DUALDSI alloc %s: hwpipe=%s right=%s need_right=%d\n",
++					plane->name,
++					mdp5_state->hwpipe ? mdp5_state->hwpipe->name : "(none)",
++					mdp5_state->r_hwpipe ? mdp5_state->r_hwpipe->name : "(none)",
++					need_right_hwpipe ? 1 : 0);
+ 
+ 			ret = mdp5_pipe_release(state->state, old_hwpipe);
+ 			if (ret)
+@@ -877,6 +895,9 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
+ 	uint32_t src_x, src_y;
+ 	uint32_t src_w, src_h;
+ 	uint32_t src_img_w, src_img_h;
++	struct mdp5_pipeline *pipeline = mdp5_crtc_get_pipeline(crtc);
++	bool dual_dsi = pipeline && pipeline->dual_dsi && pipeline->r_ctl;
++	int r_crtc_x;
+ 	int ret;
+ 
+ 	nplanes = fb->format->num_planes;
+@@ -920,9 +941,25 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
+ 		 */
+ 		crtc_w /= 2;
+ 		src_w /= 2;
+-		src_img_w /= 2;
++		/*
++		 * dual-DSI (two LMs, two CTLs, no source split): each pipe
++		 * fetches its half from the full image, so the image width
++		 * stays whole (ColtOS: SRC_IMG_SIZE 0x680 on both pipes,
++		 * right pipe SRC_XY x = left width). Halving it puts the
++		 * right pipe's src rect outside the image -> no fetch.
++		 */
++		if (!dual_dsi)
++			src_img_w /= 2;
+ 	}
+ 
++	/*
++	 * Source split: one LM spans the whole width, the right pipe sits
++	 * at crtc_x + crtc_w. dual-DSI: the right pipe goes to its own LM
++	 * (LM1, 0-based), so its output x is relative to that mixer
++	 * (ColtOS: right-half pipes have OUT_XY x = 0).
++	 */
++	r_crtc_x = dual_dsi ? crtc_x : crtc_x + crtc_w;
++
+ 	ret = calc_scalex_steps(plane, pix_format, src_w, crtc_w, step.x);
+ 	if (ret)
+ 		return ret;
+@@ -960,7 +997,7 @@ static int mdp5_plane_mode_set(struct drm_plane *plane,
+ 	if (right_hwpipe)
+ 		mdp5_hwpipe_mode_set(mdp5_kms, right_hwpipe, fb, &step, &pe,
+ 				     config, hdecm, vdecm, hflip, vflip,
+-				     crtc_x + crtc_w, crtc_y, crtc_w, crtc_h,
++				     r_crtc_x, crtc_y, crtc_w, crtc_h,
+ 				     src_img_w, src_img_h,
+ 				     src_x + src_w, src_y, src_w, src_h);
+ 
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_cfg.c b/drivers/gpu/drm/msm/dsi/dsi_cfg.c
+index 7675558ae..18d809dab 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_cfg.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_cfg.c
+@@ -43,7 +43,8 @@ static const struct msm_dsi_config msm8974_apq8084_dsi_cfg = {
+ 	.bus_clk_names = dsi_6g_bus_clk_names,
+ 	.num_bus_clks = ARRAY_SIZE(dsi_6g_bus_clk_names),
+ 	.io_start = {
+-		{ 0xfd922800, 0xfd922b00 },
++		{ 0xfd922800, 0xfd922b00 },	/* APQ8084 */
++		{ 0xfd922800, 0xfd922e00 },	/* MSM8974 */
+ 	},
+ };
+ 
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index 4d75529c0..704f43776 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -1148,7 +1148,7 @@ int dsi_tx_buf_alloc_6g(struct msm_dsi_host *msm_host, int size)
+ 
+ 	msm_host->aspace = msm_gem_address_space_get(priv->kms->aspace);
+ 
+-	data = msm_gem_kernel_new(dev, size, MSM_BO_WC,
++	data = msm_gem_kernel_new(dev, size, MSM_BO_WC | MSM_BO_SCANOUT,
+ 					msm_host->aspace,
+ 					&msm_host->tx_gem_obj, &iova);
+ 
+diff --git a/drivers/gpu/drm/msm/msm_drv.c b/drivers/gpu/drm/msm/msm_drv.c
+index 6928371ce..b9ac7c472 100644
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -109,6 +109,14 @@ static int msm_drm_uninit(struct device *dev)
+ 	return 0;
+ }
+ 
++/*
++ * MDP5 without an IOMMU next to a GPU that has one: only scanout buffers need
++ * the contiguous carveout, everything else can use normal pages.
++ */
++static bool scanout_vram;
++MODULE_PARM_DESC(scanout_vram, "Use the VRAM carveout only for scanout buffers");
++module_param(scanout_vram, bool, 0400);
++
+ bool msm_use_mmu(struct drm_device *dev)
+ {
+ 	struct msm_drm_private *priv = dev->dev_private;
+@@ -122,7 +130,7 @@ bool msm_use_mmu(struct drm_device *dev)
+ 	 * A headless (render-only) GPU has no MDP device; its buffers are
+ 	 * mapped through the GPU's own IOMMU, so never fall back to VRAM.
+ 	 */
+-	return priv->is_a2xx || !priv->kms_init ||
++	return priv->is_a2xx || !priv->kms_init || scanout_vram ||
+ 		device_iommu_mapped(dev->dev) ||
+ 		device_iommu_mapped(dev->dev->parent);
+ }
+@@ -165,7 +173,7 @@ static int msm_init_vram(struct drm_device *dev)
+ 		 * Grab the entire DMA chunk carved out in early startup in
+ 		 * mach-msm:
+ 		 */
+-	} else if (!msm_use_mmu(dev)) {
++	} else if (!msm_use_mmu(dev) || (scanout_vram && priv->kms_init)) {
+ 		DRM_INFO("using %s VRAM carveout\n", vram);
+ 		size = memparse(vram, NULL);
+ 	}
+diff --git a/drivers/gpu/drm/msm/msm_fb.c b/drivers/gpu/drm/msm/msm_fb.c
+index 09268e416..30d620fe9 100644
+--- a/drivers/gpu/drm/msm/msm_fb.c
++++ b/drivers/gpu/drm/msm/msm_fb.c
+@@ -219,6 +219,12 @@ static struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
+ 			goto fail;
+ 		}
+ 
++		/* without a display IOMMU only the carveout can be scanned out */
++		if (!kms->aspace && !to_msm_bo(bos[i])->vram_node) {
++			ret = -EINVAL;
++			goto fail;
++		}
++
+ 		msm_fb->base.obj[i] = bos[i];
+ 	}
+ 
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index 76d6897d7..e2914e98b 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -1306,6 +1306,16 @@ struct drm_gem_object *msm_gem_new(struct drm_device *dev, uint32_t size, uint32
+ 		msm_gem_unlock(obj);
+ 		if (IS_ERR(pages)) {
+ 			ret = PTR_ERR(pages);
++			/*
++			 * Carveout full: clients ask for scanout buffers too,
++			 * give them pages. Such a buffer cannot be a
++			 * framebuffer (see msm_framebuffer_init()).
++			 */
++			if (msm_use_mmu(dev) && !(flags & MSM_BO_STOLEN)) {
++				drm_gem_object_put(obj);
++				return msm_gem_new(dev, size,
++						   flags & ~MSM_BO_SCANOUT);
++			}
+ 			goto fail;
+ 		}
+ 
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index ef83e553c..78933cc17 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -1006,6 +1006,15 @@ config DRM_PANEL_SUMMIT
+ 	  Say Y if you want to enable support for the "Summit" display panel
+ 	  used as a touchbar on certain Apple laptops.
+ 
++config DRM_PANEL_RENESAS_R63319
++	tristate "Renesas R63319 dual-DSI video mode panel"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y here if you want to enable support for the Renesas R63319
++	  based 1600x2560 dual-DSI panel of the Samsung Galaxy Tab Pro 8.4.
++
+ config DRM_PANEL_SYNAPTICS_R63353
+ 	tristate "Synaptics R63353-based panels"
+ 	depends on OF
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index 087f43a5c..6869aa84a 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -97,6 +97,7 @@ obj-$(CONFIG_DRM_PANEL_SITRONIX_ST7701) += panel-sitronix-st7701.o
+ obj-$(CONFIG_DRM_PANEL_SITRONIX_ST7703) += panel-sitronix-st7703.o
+ obj-$(CONFIG_DRM_PANEL_SITRONIX_ST7789V) += panel-sitronix-st7789v.o
+ obj-$(CONFIG_DRM_PANEL_SUMMIT) += panel-summit.o
++obj-$(CONFIG_DRM_PANEL_RENESAS_R63319) += panel-renesas-r63319.o
+ obj-$(CONFIG_DRM_PANEL_SYNAPTICS_R63353) += panel-synaptics-r63353.o
+ obj-$(CONFIG_DRM_PANEL_SONY_ACX565AKM) += panel-sony-acx565akm.o
+ obj-$(CONFIG_DRM_PANEL_SONY_TD4353_JDI) += panel-sony-td4353-jdi.o
+diff --git a/drivers/gpu/drm/panel/panel-renesas-r63319.c b/drivers/gpu/drm/panel/panel-renesas-r63319.c
+new file mode 100644
+index 000000000..d4f7177e0
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-renesas-r63319.c
+@@ -0,0 +1,478 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Renesas R63319 based dual-DSI video mode panel, as found in the
++ * Samsung Galaxy Tab Pro 8.4 (SM-T320, "mondrian"): 1600x2560, driven as
++ * two 800x2560 halves over two bonded 4-lane DSI links.
++ *
++ * Init sequence from the downstream device tree
++ * (dsi_panel_samsung_2560p_video_R63319.dtsi). Downstream sends every
++ * command in broadcast mode, so here each command goes out on both links.
++ * The LED driver (TI LP8556) takes its PWM input from the panel, so the
++ * brightness is set with DCS 0x51.
++ */
++
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_graph.h>
++
++#include <video/mipi_display.h>
++
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++#include <drm/drm_probe_helper.h>
++
++static bool hs_cmds;
++module_param(hs_cmds, bool, 0644);
++MODULE_PARM_DESC(hs_cmds, "Send init commands in HS mode instead of LP mode");
++
++/* TEMPORARY test switches; the vendor kernel sends no EoT packets and lets the clock lane go to LP */
++static bool no_eot = true;
++module_param(no_eot, bool, 0644);
++static bool noncont = true;
++module_param(noncont, bool, 0644);
++/*
++ * The panel does not come back from a hardware reset yet, so keep it powered
++ * with the bootloader's settings and only use DCS sleep mode.
++ */
++static bool full_init;
++module_param(full_init, bool, 0644);
++
++struct r63319 {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi[2];
++	struct gpio_desc *enable_gpio;
++	struct gpio_desc *reset_gpio;
++};
++
++static inline struct r63319 *to_r63319(struct drm_panel *panel)
++{
++	return container_of(panel, struct r63319, panel);
++}
++
++static void r63319_set_lpm(struct r63319 *ctx, bool lpm)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++		if (lpm)
++			ctx->dsi[i]->mode_flags |= MIPI_DSI_MODE_LPM;
++		else
++			ctx->dsi[i]->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	}
++}
++
++/* TEMPORARY: echo 0x28 > dcs sends one DCS command in HS mode, 0x128 in LP mode */
++static struct r63319 *dbg_ctx;
++
++static int r63319_dcs_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int v;
++	int i, ret;
++
++	ret = kstrtouint(val, 0, &v);
++	if (ret || !dbg_ctx)
++		return ret ?: -ENODEV;
++
++	r63319_set_lpm(dbg_ctx, v & 0x100);
++	for (i = 0; i < ARRAY_SIZE(dbg_ctx->dsi); i++) {
++		if (!dbg_ctx->dsi[i])
++			continue;
++		ret = mipi_dsi_dcs_write_buffer(dbg_ctx->dsi[i], &(u8){ v }, 1);
++		pr_info("R63319 dcs 0x%03x link %d: %d\n", v, i, ret);
++	}
++	r63319_set_lpm(dbg_ctx, false);
++
++	return 0;
++}
++
++static const struct kernel_param_ops r63319_dcs_ops = { .set = r63319_dcs_set };
++module_param_cb(dcs, &r63319_dcs_ops, NULL, 0200);
++
++static int r63319_on_link(struct mipi_dsi_device *dsi)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
++
++	mipi_dsi_dcs_soft_reset_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 10);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_ADDRESS_MODE, 0x00);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_PIXEL_FORMAT, 0x70);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_TEAR_ON, 0x01);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x2c);
++
++	/* Manufacturer command access protect: off */
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xb0, 0x00);
++	mipi_dsi_dcs_nop_multi(&dsi_ctx);
++	mipi_dsi_dcs_nop_multi(&dsi_ctx);
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xd6, 0x01);
++
++	/* Gamma */
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xc7,
++		0x01, 0x0e, 0x15, 0x1d, 0x2a, 0x38, 0x41, 0x51,
++		0x35, 0x3d, 0x47, 0x56, 0x61, 0x6a, 0x76, 0x01,
++		0x0e, 0x15, 0x1d, 0x2a, 0x36, 0x3f, 0x4d, 0x31,
++		0x39, 0x45, 0x54, 0x5f, 0x68, 0x76);
++	/* Digital gamma */
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xc8,
++		0x01, 0x00, 0x00, 0x00, 0x00, 0xe8, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0xdc, 0x00, 0x00, 0x00, 0x00,
++		0x01, 0xfc, 0x00);
++	/* Colour enhancement */
++	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xca,
++		0x01, 0x80, 0xc8, 0xb9, 0xff, 0xff, 0xff, 0xa0,
++		0x09, 0x20, 0x10, 0x8c, 0x0a, 0x4a, 0x37, 0xa0,
++		0x00, 0xff, 0x0c, 0x0c, 0x0c, 0x0c, 0x3f, 0x3f,
++		0xef, 0x00, 0x10, 0x10, 0x3f, 0x3f, 0x3f, 0x3f);
++
++	return dsi_ctx.accum_err;
++}
++
++static int r63319_on(struct r63319 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx;
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++		ret = r63319_on_link(ctx->dsi[i]);
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++		dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi[i] };
++		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
++		if (dsi_ctx.accum_err)
++			return dsi_ctx.accum_err;
++	}
++	msleep(120);
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++		dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi[i] };
++		mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
++		/*
++		 * Initial brightness, like downstream (51 15 at the end of
++		 * the on-sequence). Without it the panel's PWM output (which
++		 * drives the LP8556) stays at 0, and with dual-DSI video
++		 * running later DCS writes do not reach the panel.
++		 */
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
++					     MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x78);
++		if (dsi_ctx.accum_err)
++			return dsi_ctx.accum_err;
++	}
++
++	/* DEBUG: 0x9c = awake, display on (one read per link) */
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		u8 mode = 0;
++
++		if (!ctx->dsi[i])
++			continue;
++		ret = mipi_dsi_dcs_get_power_mode(ctx->dsi[i], &mode);
++		dev_info(ctx->panel.dev, "R63319 link %d power mode 0x%02x (%d)\n",
++			 i, mode, ret);
++	}
++
++	return 0;
++}
++
++static int r63319_wake(struct r63319 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++		dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi[i] };
++		mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
++		if (dsi_ctx.accum_err)
++			return dsi_ctx.accum_err;
++	}
++	msleep(120);
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++		dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi[i] };
++		mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
++		if (dsi_ctx.accum_err)
++			return dsi_ctx.accum_err;
++	}
++
++	return 0;
++}
++
++static void r63319_off(struct r63319 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++		dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi[i] };
++		mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++		mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
++	}
++	msleep(120);
++}
++
++static void r63319_reset(struct r63319 *ctx)
++{
++	/* reset-gpios is active low: 1 = in reset */
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	usleep_range(5000, 6000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	usleep_range(12000, 13000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	usleep_range(12000, 13000);
++}
++
++static int r63319_prepare(struct drm_panel *panel)
++{
++	struct r63319 *ctx = to_r63319(panel);
++
++	if (full_init) {
++		gpiod_set_value_cansleep(ctx->enable_gpio, 1);
++		usleep_range(5000, 6000);
++		r63319_reset(ctx);
++	}
++
++	return 0;
++}
++
++/* The panel only accepts commands while the video stream runs */
++static int r63319_enable(struct drm_panel *panel)
++{
++	struct r63319 *ctx = to_r63319(panel);
++	int ret;
++
++	r63319_set_lpm(ctx, !hs_cmds);
++	ret = full_init ? r63319_on(ctx) : r63319_wake(ctx);
++	r63319_set_lpm(ctx, false);
++	if (ret < 0)
++		dev_err(panel->dev, "failed to initialise panel: %d\n", ret);
++
++	return ret;
++}
++
++/*
++ * Send the off commands while the video stream still runs: the DSI host waits
++ * for the end of a video frame before each command and that never comes once
++ * the timing engine is stopped.
++ */
++static int r63319_disable(struct drm_panel *panel)
++{
++	struct r63319 *ctx = to_r63319(panel);
++
++	r63319_set_lpm(ctx, true);
++	r63319_off(ctx);
++	r63319_set_lpm(ctx, false);
++
++	return 0;
++}
++
++static int r63319_unprepare(struct drm_panel *panel)
++{
++	struct r63319 *ctx = to_r63319(panel);
++
++	if (!full_init)
++		return 0;
++
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
++
++	return 0;
++}
++
++/*
++ * Full panel; the DSI host splits it in two 800 pixel wide halves. Downstream
++ * per-link porches: HFP 150, HSA 20, HBP 64, VFP 12, VSA 4, VBP 8. 60 Hz gives
++ * a per-link bit clock of ~962 MHz (downstream: 964 MHz).
++ */
++static const struct drm_display_mode r63319_mode = {
++	.clock = (1600 + 300 + 40 + 128) * (2560 + 12 + 4 + 8) * 60 / 1000,
++	.hdisplay = 1600,
++	.hsync_start = 1600 + 300,
++	.hsync_end = 1600 + 300 + 40,
++	.htotal = 1600 + 300 + 40 + 128,
++	.vdisplay = 2560,
++	.vsync_start = 2560 + 12,
++	.vsync_end = 2560 + 12 + 4,
++	.vtotal = 2560 + 12 + 4 + 8,
++	.width_mm = 113,
++	.height_mm = 181,
++	.type = DRM_MODE_TYPE_DRIVER,
++};
++
++static int r63319_get_modes(struct drm_panel *panel,
++			    struct drm_connector *connector)
++{
++	return drm_connector_helper_get_modes_fixed(connector, &r63319_mode);
++}
++
++static const struct drm_panel_funcs r63319_panel_funcs = {
++	.prepare = r63319_prepare,
++	.enable = r63319_enable,
++	.disable = r63319_disable,
++	.unprepare = r63319_unprepare,
++	.get_modes = r63319_get_modes,
++};
++
++static int r63319_bl_update_status(struct backlight_device *bl)
++{
++	struct r63319 *ctx = bl_get_data(bl);
++	u8 level = backlight_get_brightness(bl);
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++		ret = mipi_dsi_dcs_write(ctx->dsi[i],
++					 MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
++					 &level, 1);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++static const struct backlight_ops r63319_bl_ops = {
++	.update_status = r63319_bl_update_status,
++	.options = BL_CORE_SUSPENDRESUME,
++};
++
++static int r63319_probe(struct mipi_dsi_device *dsi)
++{
++	const struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.brightness = 120,
++		.max_brightness = 255,
++	};
++	struct device *dev = &dsi->dev;
++	struct device_node *dsi_sec;
++	struct r63319 *ctx;
++	int ret, i;
++
++	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
++	if (!ctx)
++		return -ENOMEM;
++
++	ctx->enable_gpio = devm_gpiod_get(dev, "enable", GPIOD_ASIS);
++	if (IS_ERR(ctx->enable_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->enable_gpio),
++				     "failed to get enable-gpios\n");
++
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
++				     "failed to get reset-gpios\n");
++
++	dsi_sec = of_graph_get_remote_node(dev->of_node, 1, -1);
++	if (dsi_sec) {
++		const struct mipi_dsi_device_info info = {
++			.type = "R63319 DSI1",
++			.channel = 0,
++			.node = dsi_sec,
++		};
++		struct mipi_dsi_host *host;
++
++		host = of_find_mipi_dsi_host_by_node(dsi_sec);
++		of_node_put(dsi_sec);
++		if (!host)
++			return dev_err_probe(dev, -EPROBE_DEFER,
++					     "secondary DSI host not ready\n");
++
++		ctx->dsi[1] = devm_mipi_dsi_device_register_full(dev, host, &info);
++		if (IS_ERR(ctx->dsi[1]))
++			return dev_err_probe(dev, PTR_ERR(ctx->dsi[1]),
++					     "failed to register DSI1 device\n");
++		mipi_dsi_set_drvdata(ctx->dsi[1], ctx);
++	}
++
++	ctx->dsi[0] = dsi;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	drm_panel_init(&ctx->panel, dev, &r63319_panel_funcs,
++		       DRM_MODE_CONNECTOR_DSI);
++	ctx->panel.prepare_prev_first = true;
++
++	ret = drm_panel_of_backlight(&ctx->panel);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get backlight\n");
++
++	/* no backlight in the device tree: dim through the panel's PWM output */
++	if (!ctx->panel.backlight)
++		ctx->panel.backlight = devm_backlight_device_register(dev, dev_name(dev),
++								      dev, ctx,
++								      &r63319_bl_ops,
++								      &props);
++	if (IS_ERR(ctx->panel.backlight))
++		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
++				     "failed to register backlight\n");
++
++	drm_panel_add(&ctx->panel);
++	dbg_ctx = ctx;
++
++	for (i = 0; i < ARRAY_SIZE(ctx->dsi); i++) {
++		if (!ctx->dsi[i])
++			continue;
++
++		ctx->dsi[i]->lanes = 4;
++		ctx->dsi[i]->format = MIPI_DSI_FMT_RGB888;
++		ctx->dsi[i]->mode_flags = MIPI_DSI_MODE_VIDEO |
++					  MIPI_DSI_MODE_VIDEO_BURST;
++		if (no_eot)
++			ctx->dsi[i]->mode_flags |= MIPI_DSI_MODE_NO_EOT_PACKET;
++		if (noncont)
++			ctx->dsi[i]->mode_flags |= MIPI_DSI_CLOCK_NON_CONTINUOUS;
++
++		ret = devm_mipi_dsi_attach(dev, ctx->dsi[i]);
++		if (ret < 0) {
++			drm_panel_remove(&ctx->panel);
++			return dev_err_probe(dev, ret,
++					     "failed to attach DSI%d\n", i);
++		}
++	}
++
++	return 0;
++}
++
++static void r63319_remove(struct mipi_dsi_device *dsi)
++{
++	struct r63319 *ctx = mipi_dsi_get_drvdata(dsi);
++
++	dbg_ctx = NULL;
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id r63319_of_match[] = {
++	{ .compatible = "samsung,mondrian-r63319" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, r63319_of_match);
++
++static struct mipi_dsi_driver r63319_driver = {
++	.probe = r63319_probe,
++	.remove = r63319_remove,
++	.driver = {
++		.name = "panel-renesas-r63319",
++		.of_match_table = r63319_of_match,
++	},
++};
++module_mipi_dsi_driver(r63319_driver);
++
++MODULE_DESCRIPTION("DRM driver for Renesas R63319 dual-DSI video mode panels");
++MODULE_LICENSE("GPL");

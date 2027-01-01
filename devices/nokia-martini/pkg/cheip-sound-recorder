@@ -1,0 +1,213 @@
+#!/usr/bin/gjs
+
+imports.gi.versions.Gtk = '4.0';
+imports.gi.versions.Gst = '1.0';
+
+const { Gtk, Gdk, GLib, Gio, Gst } = imports.gi;
+
+Gst.init(null);
+
+const CSS = `
+window { background-color: #0d1718; color: #e6f2ee; }
+.root { padding: 24px; }
+.title { font-size: 26px; font-weight: 800; }
+.timer { font-size: 64px; font-weight: 800; font-feature-settings: "tnum"; }
+.hint { font-size: 14px; opacity: 0.72; }
+.saved { font-size: 14px; opacity: 0.9; }
+.rec {
+  min-width: 132px; min-height: 132px; border-radius: 66px;
+  background: #e5484d; color: #ffffff; border: none;
+  font-size: 44px; padding: 0;
+}
+.rec.recording { background: #f2f2f2; color: #e5484d; }
+`;
+
+let win = null;
+let timerLabel = null;
+let statusLabel = null;
+let savedLabel = null;
+let recButton = null;
+let recGlyph = null;
+
+let pipeline = null;
+let bus = null;
+let busWatchId = 0;
+let timerId = 0;
+let startedUs = 0;
+let outputPath = '';
+let recording = false;
+
+function setRecordingUI(on) {
+  recording = on;
+  if (on) recButton.add_css_class('recording');
+  else recButton.remove_css_class('recording');
+  recGlyph.label = on ? '■' : '●';
+  statusLabel.label = on ? 'Recording…' : 'Tap to record';
+}
+
+function fmtElapsed(us) {
+  const total = Math.max(0, Math.floor(us / 1000000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function stopTimer() {
+  if (timerId) {
+    GLib.source_remove(timerId);
+    timerId = 0;
+  }
+}
+
+function finishPipeline(savedOk) {
+  stopTimer();
+  if (busWatchId && bus) {
+    try { bus.disconnect(busWatchId); } catch (e) {}
+    busWatchId = 0;
+  }
+  if (bus) {
+    try { bus.remove_signal_watch(); } catch (e) {}
+  }
+  if (pipeline) {
+    try { pipeline.set_state(Gst.State.NULL); } catch (e) {}
+    pipeline = null;
+  }
+  bus = null;
+  if (savedOk && outputPath) {
+    const base = GLib.path_get_basename(outputPath);
+    savedLabel.label = `Saved in Music: ${base}`;
+    statusLabel.label = 'Saved';
+  }
+  setRecordingUI(false);
+  timerLabel.label = '00:00';
+}
+
+function stopRecording() {
+  if (!recording || !pipeline) return;
+  statusLabel.label = 'Stopping…';
+  try {
+    pipeline.send_event(Gst.Event.new_eos());
+  } catch (e) {
+    finishPipeline(false);
+    statusLabel.label = 'Could not stop recording';
+  }
+}
+
+function startRecording() {
+  if (recording) return;
+  let dir = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_MUSIC);
+  if (!dir) dir = GLib.build_filenamev([GLib.get_home_dir(), 'Music']);
+  GLib.mkdir_with_parents(dir, 0o755);
+  const stamp = GLib.DateTime.new_now_local().format('%Y%m%d_%H%M%S');
+  outputPath = GLib.build_filenamev([dir, `Recording_${stamp}.ogg`]);
+  const desc = 'alsasrc device="hw:0,3" latency-time=100000 buffer-time=500000 ' +
+    '! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=1 ' +
+    '! volume volume=2.5 ! opusenc bitrate=64000 ! oggmux ' +
+    '! filesink location="' + outputPath + '"';
+  try {
+    pipeline = Gst.parse_launch(desc);
+  } catch (e) {
+    statusLabel.label = 'Recorder error: ' + e.message;
+    return;
+  }
+  bus = pipeline.get_bus();
+  bus.add_signal_watch();
+  busWatchId = bus.connect('message', (b, msg) => {
+    if (msg.type === Gst.MessageType.EOS) {
+      finishPipeline(true);
+    } else if (msg.type === Gst.MessageType.ERROR) {
+      let err = 'Recording error';
+      try {
+        const parsed = msg.parse_error();
+        err = parsed[0].message || err;
+      } catch (e) {}
+      finishPipeline(false);
+      statusLabel.label = err;
+    }
+  });
+  const ret = pipeline.set_state(Gst.State.PLAYING);
+  if (ret === Gst.StateChangeReturn.FAILURE) {
+    finishPipeline(false);
+    statusLabel.label = 'Could not open the microphone (enable it in Settings > Apps)';
+    return;
+  }
+  startedUs = GLib.get_monotonic_time();
+  setRecordingUI(true);
+  timerLabel.label = '00:00';
+  timerId = GLib.timeout_add(0, 250, () => {
+    if (recording) timerLabel.label = fmtElapsed(GLib.get_monotonic_time() - startedUs);
+    return true;
+  });
+}
+
+function buildWindow(app) {
+  win = new Gtk.ApplicationWindow({
+    application: app,
+    title: 'Sound Recorder',
+    default_width: 360,
+    default_height: 640,
+  });
+
+  const box = new Gtk.Box({
+    orientation: Gtk.Orientation.VERTICAL,
+    spacing: 18,
+    valign: Gtk.Align.CENTER,
+    halign: Gtk.Align.CENTER,
+  });
+  box.add_css_class('root');
+
+  const title = new Gtk.Label({ label: 'Sound Recorder' });
+  title.add_css_class('title');
+
+  timerLabel = new Gtk.Label({ label: '00:00' });
+  timerLabel.add_css_class('timer');
+
+  statusLabel = new Gtk.Label({ label: 'Tap to record' });
+  statusLabel.add_css_class('hint');
+
+  recButton = new Gtk.Button();
+  recButton.add_css_class('rec');
+  recButton.set_size_request(132, 132);
+  recButton.set_halign(Gtk.Align.CENTER);
+  recButton.set_valign(Gtk.Align.CENTER);
+  recGlyph = new Gtk.Label({ label: '●' });
+  recButton.set_child(recGlyph);
+  recButton.connect('clicked', () => {
+    if (recording) stopRecording();
+    else startRecording();
+  });
+
+  savedLabel = new Gtk.Label({ label: 'Saved in your Music folder', wrap: true, justify: Gtk.Justification.CENTER });
+  savedLabel.add_css_class('saved');
+
+  box.append(title);
+  box.append(timerLabel);
+  box.append(recButton);
+  box.append(statusLabel);
+  box.append(savedLabel);
+
+  win.set_decorated(false);
+  win.set_child(box);
+  win.connect('close-request', () => {
+    if (recording) stopRecording();
+    return false;
+  });
+  win.present();
+}
+
+const app = new Gtk.Application({
+  application_id: 'org.gnome.SoundRecorder',
+  flags: Gio.ApplicationFlags.DEFAULT_FLAGS,
+});
+
+app.connect('activate', () => {
+  if (Gtk.Settings.get_default()) {
+    Gtk.Settings.get_default().set_property('gtk-application-prefer-dark-theme', true);
+  }
+  const provider = new Gtk.CssProvider();
+  provider.load_from_data(CSS, -1);
+  Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+  buildWindow(app);
+});
+
+app.run(ARGV);

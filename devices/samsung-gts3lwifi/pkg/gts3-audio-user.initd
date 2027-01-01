@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+# Start PipeWire (user-mode OpenRC services) so the microphone and
+# playback work in the Cheip OS session. The services live under
+# /etc/user/init.d and must be started as the desktop user.
+description="Start PipeWire audio services for the Cheip OS user"
+
+depend() {
+	need localmount
+	after dbus
+}
+
+start() {
+	ebegin "Starting user audio services"
+	for u in cheip user; do
+		[ -d "/home/$u" ] || continue
+		[ -x /etc/user/init.d/pipewire ] || continue
+		su -s /bin/sh -c "rc-update --user add pipewire default 2>/dev/null; rc-update --user add wireplumber default 2>/dev/null; rc-update --user add pipewire-pulse default 2>/dev/null" "$u" >/dev/null 2>&1 || true
+		su -s /bin/sh -c "rc-service --user pipewire start 2>/dev/null; rc-service --user wireplumber start 2>/dev/null; rc-service --user pipewire-pulse start 2>/dev/null" "$u" >/dev/null 2>&1 || true
+	done
+	eend 0
+}

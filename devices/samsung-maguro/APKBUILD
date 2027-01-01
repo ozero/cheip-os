@@ -1,14 +1,14 @@
 # Device fixes for Cheip OS on the Samsung Galaxy Nexus (GT-I9250, maguro)
 pkgname=cheip-device-samsung-maguro
 pkgver=0.1
-pkgrel=0
+pkgrel=1
 pkgdesc="Cheip OS: Galaxy Nexus (samsung-maguro) device fixes"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
 license="GPL-3.0-or-later"
 depends="cheip-shell firmware-samsung-maguro"
 options="!check"
-source="shell.env brcmfmac4330-sdio.bin bcm4330.hcd asound.state asound.conf"
+source="shell.env brcmfmac4330-sdio.bin bcm4330.hcd asound.state asound.conf 50-samsung-maguro-wifi.conf"
 
 package() {
 	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
@@ -39,14 +39,22 @@ package() {
 	# shell keeps this file when its first line is the marker; the
 	# helper writes the same config after Bluetooth headphones.
 	install -Dm644 "$srcdir"/asound.conf "$pkgdir"/etc/asound.conf
+	# NetworkManager: Wi-Fi power saving off on the BCM4330; the firmware
+	# drops the frames a sleeping Wi-Fi misses (the shared helper and shell
+	# keep the setting on all phones).
+	install -Dm644 "$srcdir"/50-samsung-maguro-wifi.conf \
+		"$pkgdir"/etc/NetworkManager/conf.d/50-samsung-maguro-wifi.conf
 	mkdir -p "$pkgdir"/etc/runlevels/default
 	ln -s /etc/init.d/alsa "$pkgdir"/etc/runlevels/default/alsa
+	# Bluetooth audio: without bluealsa headphones pair but do not connect
+	ln -s /etc/init.d/bluealsa "$pkgdir"/etc/runlevels/default/bluealsa
 }
 
 sha512sums="
-7cdf22eee57fe68eb92746063481d64b464d3c70e30ce2dcd5850491f5a467fef546ef50068d52d5a28e8bfbae5bc2241ff35e8f750a397850b8193ae51eda9e  shell.env
+3d3ed2dc183247f0b6f0b68a3400840f147c6a82610129c0136a01d6ebc5b28379fac58bd8022d2d455bcf02a20dcd1ea8692b9f8dab825c77dcc853a1f47700  shell.env
 542433604fcc780f9de66201c44caa49a2daef2ff64da6768a3c657b4d9a328ab6d5cfb41f59be8d106b2dfd61443afcd078088c2d5700dcc20a3b8bda919d44  brcmfmac4330-sdio.bin
 248ee9daf02359fbd8edf042454ffcfdd16de10a80ce3b915a2c265d0b5a573492024c4d6e44dd1f2340412f649a6e5dea787e76dfc0bc70023410ae09274b1a  bcm4330.hcd
-e7586e474187ca2fdf61d02d6dcbe99e2f5c9a8d19945c4f1e64e3b51fef667b1dc80234defe39b45096919766c4e6241336791d57d9f2e55a354fd5e9daa25a  asound.state
-e0a47cb0a6c3addfe0a948ae8f3e8d6d4632ffd2fabff13fa340cdc6f5c5ea7651aaf9915b6792d730817dad92e0bda323766e4e656383fae13f8448c227eb7a  asound.conf
+57ef3ac6840be449fe4118a97a95fa4f2cb84c179fc18d7a9d582f2722534329744ed8abd0d9dcae3ab433a4a53d39fab364d05dd3c1ceafc696535c269f2b7b  asound.state
+131cf72cbe17ebc0d1ecc17aba731daafae5a73698ce15089fb79d51f70e144ed2d6499a48c2a529001c501cda24ceade696496625d7e6d628c744bf1906b9f4  asound.conf
+1036050ffabb03f4949cb4f7a4b300bc083e09638cfd9ce25666089e68922a78679140f545a28078e49f1e002cf989efd278c5e7ef6fc03cb9eefef5af19ef89  50-samsung-maguro-wifi.conf
 "

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Speaker, headphone and microphone routes. There is no PipeWire here to apply the UCM profile
+(
+	i=0
+	while ! grep -q S84 /proc/asound/cards 2>/dev/null; do i=$((i+1)); [ $i -lt 40 ] || exit 0; sleep 1; done
+	alsaucm -c hw:0 set _verb HiFi set _enadev Speaker
+	# "Master" exists only after the device was opened once
+	amixer -q -c S84 cget name="Master Playback Volume" >/dev/null 2>&1 || {
+		dd if=/dev/zero bs=19200 count=1 2>/dev/null | aplay -q -t raw -f S16_LE -r 48000 -c 2 -
+		amixer -q -c S84 set Master 50%
+	}
+	# Main microphone. Android uses DEC6, which records only zeros here
+	c() { amixer -q -c S84 cset name="$1" "$2"; }
+	c "MultiMedia2 Mixer SLIMBUS_0_TX" 1
+	c "DEC7 MUX" ADC1
+	c "SLIM TX7 MUX" DEC7
+	c "SLIM TX7" 1
+	c "ADC1 Volume" 11
+	c "DEC7 Volume" 93
+	exec /usr/libexec/mondrianwifi-jack-watch
+) </dev/null >/run/mondrianwifi-sound.log 2>&1 &
