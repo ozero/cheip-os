@@ -166,6 +166,73 @@ SIMPLE_CSS = """*, *::before, *::after, *::backdrop {
   -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
   filter: none !important;
 }"""
+# Cap requestAnimationFrame at about 5 fps (200 ms between frames). Waits with
+# setTimeout and then asks the native requestAnimationFrame, so hidden pages
+# stay paused and callbacks still get a real DOMHighResTimeStamp
+SIMPLE_RAF_JS = r"""
+(function () {
+  if (window.__cheipRaf) return;
+  window.__cheipRaf = 1;
+  var origRaf = window.requestAnimationFrame;
+  var origCancel = window.cancelAnimationFrame;
+  var origSetTimeout = window.setTimeout;
+  var origClearTimeout = window.clearTimeout;
+  if (typeof origRaf !== "function" || typeof origCancel !== "function") return;
+  var MIN_MS = 200;
+  var seq = 0, last = -1, timer = 0, nativeId = 0;
+  var queue = new Map(), active = null;
+  function now() {
+    return window.performance && performance.now ? performance.now() : Date.now();
+  }
+  function schedule() {
+    if (timer || nativeId || queue.size === 0) return;
+    var wait = last >= 0 ? Math.max(0, last + MIN_MS - now()) : 0;
+    if (wait === 0) {
+      nativeId = origRaf.call(window, flush);
+    } else {
+      timer = origSetTimeout.call(window, function () {
+        timer = 0;
+        if (queue.size > 0 && !nativeId) {
+          nativeId = origRaf.call(window, flush);
+        }
+      }, wait);
+    }
+  }
+  function flush(ts) {
+    nativeId = 0;
+    last = now();
+    var batch = queue;
+    queue = new Map();
+    active = batch;
+    batch.forEach(function (cb) {
+      try {
+        cb(ts);
+      } catch (e) {
+        origSetTimeout.call(window, function () { throw e; }, 0);
+      }
+    });
+    active = null;
+    schedule();
+  }
+  window.requestAnimationFrame = function requestAnimationFrame(cb) {
+    if (typeof cb !== "function") return origRaf.call(window, cb);
+    var id = ++seq;
+    queue.set(id, cb);
+    schedule();
+    return id;
+  };
+  window.cancelAnimationFrame = function cancelAnimationFrame(id) {
+    if (queue.delete(id)) {
+      if (queue.size === 0) {
+        if (timer) { origClearTimeout.call(window, timer); timer = 0; }
+        if (nativeId) { origCancel.call(window, nativeId); nativeId = 0; }
+      }
+      return;
+    }
+    if (active) active.delete(id);
+  };
+})();
+"""
 # "Faster pages": the shell gives the browser a window of 240 points for 360
 # (LOWRES_PX in its wl.rs) and shows it bigger. Pages shrink as much, so their
 # layout stays 360 px wide
@@ -727,6 +794,8 @@ class Engine(Gtk.ApplicationWindow):
         if SIMPLE:
             self.ucm.add_style_sheet(WebKit.UserStyleSheet.new(SIMPLE_CSS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
                                                                WebKit.UserStyleLevel.USER, None, None))
+            self.ucm.add_script(WebKit.UserScript.new(SIMPLE_RAF_JS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                                                      WebKit.UserScriptInjectionTime.START, None, None))
         try:
             self.ucm.register_script_message_handler("cheip", None)
         except TypeError:
