@@ -914,6 +914,8 @@ export global WebG {
     in property <[WebTab]> tabs;
     in property <int> cur: 0;
     in-out property <bool> lite: true;
+    in-out property <bool> nojs: false;
+    in-out property <bool> noimg: false;
     in-out property <bool> editing: false;
     in-out property <bool> tabs-open: false;
     in-out property <bool> menu-open: false;
@@ -927,6 +929,8 @@ export global WebG {
     callback select(int);
     callback close(int);
     callback set-lite(bool);
+    callback set-nojs(bool);
+    callback set-noimg(bool);
     callback typed(string);
     callback copy-link();
     // bookmarks (a row under the address field) and the star in the menu

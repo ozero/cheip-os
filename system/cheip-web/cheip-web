@@ -29,6 +29,9 @@ DATA_HOME = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/shar
 GPU_FILE = os.path.join(DATA_HOME, "cheip-web", "gpu")
 # "More faster pages" in the browser settings: "1" on, "0" or no file off
 SIMPLE_FILE = os.path.join(DATA_HOME, "cheip-web", "simple")
+# "Block JavaScript" / "Block images": "1" blocked, "0" or no file allowed
+NOJS_FILE = os.path.join(DATA_HOME, "cheip-web", "nojs")
+NOIMG_FILE = os.path.join(DATA_HOME, "cheip-web", "noimg")
 # set while a GPU start has not shown a page yet: still there at the next
 # start means the GPU run died, and the browser goes back to the CPU
 GPU_TRYING = os.path.join(DATA_HOME, "cheip-web", "gpu-trying")
@@ -149,12 +152,24 @@ def mem_total_mb():
 LOW_MEMORY = mem_total_mb() < 1024
 
 
-def simple_wanted():
+def flag_wanted(path):
     try:
-        with open(SIMPLE_FILE) as f:
+        with open(path) as f:
             return f.read().strip() == "1"
     except OSError:
         return False
+
+
+def save_flag(path, on):
+    def job():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("1" if on else "0")
+    DISK.put(job)
+
+
+def simple_wanted():
+    return flag_wanted(SIMPLE_FILE)
 
 
 SIMPLE = simple_wanted()
@@ -751,6 +766,8 @@ class Engine(Gtk.ApplicationWindow):
         self.set_default_size(360, 560)
         self.set_decorated(False)
         self.lite = True
+        self.nojs = flag_wanted(NOJS_FILE)
+        self.noimg = flag_wanted(NOIMG_FILE)
         self.filter = None
         self.simple_filter = None
         self.clients = []
@@ -906,6 +923,8 @@ class Engine(Gtk.ApplicationWindow):
 
     def apply_view_settings(self, s, yt_playing=False):
         s.set_media_playback_requires_user_gesture(False if yt_playing else self.lite)
+        s.set_enable_javascript(not self.nojs)
+        s.set_auto_load_images(not self.noimg)
         if SIMPLE:
             s.set_enable_media(bool(yt_playing))
             s.set_enable_mediasource(False)
@@ -1291,6 +1310,8 @@ class Engine(Gtk.ApplicationWindow):
             "tabs": tabs,
             "cur": self.cur,
             "lite": self.lite,
+            "nojs": self.nojs,
+            "noimg": self.noimg,
             "full": bool(getattr(self, "full", False)),
         }
 
@@ -1410,6 +1431,16 @@ class Engine(Gtk.ApplicationWindow):
             self.close_tab(int(m["close"]))
         elif "lite" in m:
             self.lite = bool(m["lite"])
+            self.apply_lite()
+            v.reload()
+        elif "nojs" in m:
+            self.nojs = bool(m["nojs"])
+            save_flag(NOJS_FILE, self.nojs)
+            self.apply_lite()
+            v.reload()
+        elif "noimg" in m:
+            self.noimg = bool(m["noimg"])
+            save_flag(NOIMG_FILE, self.noimg)
             self.apply_lite()
             v.reload()
         elif "picked" in m:
