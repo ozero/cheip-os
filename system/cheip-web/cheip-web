@@ -178,6 +178,9 @@ def lowres_wanted():
 
 
 LOWRES = lowres_wanted()
+# long links and words break instead of making the page wider than the screen.
+# Only a default: no !important, and on the root, so a page's own rule wins
+BASE_CSS = ":root { overflow-wrap: anywhere; }"
 # started ahead of time by the shell: no page until the browser is opened
 STANDBY = os.environ.get("CHEIP_WEB_STANDBY") == "1"
 
@@ -719,6 +722,8 @@ class Engine(Gtk.ApplicationWindow):
         # shell what is selected, the shell shows Copy, Select all, Search
         self.ucm.add_script(WebKit.UserScript.new(SELECT_JS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
                                                   WebKit.UserScriptInjectionTime.END, None, None))
+        self.ucm.add_style_sheet(WebKit.UserStyleSheet.new(BASE_CSS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                                                           WebKit.UserStyleLevel.USER, None, None))
         if SIMPLE:
             self.ucm.add_style_sheet(WebKit.UserStyleSheet.new(SIMPLE_CSS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
                                                                WebKit.UserStyleLevel.USER, None, None))
