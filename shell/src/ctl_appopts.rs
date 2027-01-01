@@ -109,6 +109,7 @@ fn options(ui: &AppWindow, id: &str) -> Vec<OptRow> {
         "camera" => vec![
             switch("cam_level", "Level", "A line over the picture that turns with the phone and lights up when it is straight", ui.global::<crate::Cam>().get_level()),
             switch("cam_grid", "Grid", "Lines at the thirds of the picture", ui.global::<crate::Cam>().get_grid()),
+            switch("cam_night", "Enable night mode", "Uses exposures up to 2.0 sec in dark scenes (tripod recommended)", ui.global::<crate::Cam>().get_night()),
         ],
         "novagram" => vec![
             switch("notif", "Notifications", "For new messages in chats that are not muted", notif_on("novagram")),
@@ -254,6 +255,12 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 if ui.global::<crate::Cam>().get_grid() != on {
                     ui.global::<crate::Cam>().invoke_grid_toggle();
                 }
+            }
+            "cam_night" => {
+                ui.global::<crate::Cam>().set_night(on);
+                #[cfg(feature = "native")]
+                crate::camera_raw::set_night_mode(on);
+                save("cam_night", (on as i32).to_string());
             }
             "detox_night" => {
                 ui.global::<crate::DetoxG>().set_night_auto(on);

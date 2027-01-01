@@ -921,7 +921,7 @@ export component CameraApp inherits Rectangle {
     shutter := Rectangle {
         x: root.cx - 38px; y: root.land ? max(200px, (root.height - 76px) / 2 + 20px) : root.cy - 38px; width: 76px; height: 76px;
         border-radius: 38px; border-width: 4px; border-color: #fff;
-        opacity: Cam.live || Cam.recording ? 1 : 0.4;
+        opacity: Cam.exposing ? 0.5 : (Cam.live || Cam.recording ? 1 : 0.4);
         core := Rectangle {
             width: Cam.recording ? 28px : (sh.pressed ? 52px : 60px);
             height: self.width;

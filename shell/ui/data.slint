@@ -491,6 +491,10 @@ export global Cam {
     in-out property <int> mode: 0;
     // a photo is being taken
     in property <bool> busy: false;
+    // the camera shutter is actively exposing frames
+    in property <bool> exposing: false;
+    // night mode: allow still exposures up to 2.0 sec
+    in-out property <bool> night: false;
     in property <bool> recording: false;
     in property <string> rec-time: "0:00";
     in property <image> last;

@@ -934,6 +934,7 @@ pub enum StillGpuJob {
         bpp: usize,
         sigma_t: f32,
         sharp_amount: f32,
+        post_gain: f32,
     },
     /// 2-frame HDR exposure fusion (`normal` 0 EV + `under` -1.5 EV)
     HdrFusion {
@@ -986,12 +987,30 @@ void main() {
     float y_nb_max = max(max(yL, yR), max(yU, yD));
     float y_nb_min = min(min(yL, yR), min(yU, yD));
     // Suppress isolated single-pixel hot spikes without touching real edges
-    if (y0 > y_nb_max + 0.09) {
+    // (tighter threshold in deep shadows where 1-px dark-current spikes stand out)
+    float spike_thr = mix(0.035, 0.09, smoothstep(0.04, 0.24, y_nb_max));
+    if (y0 > y_nb_max + spike_thr) {
         y0 = y_nb_max;
     }
 
     // 2-scale unsharp mask: 1-px cross for crisp edges + 2-px diagonals for lens MTF
     vec2 d2 = u_px * 2.0;
+    vec2 d3 = u_px * 3.0;
+    vec2 d4 = u_px * 4.0;
+    // Outer 3-px ring check: suppress 3x3 demosaiced hot-pixel blobs in dark areas
+    // (especially helpful on long night-mode exposures).
+    float yL3 = texture(u_y, v_uv - vec2(d3.x, 0.0)).r;
+    float yR3 = texture(u_y, v_uv + vec2(d3.x, 0.0)).r;
+    float yU3 = texture(u_y, v_uv - vec2(0.0, d3.y)).r;
+    float yD3 = texture(u_y, v_uv + vec2(0.0, d3.y)).r;
+    float ring3_max = max(max(yL3, yR3), max(yU3, yD3));
+    float ring3_avg = 0.25 * (yL3 + yR3 + yU3 + yD3);
+    float dark_ring = 1.0 - smoothstep(0.08, 0.16, ring3_max);
+    if (dark_ring > 0.001 && y0 > ring3_max + 0.028) {
+        float blob_w = dark_ring * smoothstep(0.028, 0.065, y0 - ring3_max);
+        y0 = mix(y0, ring3_avg, blob_w);
+    }
+
     float yUL = texture(u_y, v_uv + vec2(-d2.x, -d2.y)).r;
     float yUR = texture(u_y, v_uv + vec2( d2.x, -d2.y)).r;
     float yDL = texture(u_y, v_uv + vec2(-d2.x,  d2.y)).r;
@@ -1004,11 +1023,11 @@ void main() {
 
     float core_f = smoothstep(0.008, 0.022, abs(hp_f));
     float core_m = smoothstep(0.012, 0.032, abs(hp_m));
-    float tone_w = smoothstep(0.05, 0.16, y0) * smoothstep(0.99, 0.88, y0);
+    float tone_w = smoothstep(0.05, 0.16, y0) * smoothstep(0.99, 0.88, y0) * (1.0 - 0.85 * dark_ring);
     float delta = clamp((hp_f * 0.72 * core_f + hp_m * 0.56 * core_m) * u_amount * tone_w, -0.11, 0.11);
     float ys = clamp(y0 + delta, max(0.0, y_nb_min - 0.055), min(1.0, y_nb_max + 0.055));
 
-    // UV hot-pixel clamp + gentle dark-shadow chroma cleanup (removes red speckles in black areas)
+    // UV hot-pixel clamp + outer 4-px ring blob clamp & dark-shadow chroma cleanup
     vec2 uv_c = texture(u_uv, v_uv).rg;
     vec2 cL = texture(u_uv, v_uv - vec2(d2.x, 0.0)).rg;
     vec2 cR = texture(u_uv, v_uv + vec2(d2.x, 0.0)).rg;
@@ -1016,10 +1035,23 @@ void main() {
     vec2 cD = texture(u_uv, v_uv + vec2(0.0, d2.y)).rg;
     vec2 c_min = min(min(cL, cR), min(cU, cD));
     vec2 c_max = max(max(cL, cR), max(cU, cD));
-    vec2 uv_clean = clamp(uv_c, c_min - vec2(0.02), c_max + vec2(0.02));
-    float dark_w = 1.0 - smoothstep(0.04, 0.16, y0);
-    vec2 uv_avg = 0.2 * (uv_clean + cL + cR + cU + cD);
-    vec2 uv_out = mix(uv_clean, uv_avg, dark_w * 0.65);
+    vec2 uv_out = clamp(uv_c, c_min - vec2(0.014), c_max + vec2(0.014));
+    if (dark_ring > 0.001) {
+        vec2 cL4 = texture(u_uv, v_uv - vec2(d4.x, 0.0)).rg;
+        vec2 cR4 = texture(u_uv, v_uv + vec2(d4.x, 0.0)).rg;
+        vec2 cU4 = texture(u_uv, v_uv - vec2(0.0, d4.y)).rg;
+        vec2 cD4 = texture(u_uv, v_uv + vec2(0.0, d4.y)).rg;
+        vec2 c4_min = min(min(cL4, cR4), min(cU4, cD4));
+        vec2 c4_max = max(max(cL4, cR4), max(cU4, cD4));
+        vec2 c4_avg = 0.25 * (cL4 + cR4 + cU4 + cD4);
+        vec2 uv_clamped = clamp(uv_out, c4_min - vec2(0.008), c4_max + vec2(0.008));
+        uv_out = mix(uv_out, mix(uv_clamped, c4_avg, 0.55), dark_ring);
+    }
+    float dark_w = 1.0 - smoothstep(0.04, 0.18, ys);
+    vec2 uv_avg = 0.2 * (uv_out + cL + cR + cU + cD);
+    uv_out = mix(uv_out, uv_avg, dark_w * 0.72);
+    float black_sat = smoothstep(0.018, 0.085, ys);
+    uv_out = mix(vec2(0.5), uv_out, mix(0.12, 1.0, black_sat));
 
     fragColor = vec4(yuv_to_rgb(ys, uv_out.x, uv_out.y), 1.0);
 }";
@@ -1119,7 +1151,8 @@ void main() {
 }";
 
 /// Pass 2 of Burst NR: 2-scale edge-aware unsharp mask (1 px + 2 px micro-contrast
-/// with halo clamp) + hot-pixel despike + BT.601 YUV -> RGBA8
+/// with halo clamp) + hot-pixel despike + optional post-burst residual linear gain
+/// with soft highlight roll-off + dark-shadow chroma cleanup + BT.601 YUV -> RGBA8
 const STILL_YUV_FINISH_FS: &str = "#version 300 es
 precision highp float;
 in vec2 v_uv;
@@ -1127,6 +1160,7 @@ out vec4 fragColor;
 uniform sampler2D u_yuv;
 uniform vec2 u_px;
 uniform float u_amount;
+uniform float u_gain;
 
 vec3 yuv_to_rgb(float y, float u, float v) {
     float cb = u - 0.5;
@@ -1146,11 +1180,31 @@ void main() {
     float yD = texture(u_yuv, v_uv + vec2(0.0, u_px.y)).r;
     float y_nb_max = max(max(yL, yR), max(yU, yD));
     float y_nb_min = min(min(yL, yR), min(yU, yD));
-    if (y0 > y_nb_max + 0.09) {
+    // Adaptive single-pixel hot-spike suppression (tighter in deep shadows)
+    float spike_thr = mix(0.032, 0.09, smoothstep(0.04, 0.24, y_nb_max));
+    if (y0 > y_nb_max + spike_thr) {
         y0 = y_nb_max;
     }
 
     vec2 d2 = u_px * 2.0;
+    vec2 d3 = u_px * 3.0;
+    vec2 d4 = u_px * 4.0;
+    // Outer 3-px ring check: a single Bayer hot pixel becomes a 3x3 demosaiced
+    // blob after VFE 4.0 demosaic, so +/-1 px sees its own skirt; if the entire
+    // +/-3 px ring is dark (<0.14) while the center pops up, suppress the blob
+    // cleanly without touching real edges (which extend across the ring).
+    float yL3 = texture(u_yuv, v_uv - vec2(d3.x, 0.0)).r;
+    float yR3 = texture(u_yuv, v_uv + vec2(d3.x, 0.0)).r;
+    float yU3 = texture(u_yuv, v_uv - vec2(0.0, d3.y)).r;
+    float yD3 = texture(u_yuv, v_uv + vec2(0.0, d3.y)).r;
+    float ring3_max = max(max(yL3, yR3), max(yU3, yD3));
+    float ring3_avg = 0.25 * (yL3 + yR3 + yU3 + yD3);
+    float dark_ring = 1.0 - smoothstep(0.08, 0.16, ring3_max);
+    if (dark_ring > 0.001 && y0 > ring3_max + 0.028) {
+        float blob_w = dark_ring * smoothstep(0.028, 0.065, y0 - ring3_max);
+        y0 = mix(y0, ring3_avg, blob_w);
+    }
+
     float yUL = texture(u_yuv, v_uv + vec2(-d2.x, -d2.y)).r;
     float yUR = texture(u_yuv, v_uv + vec2( d2.x, -d2.y)).r;
     float yDL = texture(u_yuv, v_uv + vec2(-d2.x,  d2.y)).r;
@@ -1164,10 +1218,53 @@ void main() {
     // 4-frame merged luma is clean, so tighter coring recovers fine texture
     float core_f = smoothstep(0.006, 0.018, abs(hp_f));
     float core_m = smoothstep(0.010, 0.028, abs(hp_m));
-    float tone_w = smoothstep(0.05, 0.18, y0) * smoothstep(0.99, 0.88, y0);
+    float tone_w = smoothstep(0.05, 0.18, y0) * smoothstep(0.99, 0.88, y0) * (1.0 - 0.85 * dark_ring);
     float delta = clamp((hp_f * 0.72 * core_f + hp_m * 0.56 * core_m) * u_amount * tone_w, -0.11, 0.11);
     float ys = clamp(y0 + delta, max(0.0, y_nb_min - 0.055), min(1.0, y_nb_max + 0.055));
-    fragColor = vec4(yuv_to_rgb(ys, c0.g, c0.b), 1.0);
+
+    // UV 4-neighbor hot-pixel clamp + outer 4-px ring blob clamp in deep shadows
+    // (removes 3x3 demosaiced red/blue sensor hot-pixel dots in dark shadows)
+    vec2 uv_c = c0.gb;
+    vec2 cL = texture(u_yuv, v_uv - vec2(d2.x, 0.0)).gb;
+    vec2 cR = texture(u_yuv, v_uv + vec2(d2.x, 0.0)).gb;
+    vec2 cU = texture(u_yuv, v_uv - vec2(0.0, d2.y)).gb;
+    vec2 cD = texture(u_yuv, v_uv + vec2(0.0, d2.y)).gb;
+    vec2 c_min = min(min(cL, cR), min(cU, cD));
+    vec2 c_max = max(max(cL, cR), max(cU, cD));
+    vec2 uv_out = clamp(uv_c, c_min - vec2(0.014), c_max + vec2(0.014));
+    if (dark_ring > 0.001) {
+        vec2 cL4 = texture(u_yuv, v_uv - vec2(d4.x, 0.0)).gb;
+        vec2 cR4 = texture(u_yuv, v_uv + vec2(d4.x, 0.0)).gb;
+        vec2 cU4 = texture(u_yuv, v_uv - vec2(0.0, d4.y)).gb;
+        vec2 cD4 = texture(u_yuv, v_uv + vec2(0.0, d4.y)).gb;
+        vec2 c4_min = min(min(cL4, cR4), min(cU4, cD4));
+        vec2 c4_max = max(max(cL4, cR4), max(cU4, cD4));
+        vec2 c4_avg = 0.25 * (cL4 + cR4 + cU4 + cD4);
+        vec2 uv_clamped = clamp(uv_out, c4_min - vec2(0.008), c4_max + vec2(0.008));
+        uv_out = mix(uv_out, mix(uv_clamped, c4_avg, 0.55), dark_ring);
+    }
+    float dark_w = 1.0 - smoothstep(0.04, 0.18, ys);
+    if (dark_w > 0.001) {
+        vec2 uv_avg = 0.2 * (uv_out + cL + cR + cU + cD);
+        uv_out = mix(uv_out, uv_avg, dark_w * 0.72);
+    }
+    float black_sat = smoothstep(0.018, 0.085, ys);
+    uv_out = mix(vec2(0.5), uv_out, mix(0.12, 1.0, black_sat));
+
+    // Residual linear-space gain beyond hardware sensor+VFE ceiling (smooth knee)
+    if (u_gain > 1.001) {
+        float y_lin = pow(max(ys, 0.0), 2.2) * u_gain;
+        const float KNEE = 0.72;
+        if (y_lin > KNEE) {
+            float t = (y_lin - KNEE) / (1.0 - KNEE);
+            y_lin = KNEE + (1.0 - KNEE) * (t / (1.0 + t));
+        }
+        float y_new = pow(clamp(y_lin, 0.0, 1.0), 1.0 / 2.2);
+        float c_scale = clamp(y_new / max(ys, 0.05), 1.0, min(sqrt(u_gain), 1.35));
+        uv_out = vec2(0.5) + (uv_out - vec2(0.5)) * c_scale;
+        ys = y_new;
+    }
+    fragColor = vec4(yuv_to_rgb(ys, uv_out.x, uv_out.y), 1.0);
 }";
 
 /// 2-Frame HDR Exposure Fusion (`0 EV` normal + `-1.5 EV` underexposed):
@@ -1609,7 +1706,7 @@ impl StillWorkerCtx {
                 );
                 Ok(out)
             }
-            StillGpuJob::BurstNr { frames, w, h, bpl, bpp, sigma_t, sharp_amount } => {
+            StillGpuJob::BurstNr { frames, w, h, bpl, bpp, sigma_t, sharp_amount, post_gain } => {
                 let n = frames.len().clamp(1, 4);
                 self.ensure_fbos(w, h, true)?;
                 let mut shifts = [(0.0f32, 0.0f32); 3];
@@ -1662,13 +1759,14 @@ impl StillWorkerCtx {
                     1.0 / h as f32,
                 );
                 (f.gl_uniform1f)((f.gl_get_uniform_location)(self.prog_finish, c"u_amount".as_ptr()), sharp_amount);
+                (f.gl_uniform1f)((f.gl_get_uniform_location)(self.prog_finish, c"u_gain".as_ptr()), post_gain.clamp(1.0, 2.2));
                 self.draw_quad(w, h);
                 (f.gl_finish)();
                 let t_draw = t0.elapsed();
                 let out = self.readback_packed(w, h, bpp);
                 eprintln!(
-                    "camera_gpu: still-burst-nr({n}f) {}x{} align={:.0}ms up={:.0}ms gpu={:.0}ms read={:.0}ms total={:.0}ms",
-                    w, h,
+                    "camera_gpu: still-burst-nr({n}f,post={:.2}x) {}x{} align={:.0}ms up={:.0}ms gpu={:.0}ms read={:.0}ms total={:.0}ms",
+                    post_gain, w, h,
                     t_al.as_secs_f32() * 1000.0,
                     (t_up - t_al).as_secs_f32() * 1000.0,
                     (t_draw - t_up).as_secs_f32() * 1000.0,

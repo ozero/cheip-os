@@ -497,6 +497,16 @@ pub fn wire(ui: &AppWindow, live: bool) {
     c.set_aspect(pref_i("cam_aspect").clamp(0, 1));
     c.set_grid(pref_i("cam_grid") == 1);
     c.set_level(pref_i("cam_level") == 1);
+    let night_on = pref_i("cam_night") == 1;
+    c.set_night(night_on);
+    crate::camera_raw::set_night_mode(night_on);
+    crate::camera_raw::set_exposing_sink(Some(std::sync::Arc::new(|on| {
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_exposing(on);
+            }
+        });
+    })));
     c.on_timer_next(|| {
         let Some(ui) = ui_handle() else { return };
         let c = ui.global::<Cam>();

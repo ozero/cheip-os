@@ -38,11 +38,18 @@ const WHITE: f32 = 1023.0;
 const TARGET: f32 = 0.16;
 /// Default full-size frame line limit (~15.6 fps; kept for compatibility)
 pub const MAX_FRAME_LINES: i32 = 2050;
-/// Longest frame for full-res still photos (~150 ms at 84.48 MHz pixel rate)
-pub const MAX_FRAME_LINES_STILL: i32 = 4800;
+/// Longest frame for full-res still photos (~207 ms at 84.48 MHz pixel rate)
+pub const MAX_FRAME_LINES_STILL: i32 = 6400;
+/// Longest frame for full-res night-mode still photos (~2.01 s at 84.48 MHz pixel rate;
+/// `vblank = 60052` stays safely inside the sensor's `63587` hardware limit)
+pub const MAX_FRAME_LINES_STILL_NIGHT: i32 = 62000;
 /// Longest frame for 2x2 binned preview/video (at 2x pixel rate: 1976 = 31 fps, 3950 = 15.6 fps)
 pub const MAX_FRAME_LINES_BIN: i32 = 3950;
 const MAX_SOFT_GAIN: f32 = 6.0;
+/// Maximum total gain for VFE 4.0 HW-ISP preview (realized via sensor 10-bit digital_gain + VFE WB gain)
+const MAX_HW_GAIN_PREVIEW: f32 = 8.0;
+/// Maximum total gain for VFE 4.0 HW-ISP 5 MP stills (sensor digital_gain + VFE WB + post-burst GPU lift)
+const MAX_HW_GAIN_STILL: f32 = 12.0;
 /// A photo: the sensor's 2600x1948 less a few columns for the scaler's
 /// limit (2596 wide at most) and the even crop
 pub const PHOTO_SIZE: (u32, u32) = (2592, 1944);
@@ -398,6 +405,17 @@ impl Ae {
 
     /// Update exposure, gain, and WB from VFE 4.0 hardware-ISP NV12 statistics
     pub fn update_nv12_ev(&mut self, st: &Nv12Stats, max_lines: i32, nvm: Option<&NvmCal>, ev: f32) {
+        self.update_nv12_ev_inner(st, max_lines, nvm, ev, false);
+    }
+
+    /// Fast one-shot AE convergence for 5 MP still capture after preview handoff:
+    /// skips the 0.45 preview-loop damping because still capture explicitly waits
+    /// for sensor latency frames before grabbing the burst.
+    pub fn update_nv12_still_ev(&mut self, st: &Nv12Stats, max_lines: i32, nvm: Option<&NvmCal>, ev: f32) {
+        self.update_nv12_ev_inner(st, max_lines, nvm, ev, true);
+    }
+
+    fn update_nv12_ev_inner(&mut self, st: &Nv12Stats, max_lines: i32, nvm: Option<&NvmCal>, ev: f32, fast_jump: bool) {
         const NV12_TARGET: f32 = 0.30;
         let ev = ev.clamp(-2.0, 2.0);
         let target = (NV12_TARGET * 2.0f32.powf(ev)).clamp(0.03, 0.56);
@@ -427,9 +445,18 @@ impl Ae {
         if (ratio - 1.0).abs() < 0.055 {
             ratio = 1.0;
         }
-        // Smoothly damped loop gain (critically damped with 2-frame sensor latency)
-        let ratio = ratio.clamp(0.65, 1.65).powf(0.45);
-        let max_gain = (MAX_SOFT_GAIN * 2.0f32.powf(ev.max(0.0))).min(8.0);
+        // Smoothly damped loop gain for preview; direct jump for still settle
+        let ratio = if fast_jump {
+            ratio.clamp(0.30, 4.0)
+        } else {
+            ratio.clamp(0.65, 1.65).powf(0.45)
+        };
+        let base_max_gain = if max_lines > MAX_FRAME_LINES_BIN {
+            MAX_HW_GAIN_STILL
+        } else {
+            MAX_HW_GAIN_PREVIEW
+        };
+        let max_gain = (base_max_gain * 2.0f32.powf(ev.max(0.0))).min(16.0);
         let want = (total * ratio).clamp(1.0, max_exp * max_gain);
         let exp = want.min(max_exp).max(1.0);
         self.exposure = exp.round() as i32;
@@ -450,7 +477,7 @@ impl Ae {
             let tgt_cr = 0.8 + 2.2 * warm;
             let r_mul = (1.0 - (st.cr_err - tgt_cr) / 180.0).clamp(0.88, 1.12);
             let b_mul = (1.0 - (st.cb_err - tgt_cb) / 180.0).clamp(0.88, 1.12);
-            let raw_wb = [(self.wb[0] * r_mul).clamp(0.85, 2.8), (self.wb[1] * b_mul).clamp(0.85, 2.9)];
+            let raw_wb = [(self.wb[0] * r_mul).clamp(0.70, 2.8), (self.wb[1] * b_mul).clamp(0.70, 2.9)];
             let tgt = match nvm {
                 Some(c) => c.constrain_wb(raw_wb),
                 None => raw_wb,
@@ -467,7 +494,7 @@ impl Ae {
             return;
         }
         let max_exp = (max_lines - 8).max(1) as f32;
-        let max_gain = (MAX_SOFT_GAIN * 2.0f32.powf(delta_ev.max(0.0))).min(12.0);
+        let max_gain = (MAX_HW_GAIN_PREVIEW * 2.0f32.powf(delta_ev.max(0.0))).min(16.0);
         let want = (self.exposure as f32 * self.gain * 2.0f32.powf(delta_ev)).clamp(1.0, max_exp * max_gain);
         let exp = want.min(max_exp).max(1.0);
         self.exposure = exp.round() as i32;
@@ -477,12 +504,18 @@ impl Ae {
     /// Convert exposure between modes with different line times (e.g. 2x2
     /// binned runs pixel array at 2x rate, so full-res needs half the lines)
     pub fn scaled(&self, factor: f32, max_lines: i32) -> Self {
+        self.scaled_max(factor, max_lines, MAX_SOFT_GAIN)
+    }
+
+    /// Like `scaled`, with an explicit upper bound on software/digital gain.
+    pub fn scaled_max(&self, factor: f32, max_lines: i32, max_gain: f32) -> Self {
         let max_exp = (max_lines - 8).max(1) as f32;
-        let want = (self.exposure as f32 * self.gain * factor).clamp(1.0, max_exp * MAX_SOFT_GAIN);
+        let mg = max_gain.max(1.0);
+        let want = (self.exposure as f32 * self.gain * factor).clamp(1.0, max_exp * mg);
         let exp = want.min(max_exp).max(1.0);
         Ae {
             exposure: exp.round() as i32,
-            gain: (want / exp).clamp(1.0, MAX_SOFT_GAIN),
+            gain: (want / exp).clamp(1.0, mg),
             wb: self.wb,
         }
     }
@@ -492,6 +525,38 @@ impl Ae {
     pub fn vblank(&self, pa_height: i32, vb_min: i32) -> i32 {
         (self.exposure + 8 - pa_height).max(vb_min)
     }
+}
+
+/// Split requested gain `g_want` across:
+/// 1. VFE 4.0 12-bit internal WB/gain block (up to `3.95 / max(wb_r, wb_b)`)
+/// 2. Sensor 10-bit digital gain `V4L2_CID_DIGITAL_GAIN` (unity = 256, up to `dg_max` ~ 1023 = 4.0x)
+/// 3. Residual post-burst GPU linear gain (when dark scenes exceed combined HW ceiling)
+///
+/// Keeps sensor digital gain at 1.0x (256) in normal/moderately dim light so full 10-bit
+/// highlight headroom is preserved, and spills smoothly into sensor digital gain when VFE
+/// WB gain approaches its 9-bit Q7 ceiling (especially under warm tungsten lighting).
+/// Returns `(sensor_dg_raw, vfe_dig_gain, post_gain)`.
+pub fn split_hw_digital_gain(g_want: f32, wb: [f32; 2], dg_max: i32) -> (i32, f32, f32) {
+    let g_want = g_want.max(1.0);
+    let wb_r = wb[0].clamp(0.70, 2.8);
+    let wb_b = wb[1].clamp(0.70, 2.9);
+    let max_ch = wb_r.max(wb_b).max(1.0);
+    let vfe_cap = (3.95 / max_ch).max(1.0);
+    // Keep a small ~6% headroom margin inside VFE so tiny AWB drift never jiggles sensor DG
+    let vfe_pref = (3.70 / max_ch).clamp(1.0, vfe_cap);
+    let dg_hi = dg_max.max(256);
+    if g_want <= vfe_pref || dg_hi <= 256 {
+        let vfe_g = g_want.min(vfe_cap);
+        let post = (g_want / vfe_g).clamp(1.0, 2.2);
+        return (256, vfe_g, post);
+    }
+    let max_dg_mult = dg_hi as f32 / 256.0;
+    let want_dg = (g_want / vfe_pref).clamp(1.0, max_dg_mult);
+    let dg_raw = (want_dg * 256.0).round().clamp(256.0, dg_hi as f32) as i32;
+    let actual_dg = dg_raw as f32 / 256.0;
+    let vfe_g = (g_want / actual_dg).clamp(1.0, vfe_cap);
+    let post = (g_want / (actual_dg * vfe_g)).clamp(1.0, 2.2);
+    (dg_raw, vfe_g, post)
 }
 
 /// Lookup from linear (0..1023 over black) to 8-bit sRGB with a small black
@@ -960,6 +1025,11 @@ impl Af {
 
     pub fn is_locked(&self) -> bool {
         self.phase == AfPhase::Locked
+    }
+
+    /// Whether the lens is actively sweeping across positions (Coarse/Fine/Micro)
+    pub fn is_sweeping(&self) -> bool {
+        matches!(self.phase, AfPhase::Coarse(_, _) | AfPhase::Fine(_, _) | AfPhase::Micro { .. })
     }
 
     /// Best focus position observed so far (even if a sweep was interrupted by shutter)
@@ -2705,7 +2775,7 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
                 clip += 1;
             }
             n += 1;
-            if (40..=236).contains(&yv) {
+            if (24..=236).contains(&yv) {
                 let uxi = x & !1;
                 let cb = uv_row[uxi] as i32 - 128;
                 let cr = uv_row[uxi + 1] as i32 - 128;
@@ -2715,8 +2785,10 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
                         12.0
                     } else if yv >= 95 {
                         3.0
-                    } else {
+                    } else if yv >= 40 {
                         1.0
+                    } else {
+                        0.5
                     };
                     // De-weight dark/midtone warm brown surfaces (wood tables, sauces)
                     if yv < 130 && cb < -6 && cr > 4 {
@@ -2764,32 +2836,38 @@ pub fn nv12_stats_and_awb(nv12: &[u8], w: usize, h: usize, bpl: usize) -> Nv12St
     }
 }
 
-/// Locally-normalized Tenengrad contrast focus score on the Y plane of an NV12 frame
+/// Locally-normalized Tenengrad contrast focus score on the Y plane of an NV12 frame.
+/// Uses a 2x2 box pre-smooth before taking a 2-step gradient (`d = 2` on 640x480
+/// preview, `d = 4` on 5 MP stills) so high-gain shot noise and 1-px column stripes
+/// do not mask the true optical focus peak in low light.
 pub fn focus_score_nv12_roi(nv12: &[u8], w: usize, h: usize, bpl: usize, roi: (f32, f32)) -> f32 {
-    if w < 16 || h < 16 || nv12.len() < bpl * h {
+    if w < 20 || h < 20 || nv12.len() < bpl * h {
         return 0.0;
     }
-    // Full 1-px sampling on 640x480 preview (keeps high-frequency focus peaks intact)
-    // and 2-px sampling on 5 MP stills (2x sharper spatial frequency than before).
-    let d = if w > 1200 { 2 } else { 1 };
+    let step = if w > 1200 { 4 } else { 2 };
+    let sample_step = if w > 1200 { 2 } else { 1 };
     let half = 0.13f32;
     let cx = roi.0.clamp(half, 1.0 - half);
     let cy = roi.1.clamp(half, 1.0 - half);
+    let pad = step + 2;
     let x0 = ((w as f32 * (cx - half)) as usize).max(2);
-    let x1 = ((w as f32 * (cx + half)) as usize).min(w.saturating_sub(d + 2));
+    let x1 = ((w as f32 * (cx + half)) as usize).min(w.saturating_sub(pad));
     let y0 = ((h as f32 * (cy - half)) as usize).max(2);
-    let y1 = ((h as f32 * (cy + half)) as usize).min(h.saturating_sub(d + 2));
+    let y1 = ((h as f32 * (cy + half)) as usize).min(h.saturating_sub(pad));
     if x1 <= x0 || y1 <= y0 {
         return 0.0;
     }
-    let (mut grad2, mut sum, mut n) = (0.0f64, 0.0f64, 0u32);
-    for y in (y0..y1).step_by(d) {
+    let box2 = |y: usize, x: usize| -> f64 {
         let r0 = &nv12[y * bpl..];
-        let rd = &nv12[(y + d) * bpl..];
-        for x in (x0..x1).step_by(d) {
-            let v0 = r0[x] as f64;
-            let dx = v0 - r0[x + d] as f64;
-            let dy = v0 - rd[x] as f64;
+        let r1 = &nv12[(y + 1) * bpl..];
+        0.25 * (r0[x] as f64 + r0[x + 1] as f64 + r1[x] as f64 + r1[x + 1] as f64)
+    };
+    let (mut grad2, mut sum, mut n) = (0.0f64, 0.0f64, 0u32);
+    for y in (y0..y1).step_by(sample_step) {
+        for x in (x0..x1).step_by(sample_step) {
+            let v0 = box2(y, x);
+            let dx = v0 - box2(y, x + step);
+            let dy = v0 - box2(y + step, x);
             grad2 += (dx * dx + dy * dy) / (v0 + 16.0);
             sum += v0;
             n += 1;
@@ -3092,7 +3170,7 @@ pub fn csiphy_of(print: &str, entity: &str) -> Option<String> {
 }
 
 #[cfg(feature = "native")]
-pub use real::{find, reset_controls, set_ev, set_gpu_preview_sink, Preview, Still};
+pub use real::{find, night_mode, reset_controls, set_ev, set_exposing_sink, set_gpu_preview_sink, set_night_mode, Preview, Still};
 
 #[cfg(feature = "native")]
 mod real {
@@ -3177,6 +3255,46 @@ mod real {
 
     type GpuPreviewSink = Arc<dyn Fn(crate::camera_gpu::GpuPreviewFrame) + Send + Sync>;
     static GPU_PREVIEW_SINK: Mutex<Option<GpuPreviewSink>> = Mutex::new(None);
+    static NIGHT_MODE: AtomicBool = AtomicBool::new(false);
+    type ExposingSink = Arc<dyn Fn(bool) + Send + Sync>;
+    static EXPOSING_SINK: Mutex<Option<ExposingSink>> = Mutex::new(None);
+
+    /// Enable or disable night mode (allows still exposures up to ~2.0 s).
+    pub fn set_night_mode(on: bool) {
+        NIGHT_MODE.store(on, Ordering::Release);
+    }
+
+    /// Whether night mode is currently enabled for still captures.
+    pub fn night_mode() -> bool {
+        NIGHT_MODE.load(Ordering::Acquire)
+    }
+
+    /// Register a callback invoked with `true` while the camera shutter is actively
+    /// exposing frames and `false` once exposure ends (before GPU/JPEG post-processing).
+    pub fn set_exposing_sink(sink: Option<ExposingSink>) {
+        if let Ok(mut g) = EXPOSING_SINK.lock() {
+            *g = sink;
+        }
+    }
+
+    fn emit_exposing(on: bool) {
+        if let Some(cb) = EXPOSING_SINK.lock().ok().and_then(|g| g.clone()) {
+            cb(on);
+        }
+    }
+
+    struct ExposingGuard;
+    impl ExposingGuard {
+        fn start() -> Self {
+            emit_exposing(true);
+            ExposingGuard
+        }
+    }
+    impl Drop for ExposingGuard {
+        fn drop(&mut self) {
+            emit_exposing(false);
+        }
+    }
 
     /// Register a zero-copy GPU preview sink (called by `ctl_camera` when the
     /// shell is running on the Adreno GLES renderer).
@@ -3351,8 +3469,10 @@ mod real {
         vb_min: i32,
         gain_min: i32,
         gain_max: i32,
+        dg_max: i32,
         applied: (i32, i32),
         applied_gain: i32,
+        applied_dg: i32,
         focus_max: Option<i32>,
     }
 
@@ -3362,6 +3482,7 @@ mod real {
             let _ = set_ctrl(&f, CID_TEST_PATTERN, 0);
             let (gmin, gmax) = query(&f, CID_ANALOGUE_GAIN).unwrap_or((66, 528));
             let _ = set_ctrl(&f, CID_ANALOGUE_GAIN, gmin);
+            let dg_max = query(&f, CID_DIGITAL_GAIN).map(|q| q.1).unwrap_or(1023).max(256);
             let _ = set_ctrl(&f, CID_DIGITAL_GAIN, 256);
             let vb_min = query(&f, CID_VBLANK).map(|q| q.0).unwrap_or(28);
             let focus_max = query(&f, CID_FOCUS_ABSOLUTE).map(|q| q.1);
@@ -3371,8 +3492,10 @@ mod real {
                 vb_min,
                 gain_min: gmin,
                 gain_max: gmax,
+                dg_max,
                 applied: (-1, -1),
                 applied_gain: gmin,
+                applied_dg: 256,
                 focus_max,
             })
         }
@@ -3393,9 +3516,10 @@ mod real {
             self.applied = (ae.exposure, vb);
         }
 
-        /// Apply exposure + optional modest sensor analogue gain (up to `max_analog_mult`),
-        /// returning the remaining gain multiplier to apply digitally in the VFE 4.0 HW WB block.
-        fn apply_with_hw_gain(&mut self, ae: &Ae, max_analog_mult: f32) -> f32 {
+        /// Apply exposure + optional modest sensor analogue gain (up to `max_analog_mult`)
+        /// + sensor 10-bit digital gain (`CID_DIGITAL_GAIN`, up to 4.0x, zero FPN / zero
+        /// black-pedestal lift on Toshiba 0x0c-563a), returning `(vfe_dig_gain, post_gain)`.
+        fn apply_with_hw_gain(&mut self, ae: &Ae, max_analog_mult: f32) -> (f32, f32) {
             self.apply(ae);
             let g_want = ae.gain.max(1.0);
             let analog_mult = g_want.min(max_analog_mult.max(1.0));
@@ -3405,7 +3529,30 @@ mod real {
                 self.applied_gain = raw_ag;
             }
             let actual_analog = raw_ag as f32 / self.gain_min.max(1) as f32;
-            (g_want / actual_analog).clamp(1.0, 3.9)
+            let rem_gain = (g_want / actual_analog).max(1.0);
+            let (mut dg_raw, mut vfe_g, mut post_g) = split_hw_digital_gain(rem_gain, ae.wb, self.dg_max);
+            // Small hysteresis on sensor digital_gain (2-frame latency) so tiny AWB drift
+            // is absorbed seamlessly by VFE WB (1-frame VSYNC latency) without flicker.
+            if dg_raw != self.applied_dg
+                && dg_raw != 256
+                && dg_raw != self.dg_max
+                && (dg_raw - self.applied_dg).abs() < 10
+            {
+                let cur_dg = self.applied_dg as f32 / 256.0;
+                let max_ch = ae.wb[0].clamp(0.70, 2.8).max(ae.wb[1].clamp(0.70, 2.9)).max(1.0);
+                let vfe_cap = (3.95 / max_ch).max(1.0);
+                let cand_vfe = rem_gain / cur_dg;
+                if (1.0..=vfe_cap).contains(&cand_vfe) {
+                    dg_raw = self.applied_dg;
+                    vfe_g = cand_vfe;
+                    post_g = 1.0;
+                }
+            }
+            if dg_raw != self.applied_dg {
+                let _ = set_ctrl(&self.f, CID_DIGITAL_GAIN, dg_raw);
+                self.applied_dg = dg_raw;
+            }
+            (vfe_g, post_g)
         }
 
         fn set_focus(&self, pos: i32) {
@@ -3428,18 +3575,18 @@ mod real {
             Some(PixCtrl { f, applied: (-1, -1, -1) })
         }
 
-        fn apply(&mut self, dig_gain: f32, wb: [f32; 2]) {
+        fn apply(&mut self, dig_gain: f32, wb: [f32; 2]) -> f32 {
             // Q7 fixed point (128 = 1.0x, hardware max 511 = 3.99x).
             // Clamp digital gain so R/G/B never saturate their 9-bit Q7 WB multipliers.
-            let wb_r = wb[0].clamp(0.75, 2.8);
-            let wb_b = wb[1].clamp(0.75, 2.9);
+            let wb_r = wb[0].clamp(0.70, 2.8);
+            let wb_b = wb[1].clamp(0.70, 2.9);
             let max_ch = wb_r.max(wb_b).max(1.0);
-            let g_eff = dig_gain.clamp(1.0, 3.95 / max_ch);
+            let g_eff = dig_gain.clamp(1.0, (3.95 / max_ch).max(1.0));
             let gg = (g_eff * 128.0).round().clamp(32.0, 511.0) as i32;
             let rg = (g_eff * wb_r * 128.0).round().clamp(32.0, 511.0) as i32;
             let bg = (g_eff * wb_b * 128.0).round().clamp(32.0, 511.0) as i32;
             if (rg, gg, bg) == self.applied {
-                return;
+                return gg as f32 / 128.0;
             }
             if rg != self.applied.0 {
                 let _ = set_ctrl(&self.f, CID_RED_BALANCE, rg);
@@ -3451,6 +3598,7 @@ mod real {
                 let _ = set_ctrl(&self.f, CID_GAIN, gg);
             }
             self.applied = (rg, gg, bg);
+            gg as f32 / 128.0
         }
     }
 
@@ -3864,7 +4012,7 @@ mod real {
             let mut sensor = Sensor::open(nodes)?;
             let mut pix_ctrl = PixCtrl::open(nodes);
             let mut ae = ae_get();
-            let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+            let (dig, _) = sensor.apply_with_hw_gain(&ae, 1.0);
             if let Some(ref mut pc) = pix_ctrl {
                 pc.apply(dig, ae.wb);
             }
@@ -3913,6 +4061,7 @@ mod real {
                 let mut cur_ev = init_ev;
                 let mut cur_roi = init_roi;
                 let mut last_focus_seq = 0u32;
+                let mut ae_ready = false;
                 let (rel_tx, rel_rx) = std::sync::mpsc::channel::<usize>();
                 let mut in_flight = 0usize;
                 while !stop2.load(Ordering::Acquire) {
@@ -3938,7 +4087,7 @@ mod real {
                     let want_ev = f32::from_bits(ctrl2.ev_bits.load(Ordering::Acquire)).clamp(-2.0, 2.0);
                     if (want_ev - cur_ev).abs() > 1e-3 {
                         ae.apply_ev_delta(want_ev - cur_ev, MAX_FRAME_LINES_BIN);
-                        let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+                        let (dig, _) = sensor.apply_with_hw_gain(&ae, 1.0);
                         if let Some(ref mut pc) = pix_ctrl {
                             pc.apply(dig, ae.wb);
                         }
@@ -3952,6 +4101,7 @@ mod real {
                             cur_roi = *g;
                         }
                         if let Some(ref mut a) = af {
+                            ae_ready = true;
                             let next_pos = a.retrigger();
                             sensor.set_focus(next_pos);
                             ctrl2.focus_locked.store(false, Ordering::Release);
@@ -3964,18 +4114,35 @@ mod real {
                     let mut handed_to_gpu = false;
                     if nv12.len() >= bpl * oh_u * 3 / 2 {
                         n += 1;
+                        // Hold AE/AWB constant while an AF sweep is actively comparing lens
+                        // positions so an exposure ramp cannot create a fake sharpness peak
+                        // at the macro end (especially during cold-start in low light).
+                        let af_sweeping = ae_ready && af.as_ref().is_some_and(|a| a.is_sweeping());
                         // AE + live VSYNC-latched hardware AWB every 3 frames
-                        if n % 3 == 0 {
+                        if n % 3 == 0 && !af_sweeping {
+                            let prev_total = ae.exposure as f32 * ae.gain;
                             let st = nv12_stats_and_awb(nv12, ow_u, oh_u, bpl);
-                            ae.update_nv12_ev(&st, MAX_FRAME_LINES_BIN, nvm.as_ref(), cur_ev);
-                            let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+                            // Fast initial ramp on cold-start (first 2 AE updates) so preview
+                            // reaches proper exposure before AF starts sweeping.
+                            if !ae_ready && n <= 6 {
+                                ae.update_nv12_still_ev(&st, MAX_FRAME_LINES_BIN, nvm.as_ref(), cur_ev);
+                            } else {
+                                ae.update_nv12_ev(&st, MAX_FRAME_LINES_BIN, nvm.as_ref(), cur_ev);
+                            }
+                            let (dig, _) = sensor.apply_with_hw_gain(&ae, 1.0);
                             if let Some(ref mut pc) = pix_ctrl {
                                 pc.apply(dig, ae.wb);
                             }
                             ae_put(&ae);
+                            let new_total = ae.exposure as f32 * ae.gain;
+                            let rel_change = (new_total - prev_total).abs() / prev_total.max(1.0);
+                            // Wait for initial AE ramp to settle (at most ~15 frames) before starting AF
+                            if n >= 9 && (rel_change < 0.12 || n >= 15) {
+                                ae_ready = true;
+                            }
                         }
-                        // Contrast AF directly on hardware-demosaiced Y plane
-                        if n >= 3 {
+                        // Contrast AF directly on hardware-demosaiced Y plane once AE settled
+                        if ae_ready {
                             if let Some(ref mut a) = af {
                                 let sc = focus_score_nv12_roi(nv12, ow_u, oh_u, bpl, cur_roi);
                                 if let Some(next_pos) = a.step(sc) {
@@ -4280,7 +4447,9 @@ mod real {
             let mut pix_ctrl = PixCtrl::open(nodes);
             let ev = ev_get();
             let roi = roi_get();
-            let mut ae = ae_get().scaled(0.5, MAX_FRAME_LINES_STILL);
+            let night = night_mode();
+            let max_still_lines = if night { MAX_FRAME_LINES_STILL_NIGHT } else { MAX_FRAME_LINES_STILL };
+            let mut ae = ae_get().scaled_max(0.5, max_still_lines, MAX_HW_GAIN_STILL);
             let micro_af_off = std::env::var("CHEIP_CAM_MICRO_AF").ok().as_deref() == Some("0");
             let mut af = if let Some(pos) = af_get() {
                 sensor.set_focus(pos);
@@ -4302,11 +4471,13 @@ mod real {
                     a
                 })
             };
-            let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+            let (dig, mut post_gain) = sensor.apply_with_hw_gain(&ae, 1.0);
+            let mut vfe_g_eff = dig;
             if let Some(ref mut pc) = pix_ctrl {
-                pc.apply(dig, ae.wb);
+                vfe_g_eff = pc.apply(dig, ae.wb);
             }
             let pix_dev = nodes.pix_video.as_ref().ok_or("no VFE PIX video node")?;
+            let exposing = ExposingGuard::start();
             let stream = Stream::open_nv12(pix_dev, w, h, 3)?;
             let is_cached = stream.cached;
             let bpl = stream.bpl;
@@ -4314,8 +4485,15 @@ mod real {
             let t0 = Instant::now();
             let mut n = 0u32;
             let mut min_settle = settle.clamp(2, 2);
-            let mut ae_checked = false;
-            let max_wait = if af.is_some() { Duration::from_secs(12) } else { Duration::from_secs(6) };
+            let mut ae_checks = 0u32;
+            let mut next_ae_check = 2u32;
+            let max_wait = if night {
+                Duration::from_secs(if af.is_some() { 28 } else { 24 })
+            } else if af.is_some() {
+                Duration::from_secs(14)
+            } else {
+                Duration::from_secs(8)
+            };
             let nv12_len = bpl * (h as usize) * 3 / 2;
 
             enum Captured {
@@ -4335,7 +4513,10 @@ mod real {
             let force_burst = std::env::var("CHEIP_CAM_BURST").ok().as_deref() == Some("1");
 
             while t0.elapsed() < max_wait {
-                let Some(i) = stream.next(400)? else { continue };
+                // Scale poll timeout to accommodate long night-mode exposures (up to ~2.0 s/frame)
+                let exp_ms = (ae.exposure as f32 * 0.0324).ceil() as i32;
+                let poll_ms = (exp_ms + 800).clamp(700, 3500);
+                let Some(i) = stream.next(poll_ms)? else { continue };
                 let frame = stream.data(i);
                 n += 1;
 
@@ -4382,31 +4563,40 @@ mod real {
                 } else {
                     true
                 };
-                if !ae_checked && n >= 2 {
-                    ae_checked = true;
+                if ae_checks < 2 && n >= next_ae_check {
+                    ae_checks += 1;
                     let prev_exp = ae.exposure;
                     let prev_gain = ae.gain;
                     let st = nv12_stats_and_awb(frame, w as usize, h as usize, bpl);
-                    ae.update_nv12_ev(&st, MAX_FRAME_LINES_STILL, nvm.as_ref(), ev);
-                    let dig = sensor.apply_with_hw_gain(&ae, 1.0);
+                    ae.update_nv12_still_ev(&st, max_still_lines, nvm.as_ref(), ev);
+                    let (dig, pg) = sensor.apply_with_hw_gain(&ae, 1.0);
+                    post_gain = pg;
                     if let Some(ref mut pc) = pix_ctrl {
-                        pc.apply(dig, ae.wb);
+                        vfe_g_eff = pc.apply(dig, ae.wb);
                     }
                     let exp_delta = (ae.exposure - prev_exp).abs();
                     let gain_changed = (ae.gain - prev_gain).abs() > prev_gain * 0.12;
                     if exp_delta * 10 > prev_exp.max(1) || gain_changed {
-                        min_settle = (n + 2).min(5);
+                        min_settle = (n + 2).min(6);
+                        // For very long night exposures (>~0.39 s), settle in one shot
+                        // rather than waiting multiple extra multi-second frames.
+                        let big_jump = ae.exposure <= 12000
+                            && ((ae.gain - prev_gain).abs() > prev_gain * 0.35
+                                || exp_delta * 3 > prev_exp.max(1));
+                        next_ae_check = if big_jump { n + 2 } else { u32::MAX };
+                    } else {
+                        next_ae_check = u32::MAX;
                     }
                 }
                 if n >= min_settle && af_done && frame.len() >= nv12_len {
                     // Refresh highlight clip check on the settled frame
                     let st = nv12_stats_and_awb(frame, w as usize, h as usize, bpl);
-                    if !gpu_off && (force_hdr || (st.clipped > 0.015 && ae.exposure >= 30 && ae.gain <= 1.25)) {
+                    if !gpu_off && (force_hdr || (st.clipped > 0.015 && ae.exposure >= 30 && ae.gain <= 1.25 && ae.exposure <= 12000)) {
                         let exp_under = ((ae.exposure as f32) / 2.8).round().max(4.0) as i32;
                         hdr_ratio = (ae.exposure as f32 / exp_under as f32).clamp(1.5, 4.0);
                         hdr_normal = Some(frame[..nv12_len].to_vec());
                         let under_ae = Ae { exposure: exp_under, gain: 1.0, wb: ae.wb };
-                        let dig = sensor.apply_with_hw_gain(&under_ae, 1.0);
+                        let (dig, _) = sensor.apply_with_hw_gain(&under_ae, 1.0);
                         if let Some(ref mut pc) = pix_ctrl {
                             pc.apply(dig, ae.wb);
                         }
@@ -4414,7 +4604,9 @@ mod real {
                         stream.queue(i)?;
                         continue;
                     }
-                    if !gpu_off && (force_burst || ae.gain > 1.05 || ae.exposure >= 3600) {
+                    // Long night exposures (>~0.39 s) already gather far more photons in
+                    // one frame, so capture a single frame instead of a 4-frame multi-second burst.
+                    if !gpu_off && (force_burst || (ae.exposure <= 12000 && (ae.gain > 1.05 || ae.exposure >= 3600))) {
                         burst_bufs.push(frame[..nv12_len].to_vec());
                         want_burst = 4;
                         stream.queue(i)?;
@@ -4427,8 +4619,10 @@ mod real {
             }
 
             let t_cap = t0.elapsed();
+            let actual_dg = sensor.applied_dg as f32 / 256.0;
             drop(stream);
-            ae_put(&ae.scaled(2.0, MAX_FRAME_LINES_BIN));
+            drop(exposing);
+            ae_put(&ae.scaled_max(2.0, MAX_FRAME_LINES_BIN, MAX_HW_GAIN_PREVIEW));
 
             let cap = captured.ok_or("no frame from the camera")?;
             let t_conv0 = Instant::now();
@@ -4457,7 +4651,7 @@ mod real {
                         let _ = fix_nv12_column_defects(f, w as usize, h as usize, bpl);
                     }
                     let nf = frames.len();
-                    let sigma_t = (0.048 + 0.025 * (ae.gain - 1.0).max(0.0)).min(0.11);
+                    let sigma_t = (0.048 + 0.018 * (ae.gain - 1.0).max(0.0)).min(0.14);
                     let fallback = frames[0].clone();
                     let gpu_px = crate::camera_gpu::process_still_gpu(crate::camera_gpu::StillGpuJob::BurstNr {
                         frames,
@@ -4467,6 +4661,7 @@ mod real {
                         bpp,
                         sigma_t,
                         sharp_amount: 0.90,
+                        post_gain,
                     });
                     match gpu_px {
                         Some(p) => (if nf >= 4 { "gpu-nr4" } else { "gpu-nr" }, p),
@@ -4495,9 +4690,12 @@ mod real {
             };
             let t_conv = t_conv0.elapsed();
             eprintln!(
-                "camera_raw: still-hw[{mode_tag}] exp={} gain={:.2} wb=[{:.2},{:.2}] af={:?} cached={} susp={:.2}s mode={:.2}s open={:.2}s cap={:.2}s conv={:.2}s",
+                "camera_raw: still-hw[{mode_tag}] exp={} gain={:.2} (dg={:.2}x vfe={:.2}x post={:.2}x) wb=[{:.2},{:.2}] af={:?} cached={} susp={:.2}s mode={:.2}s open={:.2}s cap={:.2}s conv={:.2}s",
                 ae.exposure,
                 ae.gain,
+                actual_dg,
+                vfe_g_eff,
+                post_gain,
                 ae.wb[0],
                 ae.wb[1],
                 af_get(),
@@ -4534,10 +4732,13 @@ mod real {
             };
             let ev = ev_get();
             let roi = roi_get();
+            let night = night_mode();
+            let max_still_lines = if night { MAX_FRAME_LINES_STILL_NIGHT } else { MAX_FRAME_LINES_STILL };
             // Convert binned preview exposure (2x pixel rate) to full-res lines,
-            // converting software gain into real hardware exposure up to 4800 lines (~150 ms)
-            let mut ae = ae_get().scaled(0.5, MAX_FRAME_LINES_STILL);
+            // converting software gain into real hardware exposure up to `max_still_lines`
+            let mut ae = ae_get().scaled(0.5, max_still_lines);
             sensor.apply(&ae);
+            let exposing = ExposingGuard::start();
             let stream = Stream::open(&nodes.video, w, h)?;
             let is_cached = stream.cached;
             let bpl = stream.bpl;
@@ -4552,10 +4753,18 @@ mod real {
             // on frame 2 instead of discarding 5-6 frames (~0.9 s saved in low light).
             let mut min_settle = settle.clamp(2, 2);
             let mut ae_checked = false;
-            let max_wait = if af.is_some() { Duration::from_secs(14) } else { Duration::from_secs(8) };
+            let max_wait = if night {
+                Duration::from_secs(if af.is_some() { 28 } else { 24 })
+            } else if af.is_some() {
+                Duration::from_secs(14)
+            } else {
+                Duration::from_secs(8)
+            };
 
             while t0.elapsed() < max_wait {
-                let Some(i) = stream.next(400)? else { continue };
+                let exp_ms = (ae.exposure as f32 * 0.0324).ceil() as i32;
+                let poll_ms = (exp_ms + 800).clamp(400, 3500);
+                let Some(i) = stream.next(poll_ms)? else { continue };
                 let raw_slice = stream.data(i);
                 let mut raw_copy = Vec::new();
                 let raw: &[u8] = if is_cached {
@@ -4584,7 +4793,7 @@ mod real {
                     if !ae_checked && n >= 2 {
                         ae_checked = true;
                         let prev_exp = ae.exposure;
-                        ae.update_max_cal_ev(&stats(raw, w as usize, h as usize, bpl), MAX_FRAME_LINES_STILL, nvm.as_ref(), ev);
+                        ae.update_max_cal_ev(&stats(raw, w as usize, h as usize, bpl), max_still_lines, nvm.as_ref(), ev);
                         sensor.apply(&ae);
                         // If sensor exposure shifted > 15%, wait 2 frames for it to take effect
                         let delta = (ae.exposure - prev_exp).abs();
@@ -4593,9 +4802,9 @@ mod real {
                         }
                     }
                     if n >= min_settle && af_done {
-                        // Bright scenes (short exposure): 1 frame for instant shutter.
+                        // Bright scenes (short exposure) or long night exposures (>~0.39 s): 1 frame.
                         // Indoor / low-light scenes: 4-frame burst with motion rejection (+6 dB SNR).
-                        want_burst = if ae.exposure >= 1200 { 4 } else { 1 };
+                        want_burst = if (1200..=12000).contains(&ae.exposure) { 4 } else { 1 };
                         if want_burst <= 1 {
                             single_bayer = Some(raw10_to_bayer_f32(raw, w as usize, h as usize, bpl));
                             break;
@@ -4612,6 +4821,7 @@ mod real {
             }
             let t_cap = t0.elapsed();
             drop(stream);
+            drop(exposing);
             // Convert exposure back to 2x2 binned line units for the next preview
             ae_put(&ae.scaled(2.0, MAX_FRAME_LINES_BIN));
             let t_bayer0 = Instant::now();
@@ -5240,5 +5450,51 @@ mod tests {
         }
         let (cb_d, cr_d) = sim_white(cal.wb_d, ae_d.wb);
         assert!(cb_d.abs() < 3.5 && cr_d.abs() < 3.0, "daylight white should stay neutral: cb={cb_d} cr={cr_d}");
+    }
+
+    #[test]
+    fn split_hw_digital_gain_uses_vfe_then_sensor_then_post() {
+        let wb_tung = [0.86, 1.90]; // restaurant tungsten
+        // Moderate gain stays purely inside VFE 12-bit block (sensor DG = 256 = 1.0x)
+        let (dg, vfe, post) = split_hw_digital_gain(1.5, wb_tung, 1023);
+        assert_eq!(dg, 256);
+        assert!((vfe - 1.5).abs() < 0.01);
+        assert!((post - 1.0).abs() < 1e-4);
+
+        // Dark tungsten (4.0x) splits cleanly across sensor DG + VFE with no post-gain needed
+        let (dg4, vfe4, post4) = split_hw_digital_gain(4.0, wb_tung, 1023);
+        assert!(dg4 > 400 && dg4 <= 1023, "dg4={dg4}");
+        assert!((dg4 as f32 / 256.0 * vfe4 - 4.0).abs() < 0.05, "total={}", dg4 as f32 / 256.0 * vfe4);
+        assert!((post4 - 1.0).abs() < 1e-4);
+        assert!(vfe4 * wb_tung[1] <= 3.96, "VFE blue channel must stay within 9-bit Q7 ceiling");
+
+        // Very dark tungsten (8.0x) stays 100% in hardware (sensor DG ~ 4x * VFE ~ 2x)
+        let (dg8, vfe8, post8) = split_hw_digital_gain(8.0, wb_tung, 1023);
+        assert!(dg8 >= 1000 && dg8 <= 1023, "dg8={dg8}");
+        assert!((dg8 as f32 / 256.0 * vfe8 * post8 - 8.0).abs() < 0.08);
+        assert!((post8 - 1.0).abs() < 0.05);
+
+        // Extreme dark (12.0x) maxes out sensor DG + VFE and hands remainder cleanly to post-burst GPU
+        let (dg12, vfe12, post12) = split_hw_digital_gain(12.0, wb_tung, 1023);
+        assert_eq!(dg12, 1023);
+        assert!(post12 > 1.3 && post12 <= 2.2, "post12={post12}");
+        assert!((dg12 as f32 / 256.0 * vfe12 * post12 - 12.0).abs() < 0.12);
+    }
+
+    #[test]
+    fn ae_nv12_still_jump_reaches_high_gain_from_clamped_preview() {
+        // Preview clamped at max (3942 lines * 8.0x) in a dim restaurant:
+        // handoff to 5 MP (6400 lines) starts at exp=6392, gain=2.47.
+        // One fast still-AE step must jump straight up instead of stalling at 2.47.
+        let prev = Ae { exposure: MAX_FRAME_LINES_BIN - 8, gain: MAX_HW_GAIN_PREVIEW, wb: [0.86, 1.90] };
+        let mut still = prev.scaled_max(0.5, MAX_FRAME_LINES_STILL, MAX_HW_GAIN_STILL);
+        assert_eq!(still.exposure, MAX_FRAME_LINES_STILL - 8);
+        assert!(still.gain < 3.0, "handoff starts around 2.47x, got {}", still.gain);
+
+        // Scene is still 3x too dark at 2.47x (lin_luma=0.09 vs target 0.30, p96=0.18)
+        let st = Nv12Stats { lin_luma: 0.09, p96_luma: 0.18, clipped: 0.0, cb_err: 0.0, cr_err: 0.0, neutral_n: 0 };
+        still.update_nv12_still_ev(&st, MAX_FRAME_LINES_STILL, None, 0.0);
+        assert_eq!(still.exposure, MAX_FRAME_LINES_STILL - 8);
+        assert!(still.gain > 7.5, "fast still AE should jump straight to ~8x, got {}", still.gain);
     }
 }
