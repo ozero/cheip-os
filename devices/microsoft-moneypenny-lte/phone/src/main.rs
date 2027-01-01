@@ -298,7 +298,15 @@ impl LiveSession {
         }
     }
 
-    fn process_events(&mut self, daemon_state: &mut DaemonState, reason: &mut String, inbox: &mut Vec<SmsRecord>) -> bool {
+    fn process_events(
+        &mut self,
+        daemon_state: &mut DaemonState,
+        reason: &mut String,
+        inbox: &mut Vec<SmsRecord>,
+        next_sms_id: &mut u64,
+        sms_pending: &mut std::collections::HashMap<u8, String>,
+        sms_states: &mut std::collections::HashMap<String, &'static str>,
+    ) -> bool {
         let mut failed = false;
         for ev in self.engine.drain_events() {
             match ev {
@@ -357,7 +365,9 @@ impl LiveSession {
                     self.speaker = false;
                 }
                 EngineEvent::SmsReceived(m) => {
+                    *next_sms_id += 1;
                     inbox.push(SmsRecord {
+                        id: format!("ims-sms:{next_sms_id}"),
                         sender: m.sender,
                         text: m.text,
                         timestamp: m.timestamp,
@@ -369,6 +379,12 @@ impl LiveSession {
                 }
                 EngineEvent::SmsSent { rp_mr, ok, cause } => {
                     log_info!("sms result rp_mr={rp_mr} ok={ok} cause={cause:?}");
+                    if let Some(id) = sms_pending.remove(&rp_mr) {
+                        sms_states.insert(id, if ok { "sent" } else { "failed" });
+                        if sms_states.len() > 64 {
+                            sms_states.retain(|_, v| *v == "pending");
+                        }
+                    }
                 }
             }
         }
@@ -417,7 +433,10 @@ fn handle_ipc_request(
     session: &mut Option<LiveSession>,
     daemon_state: &DaemonState,
     reason: &str,
-    inbox: &[SmsRecord],
+    inbox: &mut Vec<SmsRecord>,
+    next_tx_sms_id: &mut u64,
+    sms_pending: &mut std::collections::HashMap<u8, String>,
+    sms_states: &mut std::collections::HashMap<String, &'static str>,
 ) -> IpcResponse {
     match req {
         IpcRequest::Status => {
@@ -497,13 +516,25 @@ fn handle_ipc_request(
             s.engine.set_pani(s.proxy.pani());
             match s.engine.send_sms(&number, &text, smsc.as_deref(), &mut s.wire, boottime_secs()) {
                 Ok(mr) => {
+                    *next_tx_sms_id += 1;
+                    let id = format!("sms:{next_tx_sms_id}");
+                    sms_pending.insert(mr, id.clone());
+                    sms_states.insert(id.clone(), "pending");
                     s.sync_wake_lock();
-                    IpcResponse::ok_id(format!("sms:{mr}"))
+                    IpcResponse::ok_id(id)
                 }
                 Err(e) => IpcResponse::err(e),
             }
         }
         IpcRequest::ListSms => IpcResponse::ok_sms(inbox.to_vec()),
+        IpcRequest::DeleteSms { id } => {
+            inbox.retain(|m| m.id != id);
+            IpcResponse::ok_empty()
+        }
+        IpcRequest::SmsStatus { id } => {
+            let st = sms_states.get(&id).copied().unwrap_or("unknown");
+            IpcResponse::status(st, "", None)
+        }
     }
 }
 
@@ -560,7 +591,10 @@ fn run_once_test(dial_number: Option<&str>, talk_secs: f64) -> i32 {
         }
         sess.engine.tick(&mut sess.wire, boottime_secs());
         let mut dummy_inbox = Vec::new();
-        if sess.process_events(&mut state, &mut reason, &mut dummy_inbox) {
+        let mut dummy_id = 0u64;
+        let mut dummy_pending = std::collections::HashMap::new();
+        let mut dummy_states = std::collections::HashMap::new();
+        if sess.process_events(&mut state, &mut reason, &mut dummy_inbox, &mut dummy_id, &mut dummy_pending, &mut dummy_states) {
             log_info!("test failed: {reason}");
             exit_code = 1;
             break;
@@ -625,6 +659,10 @@ fn run_daemon() -> i32 {
     let mut rtp_buf = [0u8; 2048];
     let mut last_health = 0.0f64;
     let mut inbox: Vec<SmsRecord> = Vec::new();
+    let mut next_rx_sms_id = 0u64;
+    let mut next_tx_sms_id = 0u64;
+    let mut sms_pending: std::collections::HashMap<u8, String> = std::collections::HashMap::new();
+    let mut sms_states: std::collections::HashMap<String, &'static str> = std::collections::HashMap::new();
 
     while !STOP.load(Ordering::Relaxed) {
         let now = boottime_secs();
@@ -684,7 +722,18 @@ fn run_daemon() -> i32 {
 
         if rc > 0 {
             if (pfds[0].revents & libc::POLLIN) != 0 {
-                ipc.drain(|req| handle_ipc_request(req, &mut session, &daemon_state, &reason, &inbox));
+                ipc.drain(|req| {
+                    handle_ipc_request(
+                        req,
+                        &mut session,
+                        &daemon_state,
+                        &reason,
+                        &mut inbox,
+                        &mut next_tx_sms_id,
+                        &mut sms_pending,
+                        &mut sms_states,
+                    )
+                });
             }
             if let Some(s) = session.as_mut() {
                 if pfds.len() >= 4 && (pfds[3].revents & libc::POLLIN) != 0 {
@@ -712,7 +761,14 @@ fn run_daemon() -> i32 {
         let mut drop_session = false;
         if let Some(s) = session.as_mut() {
             s.engine.tick(&mut s.wire, boottime_secs());
-            if s.process_events(&mut daemon_state, &mut reason, &mut inbox) {
+            if s.process_events(
+                &mut daemon_state,
+                &mut reason,
+                &mut inbox,
+                &mut next_rx_sms_id,
+                &mut sms_pending,
+                &mut sms_states,
+            ) {
                 drop_session = true;
             } else if daemon_state == DaemonState::Ready {
                 backoff_idx = 0;

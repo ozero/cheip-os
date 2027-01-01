@@ -21,10 +21,13 @@ pub enum IpcRequest {
     Dtmf { id: String, tone: String },
     SendSms { number: String, text: String, smsc: Option<String> },
     ListSms,
+    DeleteSms { id: String },
+    SmsStatus { id: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SmsRecord {
+    pub id: String,
     pub sender: String,
     pub text: String,
     pub timestamp: String,
