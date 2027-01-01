@@ -70,6 +70,12 @@ static GPU: AtomicBool = AtomicBool::new(false);
 
 /// Logical size of the screen (the shell's 360x640 points at scale 2)
 pub const SCALE: i32 = 2;
+/// Screen pixels per point of the browser with "Faster pages" on, which draws
+/// one pixel per point: a third of the resolution each way, a ninth of the
+/// pixels. WebKit draws at whole scales only, so to go under 1 the window
+/// itself is made smaller (240 points wide, not 360) and shown bigger;
+/// cheip-web shrinks its pages as much, and they keep their 360 px layout
+const LOWRES_PX: i32 = 3;
 
 /// One surface of a window on the GPU path, in window points
 pub struct Layer {
@@ -351,8 +357,8 @@ impl CompositorHandler for State {
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         &client.get_data::<ClientState>().unwrap().compositor_state
     }
-    // Cheip Web with "Faster pages" on: drawn at scale 1, shown twice as big.
-    // A quarter of the pixels for the 1.2 GHz CPU to paint, a softer picture.
+    // Cheip Web with "Faster pages" on: drawn at scale 1, shown LOWRES_PX times
+    // as big. Far fewer pixels for the 1.2 GHz CPU to paint, a softer picture.
     // Said before the first frame, for its menus too. Sent directly:
     // smithay's send_surface_state takes 1 as already known and sends nothing
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -499,7 +505,7 @@ impl XdgShellHandler for State {
     }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         // Phone windows: always the whole app area, no decorations
-        let (w, h) = self.size;
+        let (w, h) = size_in(self.size, px_per_point(surface.wl_surface()));
         surface.with_pending_state(|s| {
             s.states.set(xdg_toplevel::State::Activated);
             s.states.set(xdg_toplevel::State::Maximized);
@@ -831,9 +837,10 @@ fn debug_tree(surface: &WlSurface, off: Point<i32, Logical>) {
     eprintln!("wl tree (offset {},{}): {}", off.x, off.y, lines.join(" | "));
 }
 
-/// Draw a surface tree into `out` (RGBA, ow x oh pixels) at `at` (points),
+/// Draw a surface tree into `out` (RGBA, ow x oh pixels) at `at` (points of
+/// `ppt` screen pixels),
 /// bottom surface first: upward is the drawing order (downward, top first, is for hit tests)
-fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, out: &mut [u8], ow: i32, oh: i32) {
+fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, ppt: i32, out: &mut [u8], ow: i32, oh: i32) {
     with_surface_tree_upward(
         surface,
         at,
@@ -877,12 +884,12 @@ fn paint_tree(surface: &WlSurface, at: Point<i32, Logical>, out: &mut [u8], ow: 
                     }
                 }
             };
-            // Buffer pixels to screen pixels: the screen is SCALE pixels per
+            // Buffer pixels to screen pixels: the screen is `ppt` pixels per
             // point; the size in points comes from the viewport or the scale
             let (pw, ph) = surface_points(states, px.w, px.h, px.scale);
-            let (dx, dy) = (loc.x * SCALE, loc.y * SCALE);
-            let dw = (pw * SCALE as f32) as i32;
-            let dh = (ph * SCALE as f32) as i32;
+            let (dx, dy) = (loc.x * ppt, loc.y * ppt);
+            let dw = (pw * ppt as f32) as i32;
+            let dh = (ph * ppt as f32) as i32;
             let (kx, ky) = (dw.max(1) as f32 / px.w as f32, dh.max(1) as f32 / px.h as f32);
             // One buffer pixel per screen pixel (a browser at scale 2, or with
             // a viewport): whole rows at once, no per-pixel scaling maths
@@ -976,13 +983,14 @@ impl State {
             debug_tree(w.top.wl_surface(), off);
         }
         let out = buf.make_mut_bytes();
-        paint_tree(w.top.wl_surface(), Point::from((-off.x, -off.y)), out, ow, oh);
+        let ppt = px_per_point(w.top.wl_surface());
+        paint_tree(w.top.wl_surface(), Point::from((-off.x, -off.y)), ppt, out, ow, oh);
         for (p, pid) in &self.popups {
             if *pid != id {
                 continue;
             }
             let g = p.with_pending_state(|s| s.geometry);
-            paint_tree(p.wl_surface(), Point::from((g.loc.x - off.x, g.loc.y - off.y)), out, ow, oh);
+            paint_tree(p.wl_surface(), Point::from((g.loc.x - off.x, g.loc.y - off.y)), ppt, out, ow, oh);
         }
         self.taken.store(false, Ordering::Release);
         (self.ui)(ToUi::Frame { id, buf });
@@ -994,6 +1002,8 @@ impl State {
     fn compose_scene(&mut self, id: u32) -> bool {
         let Some(w) = self.wins.iter().find(|w| w.id == id) else { return false };
         let off = geometry_offset(&w.top);
+        // the window's points to the shell's
+        let k = px_per_point(w.top.wl_surface()) as f32 / SCALE as f32;
         let mut roots: Vec<(WlSurface, Point<i32, Logical>)> = vec![(w.top.wl_surface().clone(), Point::from((-off.x, -off.y)))];
         for (p, pid) in &self.popups {
             if *pid == id {
@@ -1090,7 +1100,7 @@ impl State {
                 LayerContent::Shm { damage, .. } if !damage.is_empty() => changed = true,
                 _ => {}
             }
-            let layer = Layer { key, x: loc.x as f32, y: loc.y as f32, w: lw, h: lh, content };
+            let layer = Layer { key, x: loc.x as f32 * k, y: loc.y as f32 * k, w: lw * k, h: lh * k, content };
             layout.push((layer.key, layer.x, layer.y, layer.w, layer.h));
             layers.push(layer);
         }
@@ -1124,7 +1134,8 @@ impl State {
         };
         let Some(w) = top else { return positioner.get_geometry() };
         let off = geometry_offset(&w.top);
-        let target = Rectangle::new((off.x - ploc.x, off.y - ploc.y).into(), (self.size.0, self.size.1).into());
+        let size = size_in(self.size, px_per_point(w.top.wl_surface()));
+        let target = Rectangle::new((off.x - ploc.x, off.y - ploc.y).into(), size.into());
         positioner.get_unconstrained_geometry(target)
     }
 
@@ -1184,6 +1195,9 @@ impl State {
             }
             ToWl::Touch { id, kind, slot, x, y, time: t } => {
                 let Some(touch) = self.seat.get_touch() else { return };
+                // the shell's points to the window's own
+                let k = self.wins.iter().find(|w| w.id == id).map_or(1.0, |w| SCALE as f64 / px_per_point(w.top.wl_surface()) as f64);
+                let (x, y) = (x * k, y * k);
                 let loc: Point<f64, Logical> = (x, y).into();
                 if kind == 1 && self.touch_focus.len() > 1 {
                     self.moves.retain(|m| m.0 != slot);
@@ -1254,6 +1268,7 @@ impl State {
             ToWl::Size { w, h } => {
                 self.size = (w, h);
                 for win in &self.wins {
+                    let (w, h) = size_in(self.size, px_per_point(win.top.wl_surface()));
                     win.top.with_pending_state(|s| s.size = Some((w, h).into()));
                     win.top.send_pending_configure();
                 }
@@ -1443,7 +1458,17 @@ fn client_is_browser(c: &Client) -> bool {
     c.get_data::<ClientState>().map(|s| s.browser).unwrap_or(false)
 }
 
-/// The browser, drawn at half the resolution ("Faster pages")
+/// Screen pixels per point of the app a surface belongs to
+fn px_per_point(s: &WlSurface) -> i32 {
+    if s.client().is_some_and(|c| client_is_lowres(&c)) { LOWRES_PX } else { SCALE }
+}
+
+/// The app area in points of `ppt` screen pixels, rounded up: no gap at the edge
+fn size_in((w, h): (i32, i32), ppt: i32) -> (i32, i32) {
+    ((w * SCALE + ppt - 1) / ppt, (h * SCALE + ppt - 1) / ppt)
+}
+
+/// The browser, drawn at a third of the resolution ("Faster pages")
 fn client_is_lowres(c: &Client) -> bool {
     c.get_data::<ClientState>().map(|s| s.lowres).unwrap_or(false)
 }

@@ -166,6 +166,18 @@ SIMPLE_CSS = """*, *::before, *::after, *::backdrop {
   -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
   filter: none !important;
 }"""
+# "Faster pages": the shell gives the browser a window of 240 points for 360
+# (LOWRES_PX in its wl.rs) and shows it bigger. Pages shrink as much, so their
+# layout stays 360 px wide
+def lowres_wanted():
+    try:
+        with open(os.path.join(DATA_HOME, "cheip-web", "lowres")) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+LOWRES = lowres_wanted()
 # started ahead of time by the shell: no page until the browser is opened
 STANDBY = os.environ.get("CHEIP_WEB_STANDBY") == "1"
 
@@ -1334,7 +1346,8 @@ class App(Gtk.Application):
         # the screen, stayed at 1x; every tab made later came out 1.54x
         # (devicePixelRatio 3.08, 233 CSS px wide: 11/12). zoom_level hides
         # this factor, so the 100% reset in on_load never saw it
-        st.set_property("gtk-xft-dpi", 96 * 1024)
+        # With "Faster pages" that same zoom, at 64 / 96, shrinks the pages
+        st.set_property("gtk-xft-dpi", (64 if LOWRES else 96) * 1024)
         try:
             st.set_property("gtk-interface-color-scheme", Gtk.InterfaceColorScheme.DARK)
         except Exception:
