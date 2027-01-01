@@ -588,19 +588,54 @@ pub fn sms_time(s: &str) -> Option<i64> {
     parse(s).or_else(|| parse(&format!("{s}:00")))
 }
 
-/// SMS ricevuti completi presenti nel modem
-pub fn received_sms() -> Vec<Sms> {
-    let Some(list) = mmcli(&["-m", "any", "--messaging-list-sms"]) else { return vec![] };
-    parse_paths(&list, "SMS")
-        .into_iter()
-        .filter_map(|p| {
-            let kv = parse_kv(&mmcli(&["-s", &p, "-K"])?);
-            (kv.get("sms.properties.state").map(String::as_str) == Some("received")).then(|| sms_from(&p, &kv))
+/// Parses `list_sms` IPC response from `cheip-phone` into shell `Sms` records.
+pub fn parse_ims_sms_list(v: &serde_json::Value) -> Vec<Sms> {
+    if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return vec![];
+    }
+    v.get("sms")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_str()?;
+                    let number = item.get("sender").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let text = item.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let timestamp = item.get("timestamp").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    Some(Sms { path: id.to_string(), number, text, timestamp, outgoing: false })
+                })
+                .collect()
         })
-        .collect()
+        .unwrap_or_default()
+}
+
+fn ims_received_sms() -> Vec<Sms> {
+    let Some(v) = ims_rpc(&serde_json::json!({"cmd": "list_sms"})) else { return vec![] };
+    parse_ims_sms_list(&v)
+}
+
+/// SMS ricevuti completi presenti nel modem o in `cheip-phone` (SMS over IMS)
+pub fn received_sms() -> Vec<Sms> {
+    let mut out: Vec<Sms> = mmcli(&["-m", "any", "--messaging-list-sms"])
+        .map(|list| {
+            parse_paths(&list, "SMS")
+                .into_iter()
+                .filter_map(|p| {
+                    let kv = parse_kv(&mmcli(&["-s", &p, "-K"])?);
+                    (kv.get("sms.properties.state").map(String::as_str) == Some("received")).then(|| sms_from(&p, &kv))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.extend(ims_received_sms());
+    out
 }
 
 pub fn delete_sms(path: &str) {
+    if path.starts_with("ims-sms:") {
+        let _ = ims_rpc(&serde_json::json!({"cmd": "delete_sms", "id": path}));
+        return;
+    }
     mmcli(&["-m", "any", &format!("--messaging-delete-sms={path}")]);
 }
 
@@ -612,14 +647,48 @@ pub fn sms_create_arg(number: &str, text: &str) -> String {
     format!("--messaging-create-sms=text='{text}',number='{number}'")
 }
 
+fn send_sms_ims(number: &str, text: &str) -> bool {
+    let req = serde_json::json!({"cmd": "send_sms", "number": number, "text": text});
+    let Some(v) = ims_rpc(&req) else { return false };
+    if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return false;
+    }
+    let Some(id) = v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()) else {
+        return false;
+    };
+    let status_req = serde_json::json!({"cmd": "sms_status", "id": id});
+    for _ in 0..70 {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if let Some(sv) = ims_rpc(&status_req) {
+            match sv.get("state").and_then(|x| x.as_str()) {
+                Some("sent") => return true,
+                Some("failed") | Some("unknown") => return false,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 pub fn send_sms(number: &str, text: &str) -> bool {
     send_sms_retry(number, text, 1, std::time::Duration::ZERO)
 }
 
 /// Sends an SMS; when that fails (a network that drops the phone every minute
 /// or two) the same message goes out again after a pause, up to `tries` times.
-/// One SMS object is made and reused; it is deleted if every try fails.
+/// Uses `cheip-phone` (SMS over IMS) when registered; otherwise ModemManager.
 pub fn send_sms_retry(number: &str, text: &str, tries: u32, pause: std::time::Duration) -> bool {
+    if ims_status().ready {
+        for i in 0..tries.max(1) {
+            if i > 0 {
+                std::thread::sleep(pause);
+            }
+            if send_sms_ims(number, text) {
+                return true;
+            }
+        }
+        return false;
+    }
     let Some(out) = mmcli(&["-m", "any", &sms_create_arg(number, text)]) else { return false };
     let Some(path) = parse_paths(&out, "SMS").into_iter().next() else { return false };
     for i in 0..tries.max(1) {
@@ -642,6 +711,23 @@ mod tests {
 modem.generic.signal-quality.value           : 67
 modem.generic.access-technologies.value[1]   : lte
 modem.3gpp.operator-name                     : TIM";
+
+    #[test]
+    fn parses_ims_sms_list() {
+        let v = serde_json::json!({
+            "ok": true,
+            "sms": [
+                {"id": "ims-sms:1", "sender": "09012345678", "text": "テスト", "timestamp": "2027-01-01T17:12:33+09:00"}
+            ]
+        });
+        let list = parse_ims_sms_list(&v);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].path, "ims-sms:1");
+        assert_eq!(list[0].number, "09012345678");
+        assert_eq!(list[0].text, "テスト");
+        assert!(!list[0].outgoing);
+        assert!(parse_ims_sms_list(&serde_json::json!({"ok": false})).is_empty());
+    }
 
     #[test]
     fn pin2_does_not_lock_the_sim() {
