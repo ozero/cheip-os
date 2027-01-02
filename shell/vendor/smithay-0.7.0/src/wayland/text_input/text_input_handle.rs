@@ -19,6 +19,8 @@ pub(crate) struct TextInput {
     instances: Vec<Instance>,
     focus: Option<WlSurface>,
     active_text_input_id: Option<ObjectId>,
+    // Cheip OS: last cursor rectangle sent by the active text field
+    cursor_rectangle: Option<Rectangle<i32, Logical>>,
 }
 
 impl TextInput {
@@ -112,6 +114,7 @@ impl TextInputHandle {
         let mut inner = self.inner.lock().unwrap();
         // Leaving clears the active text input.
         inner.active_text_input_id = None;
+        inner.cursor_rectangle = None;
         // NOTE: we implement it in a symmetrical way with `enter`.
         inner.with_focused_client_all_text_inputs(|text_input, focus, _| {
             text_input.leave(focus);
@@ -153,6 +156,12 @@ impl TextInputHandle {
         inner.with_focused_client_all_text_inputs(|ti, surface, _| {
             f(ti, surface);
         });
+    }
+
+    /// Cheip OS: last cursor rectangle reported by the active text input, in
+    /// surface-local logical coordinates.
+    pub fn cursor_rectangle(&self) -> Option<Rectangle<i32, Logical>> {
+        self.inner.lock().unwrap().cursor_rectangle
     }
 
     /// Access the active text-input instance for the currently focused surface.
@@ -295,12 +304,16 @@ where
                 match new_state.enable {
                     Some(true) => {
                         *active_text_input_id = Some(resource.id());
+                        if let Some(rect) = new_state.cursor_rectangle {
+                            guard.cursor_rectangle = Some(rect);
+                        }
                         // Drop the guard before calling to other subsystem.
                         drop(guard);
                         data.input_method_handle.activate_input_method(state, &focus);
                     }
                     Some(false) => {
                         *active_text_input_id = None;
+                        guard.cursor_rectangle = None;
                         // Drop the guard before calling to other subsystem.
                         drop(guard);
                         data.input_method_handle.deactivate_input_method(state);
@@ -310,6 +323,9 @@ where
                         if *active_text_input_id != Some(resource.id()) {
                             debug!("discarding text_input requests before enabling it");
                             return;
+                        }
+                        if let Some(rect) = new_state.cursor_rectangle {
+                            guard.cursor_rectangle = Some(rect);
                         }
 
                         // Drop the guard before calling to other subsystems later on.

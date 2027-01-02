@@ -339,6 +339,8 @@ struct State {
     kb_wanted: bool,
     /// the app's active field as the shell was last told
     ti_field: Option<(u32, ContentPurpose)>,
+    /// vertical pan (points, >= 0) keeping an active text caret above the keyboard
+    kb_pan: i32,
     /// the frame last handed to the shell: window, when, and whether the
     /// shell got anything to draw (frame callbacks wait for it)
     awaiting: Option<(u32, Instant, bool)>,
@@ -1084,6 +1086,7 @@ impl State {
         if self.awaiting.is_some() || !self.taken.load(Ordering::Acquire) {
             return;
         }
+        let pan = if self.kb_wanted { self.kb_pan } else { 0 };
         let Some(w) = self.wins.iter_mut().find(|w| w.id == id && w.dirty) else { return };
         w.dirty = false;
         if self.gpu {
@@ -1095,7 +1098,8 @@ impl State {
         // drawn straight into the buffer the shell's image takes: no copy on
         // the UI side
         let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(ow as u32, oh as u32);
-        let off = geometry_offset(&w.top);
+        let mut off = geometry_offset(&w.top);
+        off.y += pan;
         if std::env::var_os("CHEIP_WL_DEBUG").is_some() {
             debug_tree(w.top.wl_surface(), off);
         }
@@ -1119,7 +1123,7 @@ impl State {
     /// when nothing on screen changed (nothing sent to the shell)
     fn compose_scene(&mut self, id: u32) -> bool {
         let Some(w) = self.wins.iter().find(|w| w.id == id) else { return false };
-        let off = geometry_offset(&w.top);
+        let off = self.view_offset(w);
         let mut roots: Vec<(WlSurface, Point<i32, Logical>)> = vec![(w.top.wl_surface().clone(), Point::from((-off.x, -off.y)))];
         for (p, pid) in &self.popups {
             if *pid == id {
@@ -1238,7 +1242,7 @@ impl State {
 
     fn surface_at(&self, id: u32, x: f64, y: f64) -> Option<(WlSurface, Point<f64, Logical>)> {
         let w = self.wins.iter().find(|w| w.id == id)?;
-        let off = geometry_offset(&w.top);
+        let off = self.view_offset(w);
         // popups first (they are on top)
         for (p, pid) in self.popups.iter().rev() {
             if *pid != id {
@@ -1419,6 +1423,61 @@ impl State {
         any
     }
 
+    /// Window origin offset including any vertical pan for the active caret
+    fn view_offset(&self, w: &Win) -> Point<i32, Logical> {
+        let off = geometry_offset(&w.top);
+        let pan = if self.shown == Some(w.id) && self.kb_wanted { self.kb_pan } else { 0 };
+        Point::from((off.x, off.y + pan))
+    }
+
+    /// Logical content height of a window (geometry height when set, else buffer height)
+    fn window_content_height(w: &Win) -> i32 {
+        let off = geometry_offset(&w.top);
+        with_states(w.top.wl_surface(), |st| {
+            if let Some(g) = st
+                .cached_state
+                .get::<smithay::wayland::shell::xdg::SurfaceCachedState>()
+                .current()
+                .geometry
+            {
+                if g.size.h > 0 {
+                    return g.size.h;
+                }
+            }
+            if let Some(px) = st.data_map.get::<Mutex<SurfacePixels>>() {
+                let px = px.lock().unwrap();
+                if px.h > 0 {
+                    let (_, ph) = surface_points(st, px.w, px.h, px.scale);
+                    return (ph.round() as i32 - off.y).max(0);
+                }
+            }
+            0
+        })
+    }
+
+    /// Keep the active text input's cursor rectangle visible when the window
+    /// is taller than the area left above the on-screen keyboard
+    fn update_kb_pan(&mut self, ti: &TextInputHandle) {
+        let next = if self.kb_wanted {
+            self.shown
+                .and_then(|id| self.wins.iter().find(|w| w.id == id))
+                .map(|w| {
+                    let off = geometry_offset(&w.top);
+                    let cursor = ti.cursor_rectangle().map(|r| (r.loc.y - off.y, r.size.h));
+                    cursor_pan_y(cursor, Self::window_content_height(w), self.size.1)
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if next != self.kb_pan {
+            self.kb_pan = next;
+            if let Some(w) = self.shown.and_then(|id| self.wins.iter_mut().find(|w| w.id == id)) {
+                w.dirty = true;
+            }
+        }
+    }
+
     /// text-input-v3 without an input method program: the shell's keyboard is
     /// the input method. Tell the app's text fields they have focus, and tell
     /// the shell when one of them wants text
@@ -1456,6 +1515,7 @@ impl State {
             self.kb_wanted = want;
             (self.ui)(ToUi::Keyboard(want));
         }
+        self.update_kb_pan(&ti);
     }
 
     fn key(&mut self, code: u32, shift: bool, t: u32) {
@@ -1706,6 +1766,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 ti_focus: None,
                 kb_wanted: false,
                 ti_field: None,
+                kb_pan: 0,
                 awaiting: None,
                 last_layout: Vec::new(),
             };
@@ -1756,6 +1817,20 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
         .ok()?;
     let socket = srx.recv().ok().flatten()?;
     Some(Handle { tx, taken, socket })
+}
+
+/// Vertical shift (in window points, >= 0) so an active text field's cursor
+/// stays inside the visible area `view_h` when the app window is taller than
+/// `view_h` (e.g. clamped by a minimum height above the on-screen keyboard)
+fn cursor_pan_y(cursor: Option<(i32, i32)>, win_h: i32, view_h: i32) -> i32 {
+    let Some((cy, ch)) = cursor else { return 0 };
+    let view_h = view_h.max(1);
+    let bottom = cy.saturating_add(ch.max(1)).saturating_add(16);
+    if bottom <= view_h {
+        return 0;
+    }
+    let max_pan = (win_h - view_h).max(0);
+    (bottom - view_h).clamp(0, max_pan)
 }
 
 #[cfg(test)]
@@ -1816,5 +1891,19 @@ mod tests {
         copy_rect(&src, 12, &mut dst, 2, Rect { x: 0, y: 0, w: 1, h: 1 }, false, false);
         assert_eq!(&dst[0..4], &[1, 2, 3, 4]);
         assert_eq!(&dst[4..16], &[9u8; 12]);
+    }
+
+    #[test]
+    fn cursor_pan_keeps_caret_above_keyboard() {
+        // cursor already visible inside the reduced view
+        assert_eq!(cursor_pan_y(Some((93, 34)), 480, 314), 0);
+        // no cursor rect reported
+        assert_eq!(cursor_pan_y(None, 480, 314), 0);
+        // window clamped to min-height 480 while view is 314: pan up to reveal caret
+        assert_eq!(cursor_pan_y(Some((400, 34)), 480, 314), 136);
+        // caret beyond win_h: clamp pan to win_h - view_h (no blank gap)
+        assert_eq!(cursor_pan_y(Some((535, 34)), 480, 314), 166);
+        // window already matches view_h: nothing extra to pan
+        assert_eq!(cursor_pan_y(Some((535, 34)), 314, 314), 0);
     }
 }
