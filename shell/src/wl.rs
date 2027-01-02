@@ -122,6 +122,8 @@ pub enum ToUi {
     /// The app moved to another field: is it one for plain letters (a
     /// password, a number, an address), where Japanese typing is off
     Field { latin: bool },
+    /// Cursor rectangle (x, y, w, h) in logical coords for the active text field
+    CursorRect(Option<(i32, i32, i32, i32)>),
     /// The app on screen wants the whole of it (a video in full screen), or
     /// not any more
     Full(bool),
@@ -424,6 +426,7 @@ struct State {
     ti_field: Option<(u32, ContentPurpose)>,
     /// vertical pan (points, >= 0) keeping an active text caret above the keyboard
     kb_pan: i32,
+    last_cursor_rect: Option<(i32, i32, i32, i32)>,
     /// the frame last handed to the shell: window, when, and whether the
     /// shell got anything to draw (frame callbacks wait for it)
     awaiting: Option<(u32, Instant, bool)>,
@@ -746,6 +749,12 @@ impl XdgShellHandler for State {
             self.grabbed.retain(|p| *p != surface);
             if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
                 w.dirty = true;
+                let parent = w.top.wl_surface().clone();
+                if let Some(k) = self.seat.get_keyboard() {
+                    if k.current_focus().as_ref() == Some(surface.wl_surface()) {
+                        k.set_focus(self, Some(parent), SERIAL_COUNTER.next_serial());
+                    }
+                }
             }
         }
     }
@@ -1657,6 +1666,15 @@ impl State {
             (self.ui)(ToUi::Keyboard(want));
         }
         self.update_kb_pan(&ti);
+        let rect = if want {
+            ti.cursor_rectangle().map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h))
+        } else {
+            None
+        };
+        if rect != self.last_cursor_rect {
+            self.last_cursor_rect = rect;
+            (self.ui)(ToUi::CursorRect(rect));
+        }
     }
 
     fn key(&mut self, code: u32, shift: bool, t: u32) {
@@ -1906,6 +1924,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 kb_wanted: false,
                 ti_field: None,
                 kb_pan: 0,
+                last_cursor_rect: None,
                 awaiting: None,
                 last_layout: Vec::new(),
             };

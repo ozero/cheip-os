@@ -98,6 +98,7 @@ fn main() {
             ToUi::Closed { id } => eprintln!("closed {id}"),
             ToUi::Keyboard(on) => eprintln!("keyboard {on}"),
             ToUi::Field { latin } => eprintln!("field, latin {latin}"),
+            ToUi::CursorRect(_) => {}
             ToUi::Full(on) => eprintln!("full screen {on}"),
             ToUi::Scene { id, layers } => {
             frames += 1;

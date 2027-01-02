@@ -338,12 +338,13 @@ pub fn start(ui: &AppWindow) {
         // and it reopened the keyboard over a page that kept a field focused.
         // A new touch also forgets the tap before it: a field focused by the
         // page while this finger is down must not borrow that old tap
-        let now = std::time::Instant::now();
         if kind == 0 {
             LAST_TAP.with(|t| t.set(None));
-        }
-        if TOUCH_TAP.with(|t| t.borrow_mut().touch(kind, x, y, now)) {
-            LAST_TAP.with(|t| t.set(Some(now)));
+            TAP.with(|t| t.borrow_mut().down(x, y));
+        } else if kind == 1 {
+            TAP.with(|t| t.borrow_mut().moved(x, y));
+        } else if kind == 2 && TAP.with(|t| t.borrow_mut().up(x, y)) {
+            LAST_TAP.with(|t| t.set(Some(std::time::Instant::now())));
             // a field that already had the focus before the tap (a terminal
             // like Console: its text input is on from the start): the tap
             // opens the keyboard (05/12)
@@ -351,7 +352,7 @@ pub fn start(ui: &AppWindow) {
                 let id = ui.global::<Shell>().get_app_id().to_lowercase();
                 ["console", "kgx", "terminal", "term"].iter().any(|t| id.contains(t))
             }).unwrap_or(false);
-            if KB_WANT.with(|k| k.get()) || term {
+            if term || (KB_WANT.with(|k| k.get()) && tap_hits_cursor(y as f32, KB_CURSOR.with(|c| c.get()))) {
                 if let Some(ui) = crate::controller::ui_handle() {
                     let g = ui.global::<Shell>();
                     if g.get_wl_app() && g.get_app_open() && !g.get_wl_kb() {
@@ -605,10 +606,16 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
         }
         ToUi::Keyboard(on) => {
             KB_WANT.with(|k| k.set(on));
-            let tapped = LAST_TAP.with(|t| t.get().map(|t| t.elapsed() < std::time::Duration::from_millis(3000)).unwrap_or(false));
+            if !on {
+                KB_CURSOR.with(|c| c.set(None));
+            }
+            let tapped = LAST_TAP.with(|t| t.get().map(|t| t.elapsed() < TAP_WINDOW).unwrap_or(false));
             if g.get_wl_app() && g.get_app_open() && (!on || tapped) {
                 g.set_wl_kb(on);
             }
+        }
+        ToUi::CursorRect(rect) => {
+            KB_CURSOR.with(|c| c.set(rect));
         }
         ToUi::Frame { id, buf } => {
             let shown = WL.with(|x| x.borrow().shown);
@@ -693,6 +700,9 @@ pub fn open(ui: &AppWindow, app: &str) {
     g.set_wl_has_frame(false);
     g.set_wl_status(if crate::bridge::first_start(app) { crate::i18n::tr("Getting it ready. Only the first time takes this long").into() } else { "Opening…".into() });
     g.set_wl_kb(false);
+    KB_WANT.with(|k| k.set(false));
+    KB_CURSOR.with(|c| c.set(None));
+    LAST_TAP.with(|t| t.set(None));
     let (win, socket) = WL.with(|w| {
         let w = w.borrow();
         (w.windows.get(app).copied(), w.handle.as_ref().map(|h| h.socket.clone()))
@@ -737,56 +747,67 @@ static PRELOAD: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(N
 /// The next browser start is a standby one (CHEIP_WEB_STANDBY)
 static BROWSER_STANDBY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A finger on an outside app: only a short, still touch is a tap. A scroll
-/// or a pinch moves the finger and must not open the keyboard over a field
-/// the page already had focused (the keyboard opened on every swipe on
-/// b.hatena.ne.jp, where a search field stays focused behind the page)
+/// Time after a tap during which an app enabling text-input may open the
+/// keyboard automatically. Short enough that a dialog opened by a menu tap
+/// focusing an entry on startup does not pop the keyboard unasked.
+const TAP_WINDOW: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// Maximum pointer travel (logical pixels) for a down->up gesture to count
+/// as a tap rather than a scroll or drag.
+const TAP_SLOP_PX: f32 = 12.0;
+
 #[derive(Default)]
-struct TouchTap {
-    start: Option<(f32, f32, std::time::Instant)>,
-    moved: bool,
+struct TapTracker {
+    start: Option<(f32, f32)>,
+    dragged: bool,
 }
 
-impl TouchTap {
-    /// A finger drifts a few pixels in a tap; scrolling goes far past this
-    const SLOP: f32 = 16.0;
-    const MAX_TIME: std::time::Duration = std::time::Duration::from_millis(700);
+impl TapTracker {
+    fn down(&mut self, x: f32, y: f32) {
+        self.start = Some((x, y));
+        self.dragged = false;
+    }
 
-    /// A touch event (0 down, 1 move, 2 up); true when it ends a tap
-    fn touch(&mut self, kind: i32, x: f32, y: f32, now: std::time::Instant) -> bool {
-        match kind {
-            0 => {
-                self.start = Some((x, y, now));
-                self.moved = false;
-                false
+    fn moved(&mut self, x: f32, y: f32) {
+        if let Some((sx, sy)) = self.start {
+            let (dx, dy) = (x - sx, y - sy);
+            if dx * dx + dy * dy > TAP_SLOP_PX * TAP_SLOP_PX {
+                self.dragged = true;
             }
-            1 => {
-                if let Some((sx, sy, _)) = self.start {
-                    if (x - sx).abs() > Self::SLOP || (y - sy).abs() > Self::SLOP {
-                        self.moved = true;
-                    }
-                }
-                false
-            }
-            2 => {
-                let tap = match self.start.take() {
-                    Some((_, _, t)) => !self.moved && now.saturating_duration_since(t) <= Self::MAX_TIME,
-                    None => false,
-                };
-                self.moved = false;
-                tap
-            }
-            _ => false,
         }
+    }
+
+    fn up(&mut self, x: f32, y: f32) -> bool {
+        self.moved(x, y);
+        let was_tap = self.start.take().is_some() && !self.dragged;
+        self.dragged = false;
+        was_tap
     }
 }
 
+/// Margin around the reported cursor rectangle's row (logical px) within
+/// which a tap re-opens a dismissed keyboard.
+const CURSOR_ROW_PAD_PX: f32 = 32.0;
+
+/// True when the app reported a non-empty cursor rectangle and the tap fell on
+/// or near that row. Rejects zero/placeholder rectangles (e.g. a dialog's
+/// hidden search entry) so tapping switches/buttons never pops the keyboard.
+fn tap_hits_cursor(y: f32, rect: Option<(i32, i32, i32, i32)>) -> bool {
+    let Some((_, ry, rw, rh)) = rect else { return false };
+    if rw <= 0 && rh <= 0 {
+        return false;
+    }
+    let y0 = ry as f32 - CURSOR_ROW_PAD_PX;
+    let y1 = (ry + rh.max(0)) as f32 + CURSOR_ROW_PAD_PX;
+    y >= y0 && y <= y1
+}
 thread_local! {
-    /// The last tap in an outside app (the keyboard may open after it)
+    /// The last genuine tap (not a scroll/drag) in an outside app
     static LAST_TAP: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static TAP: std::cell::RefCell<TapTracker> = std::cell::RefCell::new(TapTracker::default());
     // what the app's text input asks for right now (keyboard or not)
     static KB_WANT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static TOUCH_TAP: RefCell<TouchTap> = RefCell::new(TouchTap::default());
+    static KB_CURSOR: std::cell::Cell<Option<(i32, i32, i32, i32)>> = const { std::cell::Cell::new(None) };
 }
 
 /// The screen is off (locked): nothing new starts
@@ -1400,6 +1421,9 @@ fn put_away(ui: &AppWindow) {
     WL.with(|w| w.borrow_mut().shown = None);
     send(ToWl::Show(None));
     g.set_wl_kb(false);
+    KB_WANT.with(|k| k.set(false));
+    KB_CURSOR.with(|c| c.set(None));
+    LAST_TAP.with(|t| t.set(None));
     g.set_wl_has_frame(false);
     g.set_wl_frame(Image::default());
     for t in gpu::clear() {
@@ -1942,40 +1966,37 @@ pub fn standby() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::TouchTap;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn tap_is_short_and_still() {
-        let mut t = TouchTap::default();
-        let n = Instant::now();
-        assert!(!t.touch(0, 100.0, 100.0, n));
-        assert!(!t.touch(1, 104.0, 103.0, n + Duration::from_millis(50)));
-        assert!(t.touch(2, 104.0, 103.0, n + Duration::from_millis(120)));
-        assert!(!t.touch(2, 104.0, 103.0, n + Duration::from_millis(150)));
-    }
-
-    #[test]
-    fn scroll_does_not_count_as_tap() {
-        let mut t = TouchTap::default();
-        let n = Instant::now();
-        assert!(!t.touch(0, 180.0, 450.0, n));
-        assert!(!t.touch(1, 180.0, 400.0, n + Duration::from_millis(40)));
-        assert!(!t.touch(2, 180.0, 210.0, n + Duration::from_millis(200)));
-    }
-
-    #[test]
-    fn long_press_does_not_count_as_tap() {
-        let mut t = TouchTap::default();
-        let n = Instant::now();
-        assert!(!t.touch(0, 100.0, 100.0, n));
-        assert!(!t.touch(2, 100.0, 100.0, n + Duration::from_millis(900)));
-    }
-}
-#[cfg(test)]
 mod finger_tests {
     use super::*;
+
+    #[test]
+    fn tap_hits_cursor_rejects_empty_and_far_taps() {
+        assert!(!tap_hits_cursor(344.0, None));
+        assert!(!tap_hits_cursor(0.0, Some((0, 0, 0, 0))));
+        assert!(!tap_hits_cursor(344.0, Some((78, 36, 0, 34))));
+        assert!(tap_hits_cursor(50.0, Some((78, 36, 0, 34))));
+        assert!(tap_hits_cursor(95.0, Some((78, 36, 0, 34))));
+    }
+
+    #[test]
+    fn tap_tracker_rejects_scrolls_and_orphan_ups() {
+        let mut t = TapTracker::default();
+        assert!(!t.up(10.0, 10.0));
+        // small finger wobble is still a tap
+        t.down(100.0, 200.0);
+        t.moved(105.0, 204.0);
+        assert!(t.up(106.0, 205.0));
+        // scrolling past slop is not a tap, even if it returns near start
+        t.down(100.0, 500.0);
+        t.moved(100.0, 440.0);
+        assert!(!t.up(100.0, 500.0));
+        // large jump reported only at up is not a tap
+        t.down(50.0, 50.0);
+        assert!(!t.up(50.0, 80.0));
+        // next tap starts clean
+        t.down(20.0, 20.0);
+        assert!(t.up(20.0, 20.0));
+    }
 
     #[test]
     fn a_finger_that_stays_is_not_a_new_touch() {
