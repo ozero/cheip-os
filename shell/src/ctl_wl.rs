@@ -1126,9 +1126,14 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
         }
     } else if GPU_IMPORT.load(Ordering::Relaxed) {
         // Linux apps (GTK 4) draw with GL like the browser does: scrolling,
-        // menus and animations on the GPU instead of the 1.2 GHz CPU, the
-        // buffers handed over without a copy. No Vulkan on the Adreno 305
-        c.env("GDK_DISABLE", "vulkan").env("GSK_RENDERER", "gl").env("CHEIP_WL_GPU", "1");
+        // menus and animations on the GPU with zero-copy dmabufs. Keep the
+        // GPU texture cache short and skip mipmaps so scrolled feeds stay
+        // within tight graphics memory / carveout limits on 1 GB phones.
+        c.env("GDK_DISABLE", "vulkan")
+            .env("GSK_RENDERER", "gl")
+            .env("CHEIP_WL_GPU", "1")
+            .env("GSK_CACHE_TIMEOUT", "2")
+            .env("GSK_GPU_DISABLE", "mipmap");
     } else {
         c.env("GSK_RENDERER", "cairo").env("GDK_DISABLE", "gl,vulkan");
     }

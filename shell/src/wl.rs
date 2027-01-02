@@ -43,7 +43,7 @@ use smithay::input::keyboard::{FilterResult, XkbConfig};
 use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
-use smithay::reexports::calloop::{channel, generic::Generic, EventLoop, Interest, PostAction};
+use smithay::reexports::calloop::{channel, generic::Generic, EventLoop, Interest, LoopHandle, PostAction};
 use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::ContentPurpose;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
@@ -181,6 +181,71 @@ struct SurfaceDma {
     dma: Dmabuf,
     fresh: bool,
     scale: i32,
+}
+
+/// A newly committed dmabuf waiting on its GPU write fence via calloop
+struct PendingDma {
+    gen: u64,
+    dma: SurfaceDma,
+}
+
+/// Export the write fence of a dma-buf as a sync_file fd if still busy.
+/// Returns None when already signaled, on error, or when unsupported.
+fn export_dmabuf_fence(d: &Dmabuf) -> Option<OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    #[repr(C)]
+    struct DmaBufExportSyncFile {
+        flags: u32,
+        fd: i32,
+    }
+    // _IOWR('b', 2, struct dma_buf_export_sync_file)
+    const IOCTL: libc::c_ulong = 0xc008_6202;
+    let raw = d.handles().next()?.as_raw_fd();
+    let mut req = DmaBufExportSyncFile { flags: 1, fd: -1 }; // DMA_BUF_SYNC_READ (waits for writers)
+    let r = unsafe { libc::ioctl(raw, IOCTL as _, &mut req) };
+    if r != 0 || req.fd < 0 {
+        return None;
+    }
+    let mut pfd = libc::pollfd { fd: req.fd, events: libc::POLLIN, revents: 0 };
+    let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
+    if ready != 0 {
+        unsafe { libc::close(req.fd) };
+        return None;
+    }
+    Some(unsafe { OwnedFd::from_raw_fd(req.fd) })
+}
+
+/// Promote a pending dmabuf whose fence generation still matches `gen` into
+/// the surface's active `SurfaceDma` slot. Returns true if promoted.
+fn promote_pending_dma(surface: &WlSurface, gen: u64) -> bool {
+    with_states(surface, |states| {
+        let Some(pslot) = states.data_map.get::<Mutex<Option<PendingDma>>>() else { return false };
+        let mut pslot = pslot.lock().unwrap();
+        if !pslot.as_ref().is_some_and(|p| p.gen == gen) {
+            return false;
+        }
+        let pd = pslot.take().unwrap();
+        let slot = states.data_map.get_or_insert_threadsafe(|| Mutex::new(None::<SurfaceDma>));
+        let mut slot = slot.lock().unwrap();
+        if let Some(old) = slot.take() {
+            if old.fresh {
+                old.buf.release();
+            }
+        }
+        *slot = Some(pd.dma);
+        if let Some(px) = states.data_map.get::<Mutex<SurfacePixels>>() {
+            px.lock().unwrap().w = 0;
+        }
+        true
+    })
+}
+
+fn drop_pending_dma(states: &smithay::wayland::compositor::SurfaceData) {
+    if let Some(pslot) = states.data_map.get::<Mutex<Option<PendingDma>>>() {
+        if let Some(old) = pslot.lock().unwrap().take() {
+            old.dma.buf.release();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -331,6 +396,8 @@ struct State {
     _text_input: TextInputManagerState,
     _viewporter: ViewporterState,
     _idle_inhibit: IdleInhibitManagerState,
+    loop_handle: LoopHandle<'static, State>,
+    next_fence_gen: u64,
     /// the surfaces that ask for the screen to stay on (idle-inhibit)
     awake: Vec<WlSurface>,
     /// text-input: instances told about the focus, keyboard asked for
@@ -351,8 +418,6 @@ struct State {
 #[derive(Default)]
 struct ClientState {
     compositor_state: CompositorClientState,
-    /// the browser (Cheip Web), known from the socket's peer when it connects
-    browser: bool,
     /// the browser with "Faster pages" on, read once when it connects
     lowres: bool,
 }
@@ -385,7 +450,7 @@ impl CompositorHandler for State {
         }
     }
     fn commit(&mut self, surface: &WlSurface) {
-        self.commits += 1;
+        let mut deferred_fence: Option<(u64, OwnedFd)> = None;
         // Copy the new buffer out of the client's memory at once and give it
         // back: the app can draw the next frame into it meanwhile
         with_states(surface, |states| {
@@ -408,7 +473,25 @@ impl CompositorHandler for State {
                 let mut px = px.lock().unwrap();
                 if let Ok(dma) = get_dmabuf(&buf) {
                     if GPU.load(Ordering::Relaxed) {
-                        // zero copy: the shell samples the buffer itself
+                        // zero copy: wait asynchronously for the client's GPU
+                        // write fence before sampling so we never read a
+                        // half-rendered frame or stall the compositor thread
+                        if let Some(sfd) = export_dmabuf_fence(dma) {
+                            self.next_fence_gen += 1;
+                            let gen = self.next_fence_gen;
+                            let pslot = states.data_map.get_or_insert_threadsafe(|| Mutex::new(None::<PendingDma>));
+                            let mut pslot = pslot.lock().unwrap();
+                            if let Some(old) = pslot.take() {
+                                old.dma.buf.release();
+                            }
+                            *pslot = Some(PendingDma {
+                                gen,
+                                dma: SurfaceDma { buf: buf.clone(), dma: dma.clone(), fresh: true, scale },
+                            });
+                            deferred_fence = Some((gen, sfd));
+                            return;
+                        }
+                        drop_pending_dma(states);
                         let slot = states.data_map.get_or_insert_threadsafe(|| Mutex::new(None::<SurfaceDma>));
                         let mut slot = slot.lock().unwrap();
                         if let Some(old) = slot.take() {
@@ -422,6 +505,7 @@ impl CompositorHandler for State {
                     }
                     copy_dmabuf(dma, &mut px, scale);
                 }
+                drop_pending_dma(states);
                 if let Some(slot) = states.data_map.get::<Mutex<Option<SurfaceDma>>>() {
                     if let Some(old) = slot.lock().unwrap().take() {
                         if old.fresh {
@@ -480,6 +564,7 @@ impl CompositorHandler for State {
                 });
                 buf.release();
             } else if let Some(BufferAssignment::Removed) = attrs.buffer.take() {
+                drop_pending_dma(states);
                 if let Some(px) = states.data_map.get::<Mutex<SurfacePixels>>() {
                     let mut px = px.lock().unwrap();
                     px.w = 0;
@@ -487,6 +572,29 @@ impl CompositorHandler for State {
                 }
             }
         });
+        if let Some((gen, sync_fd)) = deferred_fence {
+            let surf = surface.clone();
+            let inserted = self.loop_handle.insert_source(
+                Generic::new(sync_fd, Interest::READ, smithay::reexports::calloop::Mode::Level),
+                move |_, _, state| {
+                    if promote_pending_dma(&surf, gen) {
+                        state.mark_dirty(&surf);
+                    }
+                    Ok(PostAction::Remove)
+                },
+            );
+            if inserted.is_err() && promote_pending_dma(surface, gen) {
+                self.mark_dirty(surface);
+            }
+            return;
+        }
+        self.mark_dirty(surface);
+    }
+}
+
+impl State {
+    fn mark_dirty(&mut self, surface: &WlSurface) {
+        self.commits += 1;
         // Mark the window this surface belongs to
         let mut root = surface.clone();
         while let Some(p) = get_parent(&root) {
@@ -1656,14 +1764,11 @@ fn peer_is_browser(stream: &std::os::unix::net::UnixStream) -> bool {
 }
 
 /// linux-dmabuf for the apps. Mesa's EGL on Wayland finds the GPU through
-/// wl_drm or through linux-dmabuf v4 feedback (main device); we have
-/// neither on v3, so GL apps fell back to software GL drawing into wl_shm.
-/// The browser with "Faster scrolling (GPU)" on gets v4 with the render
-/// node, so GTK and WebKit draw with the GPU into buffers the shell shows
-/// without a copy. Every other app (Linux apps, Cheip Bridge) keeps v3
-/// exactly as before: the Adreno has 64 MB of graphics memory in all, and a
-/// GL app nobody tuned for that could starve the shell's own drawing.
-/// CHEIP_WL_DMABUF_V4=0 turns v4 off for the browser too
+/// wl_drm or through linux-dmabuf v4 feedback (main device); on v3 alone,
+/// GL apps fall back to software GL (llvmpipe) drawing into wl_shm. Offer v4
+/// feedback with the render node to all clients so GTK 4 apps use hardware
+/// GL directly into zero-copy dmabufs (gated by async write-fence waiting on
+/// commit). CHEIP_WL_DMABUF_V4=0 disables v4 feedback.
 fn dmabuf_globals(dh: &DisplayHandle, dmabuf: &mut DmabufState, formats: Vec<Format>) -> DmabufGlobal {
     let v4_ok = std::env::var("CHEIP_WL_DMABUF_V4").map(|v| v != "0").unwrap_or(true);
     let feedback = if v4_ok {
@@ -1674,10 +1779,7 @@ fn dmabuf_globals(dh: &DisplayHandle, dmabuf: &mut DmabufState, formats: Vec<For
     let Some(feedback) = feedback else {
         return dmabuf.create_global::<State>(dh, formats);
     };
-    let v4 = dmabuf.create_global_with_filter_and_default_feedback::<State, _>(dh, &feedback, |c| client_is_browser(c));
-    // (the handle is only an id: the global stays as long as the display)
-    let _ = dmabuf.create_global_with_filter::<State, _>(dh, formats, |c| !client_is_browser(c));
-    v4
+    dmabuf.create_global_with_default_feedback::<State>(dh, &feedback)
 }
 
 /// Start the compositor thread. `ui` is called on that thread with every
@@ -1725,6 +1827,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 .map(|code| Format { code, modifier: Modifier::Linear })
                 .collect();
             let dmabuf_global = Some(dmabuf_globals(&dh, &mut dmabuf, formats));
+            let lh = event_loop.handle();
             let mut state = State {
                 dmabuf,
                 _dmabuf_global: dmabuf_global,
@@ -1761,6 +1864,8 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 _text_input: TextInputManagerState::new::<State>(&dh),
                 _viewporter: ViewporterState::new::<State>(&dh),
                 _idle_inhibit: IdleInhibitManagerState::new::<State>(&dh),
+                loop_handle: lh.clone(),
+                next_fence_gen: 0,
                 awake: Vec::new(),
                 ti_seen: 0,
                 ti_focus: None,
@@ -1779,11 +1884,10 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 }
             };
             let _ = stx.send(Some(source.socket_name().to_string_lossy().into_owned()));
-            let lh = event_loop.handle();
             let mut dh2 = dh.clone();
             let _ = lh.insert_source(source, move |stream, _, _| {
                 let browser = peer_is_browser(&stream);
-                let _ = dh2.insert_client(stream, Arc::new(ClientState { browser, lowres: browser && web_lowres(), ..Default::default() }));
+                let _ = dh2.insert_client(stream, Arc::new(ClientState { lowres: browser && web_lowres(), ..Default::default() }));
             });
             let _ = lh.insert_source(Generic::new(display, Interest::READ, smithay::reexports::calloop::Mode::Level), |_, d, state| {
                 unsafe {
