@@ -1397,12 +1397,11 @@ impl State {
         Some(touched_surface(w.top.wl_surface(), Point::from((-off.x, -off.y)), x, y))
     }
 
-    /// The moves of a pinch go out one step at a time: the next one when the
-    /// app has drawn the one before (or has had twice its usual time, for
-    /// a step that changed nothing on screen). Zooming a page without a GPU draws all of it again: at 100
-    /// steps a second they queued up, the page froze for a second and then
-    /// jumped to the end. Only the newest place of each finger matters, so
-    /// nothing is lost
+    /// Coalesced touch moves go out one step at a time: the next one when the
+    /// app has drawn the one before (or after a backoff timeout when it is
+    /// stalled). At 100 events/s, unthrottled single- or multi-finger moves
+    /// overflow the compositor's client socket buffer when an app briefly
+    /// blocks. Only the newest place of each finger matters.
     fn flush_moves(&mut self, now: bool) {
         let drawn = self.commits != self.moves_commits;
         let since = self.moves_at.elapsed();
@@ -1410,7 +1409,9 @@ impl State {
             return;
         }
         if drawn && !now {
-            self.moves_wait = (since * 2).clamp(Duration::from_millis(16), Duration::from_millis(400));
+            self.moves_wait = (since * 2).clamp(Duration::from_millis(16), Duration::from_millis(100));
+        } else if !now {
+            self.moves_wait = (self.moves_wait * 2).clamp(Duration::from_millis(16), Duration::from_millis(400));
         }
         let Some(touch) = self.seat.get_touch() else { return };
         for (slot, x, y, t) in std::mem::take(&mut self.moves) {
@@ -1440,7 +1441,7 @@ impl State {
                 let k = self.wins.iter().find(|w| w.id == id).map_or(1.0, |w| SCALE as f64 / px_per_point(w.top.wl_surface()) as f64);
                 let (x, y) = (x * k, y * k);
                 let loc: Point<f64, Logical> = (x, y).into();
-                if kind == 1 && self.touch_focus.len() > 1 {
+                if kind == 1 {
                     self.moves.retain(|m| m.0 != slot);
                     self.moves.push((slot, x, y, t));
                     return;
