@@ -386,9 +386,9 @@ msgstr "Parar"
 msgid "Snooze"
 msgstr "Soneca"
 
-#: shell/ui/data.slint:632 shell/src/ctl_comm.rs:1106
+#: shell/ui/data.slint:632 apps/fedi/ui/app.slint:672 apps/fedi/ui/app.slint:1009
 msgid "Home"
-msgstr ""
+msgstr "Início"
 
 #: shell/ui/data.slint:633 shell/src/ctl_comm.rs:1107
 msgid "Work"
@@ -766,7 +766,7 @@ msgstr "Escreva aqui"
 msgid "Search in "
 msgstr "Buscar em "
 
-#: shell/ui/mail.slint:241
+#: shell/ui/mail.slint:241 apps/fedi/src/ui.rs:430 apps/fedi/src/ui.rs:747
 msgid "Loading..."
 msgstr "Carregando..."
 
@@ -842,63 +842,63 @@ msgstr "O que o phone está fazendo, atualizado a cada poucos segundos"
 msgid "Cheip OS"
 msgstr "Cheip OS"
 
-#: shell/ui/main.slint:848
+#: shell/ui/main.slint:849
 msgid "Write an answer"
 msgstr "Escreva uma resposta"
 
-#: shell/ui/main.slint:1058
+#: shell/ui/main.slint:1059
 msgid "Power off"
 msgstr "Desligar"
 
-#: shell/ui/main.slint:1059 shell/ui/screens.slint:2414
+#: shell/ui/main.slint:1060 shell/ui/screens.slint:2414
 msgid "Restart"
 msgstr "Reiniciar"
 
-#: shell/ui/main.slint:1060
+#: shell/ui/main.slint:1061
 msgid "Lock"
 msgstr "Bloquear"
 
-#: shell/ui/main.slint:1061
+#: shell/ui/main.slint:1062
 msgid "Screenshot"
 msgstr "Captura de tela"
 
-#: shell/ui/main.slint:1088
+#: shell/ui/main.slint:1089
 msgid "Restarting"
 msgstr "Reiniciando"
 
-#: shell/ui/main.slint:1088
+#: shell/ui/main.slint:1089
 msgid "Powering off"
 msgstr "Desligando"
 
-#: shell/ui/main.slint:1107 shell/ui/screens.slint:2404 shell/ui/settings.slint:528
+#: shell/ui/main.slint:1108 shell/ui/screens.slint:2404 shell/ui/settings.slint:528
 msgid "Cheip OS "
 msgstr "Cheip OS "
 
-#: shell/ui/main.slint:1107
+#: shell/ui/main.slint:1108
 msgid " is ready"
 msgstr " está pronto"
 
-#: shell/ui/main.slint:1112
+#: shell/ui/main.slint:1113
 msgid "Restart the tablet to finish the update. Your apps and data stay as they are."
 msgstr "Reinicie o tablet para concluir a atualização. Seus apps e dados continuam como estão."
 
-#: shell/ui/main.slint:1112
+#: shell/ui/main.slint:1113
 msgid "Restart the phone to finish the update. Your apps and data stay as they are."
 msgstr "Reinicie o phone para concluir a atualização. Seus apps e dados continuam como estão."
 
-#: shell/ui/main.slint:1117
+#: shell/ui/main.slint:1118
 msgid "Later"
 msgstr "Depois"
 
-#: shell/ui/main.slint:1118 shell/ui/settings.slint:993
+#: shell/ui/main.slint:1119 shell/ui/settings.slint:993
 msgid "Restart now"
 msgstr "Reiniciar agora"
 
-#: shell/ui/main.slint:1140 shell/ui/screens.slint:1011
+#: shell/ui/main.slint:1141 shell/ui/screens.slint:1011
 msgid "Charging · "
 msgstr "Carregando · "
 
-#: shell/ui/main.slint:1140 shell/ui/screens.slint:752 shell/ui/screens.slint:1011
+#: shell/ui/main.slint:1141 shell/ui/screens.slint:752 shell/ui/screens.slint:1011
 msgid "Charging"
 msgstr "Carregando"
 
@@ -1662,9 +1662,9 @@ msgstr ""
 msgid "Email or username"
 msgstr ""
 
-#: shell/ui/settings.slint:380
+#: shell/ui/settings.slint:380 apps/fedi/ui/app.slint:578
 msgid "Server address"
-msgstr ""
+msgstr "Endereço do servidor"
 
 #: shell/ui/settings.slint:398 shell/src/ctl_settings.rs:923
 msgid "Change password"
@@ -2746,7 +2746,7 @@ msgstr "O Clima usa o GPS para descobrir onde você está. Você pode desativá-
 msgid "Turn on"
 msgstr "Ativar"
 
-#: shell/ui/webchrome.slint:38 shell/ui/webchrome.slint:107
+#: shell/ui/webchrome.slint:38 shell/ui/webchrome.slint:107 apps/fedi/ui/app.slint:962
 msgid "Loading…"
 msgstr "Carregando…"
 
@@ -2854,7 +2854,7 @@ msgstr "Recomeçar"
 msgid "Continue"
 msgstr "Continuar"
 
-#: apps/novagram/ui/app.slint:367
+#: apps/novagram/ui/app.slint:367 apps/fedi/ui/app.slint:1351
 msgid "Sending…"
 msgstr "Enviando…"
 
@@ -3046,7 +3046,7 @@ msgstr "Meu perfil e foto"
 msgid "Refresh chats"
 msgstr "Atualizar conversas"
 
-#: apps/novagram/ui/app.slint:1272
+#: apps/novagram/ui/app.slint:1272 apps/fedi/ui/app.slint:855
 msgid "Sign out"
 msgstr "Sair"
 
@@ -3301,6 +3301,110 @@ msgstr "Este arquivo tem alterações não salvas."
 #: apps/code/ui/app.slint:599
 msgid "Discard"
 msgstr "Descartar"
+
+#: apps/fedi/ui/app.slint:360
+msgid "boosted"
+msgstr "impulsionou"
+
+#: apps/fedi/ui/app.slint:412
+msgid "Video / GIF"
+msgstr "Vídeo / GIF"
+
+#: apps/fedi/ui/app.slint:412
+msgid "Loading image…"
+msgstr "Carregando imagem…"
+
+#: apps/fedi/ui/app.slint:425
+msgid "Open or download full file"
+msgstr "Abrir ou baixar arquivo completo"
+
+#: apps/fedi/ui/app.slint:425
+msgid "Download full size"
+msgstr "Baixar tamanho original"
+
+#: apps/fedi/ui/app.slint:445
+msgid "Links (tap to open, hold to copy)"
+msgstr "Links (toque para abrir, segure para copiar)"
+
+#: apps/fedi/ui/app.slint:459
+msgid "Open in browser"
+msgstr "Abrir no navegador"
+
+#: apps/fedi/ui/app.slint:566 shell/src/controller.rs:167
+msgid "Fedi"
+msgstr "Fedi"
+
+#: apps/fedi/ui/app.slint:572
+msgid "A light Mastodon client built for small screens."
+msgstr "Um cliente Mastodon leve feito para telas pequenas."
+
+#: apps/fedi/ui/app.slint:608
+msgid "Opening browser…"
+msgstr "Abrindo navegador…"
+
+#: apps/fedi/ui/app.slint:608
+msgid "Sign in with browser"
+msgstr "Entrar com o navegador"
+
+#: apps/fedi/ui/app.slint:618
+msgid "Or paste an access token:"
+msgstr "Ou cole um token de acesso:"
+
+#: apps/fedi/ui/app.slint:642
+msgid "Use"
+msgstr "Usar"
+
+#: apps/fedi/ui/app.slint:672 apps/fedi/ui/app.slint:1010
+msgid "Local"
+msgstr "Local"
+
+#: apps/fedi/ui/app.slint:672 apps/fedi/ui/app.slint:1011
+msgid "Federated"
+msgstr "Federada"
+
+#: apps/fedi/ui/app.slint:672 apps/fedi/ui/app.slint:1012
+msgid "Alert"
+msgstr "Alertas"
+
+#: apps/fedi/ui/app.slint:672 apps/fedi/ui/app.slint:1013 apps/fedi/ui/app.slint:1086
+msgid "Profile"
+msgstr "Perfil"
+
+#: apps/fedi/ui/app.slint:874 apps/fedi/ui/app.slint:1150
+msgid "posts"
+msgstr "publicações"
+
+#: apps/fedi/ui/app.slint:879 apps/fedi/ui/app.slint:1154
+msgid "following"
+msgstr "seguindo"
+
+#: apps/fedi/ui/app.slint:884 apps/fedi/ui/app.slint:1158
+msgid "followers"
+msgstr "seguidores"
+
+#: apps/fedi/ui/app.slint:962 apps/fedi/ui/app.slint:988 apps/fedi/ui/app.slint:1232
+msgid "Load more"
+msgstr "Carregar mais"
+
+#: apps/fedi/ui/app.slint:1258
+msgid "Select a post"
+msgstr "Selecione uma publicação"
+
+#: apps/fedi/ui/app.slint:1301
+msgid "Reply to"
+msgstr "Responder a"
+
+#: apps/fedi/ui/app.slint:1301
+msgid "New post"
+msgstr "Nova publicação"
+
+#: apps/fedi/ui/app.slint:1326
+msgid "Content warning (optional)"
+msgstr "Aviso de conteúdo (opcional)"
+
+#: apps/fedi/ui/app.slint:1351
+msgid "Post"
+msgstr "Publicar"
 
 #: shell/src/calendar.rs
 msgid "January"
@@ -3586,73 +3690,89 @@ msgstr "Salvo"
 msgid "A copy is in Downloads"
 msgstr "Há uma cópia em Downloads"
 
-#: apps/fedi/src/ui.rs:173
+#: apps/fedi/src/ui.rs:185
 msgid "mentioned you"
-msgstr ""
+msgstr "mencionou você"
 
-#: apps/fedi/src/ui.rs:174
+#: apps/fedi/src/ui.rs:186
 msgid "favourited your post"
-msgstr ""
+msgstr "favoritou sua publicação"
 
-#: apps/fedi/src/ui.rs:175
+#: apps/fedi/src/ui.rs:187
 msgid "boosted your post"
-msgstr ""
+msgstr "impulsionou sua publicação"
 
-#: apps/fedi/src/ui.rs:176
+#: apps/fedi/src/ui.rs:188
 msgid "followed you"
-msgstr ""
+msgstr "começou a seguir você"
 
-#: apps/fedi/src/ui.rs:177
+#: apps/fedi/src/ui.rs:189
 msgid "poll ended"
-msgstr ""
+msgstr "enquete encerrada"
 
-#: apps/fedi/src/ui.rs:178
+#: apps/fedi/src/ui.rs:190
 msgid "edited a post"
-msgstr ""
+msgstr "editou uma publicação"
 
-#: apps/fedi/src/ui.rs:345 apps/fedi/src/ui.rs:559 apps/fedi/src/ui.rs:602
+#: apps/fedi/src/ui.rs:406 apps/fedi/src/ui.rs:728 apps/fedi/src/ui.rs:801
 msgid "Network permission is off for Fedi"
-msgstr ""
+msgstr "A permissão de rede está desativada para o Fedi"
 
-#: apps/fedi/src/ui.rs:587
+#: apps/fedi/src/ui.rs:462 apps/fedi/src/ui.rs:597 apps/fedi/src/ui.rs:841
+msgid "Reached post limit"
+msgstr "Limite de publicações atingido"
+
+#: apps/fedi/src/ui.rs:464 apps/fedi/src/ui.rs:599 apps/fedi/src/ui.rs:843
+msgid "No older posts"
+msgstr "Não há publicações mais antigas"
+
+#: apps/fedi/src/ui.rs:545
+msgid "Reached notification limit"
+msgstr "Limite de notificações atingido"
+
+#: apps/fedi/src/ui.rs:547
+msgid "No older notifications"
+msgstr "Não há notificações mais antigas"
+
+#: apps/fedi/src/ui.rs:962
 msgid "Continue sign-in in the browser"
-msgstr ""
+msgstr "Continue o acesso no navegador"
 
-#: apps/fedi/src/ui.rs:614
+#: apps/fedi/src/ui.rs:989
 msgid "Paste an access token first"
-msgstr ""
+msgstr "Cole um token de acesso primeiro"
 
-#: apps/fedi/src/ui.rs:667
+#: apps/fedi/src/ui.rs:1056
 msgid "Sign-in session expired. Please try again"
-msgstr ""
+msgstr "Sessão de acesso expirada. Tente novamente"
 
-#: apps/fedi/src/ui.rs:693
+#: apps/fedi/src/ui.rs:1093
 msgid "Signed in"
-msgstr ""
+msgstr "Sessão iniciada"
 
-#: apps/fedi/src/ui.rs:824
+#: apps/fedi/src/ui.rs:1243
 msgid "Link copied"
-msgstr ""
+msgstr "Link copiado"
 
-#: apps/fedi/src/ui.rs:837 shell/src/controller.rs:2722 shell/src/ctl_browser.rs:231
+#: apps/fedi/src/ui.rs:1256 shell/src/controller.rs:2722 shell/src/ctl_browser.rs:231
 msgid "Downloading…"
 msgstr "Baixando…"
 
-#: apps/fedi/src/ui.rs:846
+#: apps/fedi/src/ui.rs:1265
 msgid "Saved to Downloads"
-msgstr ""
+msgstr "Salvo em Downloads"
 
-#: apps/fedi/src/ui.rs:878
+#: apps/fedi/src/ui.rs:1297
 msgid "Write something first"
-msgstr ""
+msgstr "Escreva algo primeiro"
 
-#: apps/fedi/src/ui.rs:887 apps/fedi/src/ui.rs:906
+#: apps/fedi/src/ui.rs:1306 apps/fedi/src/ui.rs:1325
 msgid "Posted"
-msgstr ""
+msgstr "Publicado"
 
-#: apps/fedi/src/ui.rs:932
+#: apps/fedi/src/ui.rs:1351
 msgid "Signed out"
-msgstr ""
+msgstr "Sessão encerrada"
 
 #: apps/maps/src/ui.rs:583
 msgid "Waiting for your position: turn on the location and step outside"
@@ -4429,10 +4549,6 @@ msgstr "Calculadora"
 #: shell/src/controller.rs:165
 msgid "Maps"
 msgstr "Mapas"
-
-#: shell/src/controller.rs:167
-msgid "Fedi"
-msgstr ""
 
 #: shell/src/controller.rs:168
 msgid "Remote"
