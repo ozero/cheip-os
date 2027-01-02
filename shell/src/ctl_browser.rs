@@ -172,14 +172,18 @@ pub fn connect() {
                     }
                 });
             }
-            // a link with a custom app scheme (e.g. tuba:// OAuth callback):
-            // bring the owning Linux app back and pass it the URI
+            // a link with a custom app scheme (e.g. tuba:// or cheip-fedi:// OAuth callback):
+            // route built-in system apps directly, otherwise hand to the curated Linux app
             if let Some(ext) = v.get("external_uri").cloned() {
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = controller::ui_handle() else { return };
                     let uri = ext.get("uri").and_then(|x| x.as_str()).unwrap_or("");
                     let desktop_id = ext.get("desktop_id").and_then(|x| x.as_str()).unwrap_or("");
-                    crate::ctl_wl::open_external_uri(&ui, uri, desktop_id);
+                    if desktop_id.eq_ignore_ascii_case("org.cheipos.fedi") {
+                        crate::ctl_fedi::on_oauth_callback(&ui, uri);
+                    } else {
+                        crate::ctl_wl::open_external_uri(&ui, uri, desktop_id);
+                    }
                 });
             }
             // a site wants files (upload): the Cheip OS picker, the answer

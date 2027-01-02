@@ -1,0 +1,989 @@
+// Fedi: ultra-lightweight responsive Mastodon / ActivityPub client for Cheip OS.
+// Fixed-height timeline rows, detail modal with horizontal swipe-to-close + close button,
+// extracted links (tap to open, hold/button to copy), 32px avatars, resized attachments.
+import { Theme } from "../../../shell/ui/theme.slint";
+import { Icons } from "../../../shell/ui/icons.slint";
+import { ListView } from "std-widgets.slint";
+
+component Ic inherits Path {
+    in property <string> d;
+    in property <color> tint: Theme.on-surface;
+    in property <length> size: 22px;
+    width: self.size; height: self.size;
+    commands: self.d;
+    viewbox-x: 0; viewbox-y: -960; viewbox-width: 960; viewbox-height: 960;
+    fill: self.tint;
+}
+
+component Avatar inherits Rectangle {
+    in property <image> img;
+    in property <bool> has-img;
+    in property <string> initials;
+    in property <length> sz: 32px;
+    width: self.sz; height: self.sz;
+    border-radius: self.sz / 2;
+    clip: true;
+    background: Theme.primary-container;
+    if root.has-img: Image {
+        width: parent.width; height: parent.height;
+        source: root.img;
+        image-fit: cover;
+    }
+    if !root.has-img: Text {
+        width: parent.width; height: parent.height;
+        horizontal-alignment: center; vertical-alignment: center;
+        text: root.initials;
+        color: Theme.on-primary-container;
+        font-family: Theme.display;
+        font-size: self.height * 0.44;
+        font-weight: 700;
+    }
+}
+
+export struct FediLink {
+    label: string,
+    url: string,
+}
+
+export struct FediMedia {
+    id: string,
+    url: string,
+    alt: string,
+    is-video: bool,
+    has-image: bool,
+    image: image,
+}
+
+export struct FediRow {
+    id: string,
+    entry-id: string,
+    author: string,
+    acct: string,
+    booster: string,
+    preview: string,
+    time: string,
+    badges: string,
+    initials: string,
+    avatar: image,
+    has-avatar: bool,
+    favourited: bool,
+    reblogged: bool,
+}
+
+export struct FediNotif {
+    id: string,
+    post-id: string,
+    actor: string,
+    kind-label: string,
+    preview: string,
+    time: string,
+    initials: string,
+    avatar: image,
+    has-avatar: bool,
+}
+
+export struct FediDetail {
+    id: string,
+    url: string,
+    author: string,
+    acct: string,
+    booster: string,
+    cw: string,
+    text: string,
+    time-full: string,
+    initials: string,
+    avatar: image,
+    has-avatar: bool,
+    favourited: bool,
+    reblogged: bool,
+    bookmarked: bool,
+    fav-count: int,
+    boost-count: int,
+    reply-count: int,
+    links: [FediLink],
+    media: [FediMedia],
+}
+
+export global FediG {
+    in property <bool> signed-in;
+    in property <string> instance;
+    in property <string> me-name;
+    in property <string> me-acct;
+    in-out property <int> tab;
+    in property <bool> loading;
+    in property <bool> has-more;
+    in property <[FediRow]> rows;
+    in property <[FediNotif]> notifs;
+    in-out property <bool> detail-open;
+    in property <FediDetail> detail;
+    in-out property <bool> composing;
+    in-out property <string> compose-text;
+    in-out property <string> compose-cw;
+    in property <string> reply-author;
+    in property <bool> compose-busy;
+    in-out property <bool> login-busy;
+    in-out property <string> login-error;
+    in-out property <string> toast;
+
+    callback opened();
+    callback select-tab(int);
+    callback refresh();
+    callback load-more();
+    callback open-post(string);
+    callback close-detail();
+    callback open-link(string);
+    callback copy-text(string);
+    callback download-media(string);
+    callback action(string, string);
+    callback open-compose(string, string);
+    callback submit-post();
+    callback login-browser(string);
+    callback login-token(string, string);
+    callback sign-out();
+}
+
+component LinkRow inherits Rectangle {
+    in property <FediLink> link;
+    height: 44px;
+    border-radius: Theme.r-md;
+    background: Theme.container-high;
+
+    // One-shot long-press timer: runs only while the finger is down on this row.
+    property <bool> holding: false;
+    Timer {
+        interval: 500ms;
+        running: ta.pressed;
+        triggered => {
+            root.holding = true;
+            FediG.copy-text(root.link.url);
+        }
+    }
+
+    ta := TouchArea {
+        x: 0; y: 0;
+        width: parent.width - 42px; height: parent.height;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                root.holding = false;
+            }
+        }
+        clicked => {
+            if (!root.holding) {
+                FediG.open-link(root.link.url);
+            }
+            root.holding = false;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 4px; spacing: 8px;
+        alignment: start;
+        Ic { d: Icons.link; size: 18px; tint: Theme.primary; y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.link.label;
+                color: Theme.primary;
+                font-family: Theme.body; font-size: 13px; font-weight: 500;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            width: 36px; height: 36px;
+            border-radius: 18px;
+            background: copy-ta.pressed ? Theme.state-pressed : transparent;
+            y: (parent.height - self.height) / 2;
+            Ic { d: Icons.copy; size: 18px; tint: Theme.on-surface-variant; x: 9px; y: 9px; }
+            copy-ta := TouchArea { clicked => { FediG.copy-text(root.link.url); } }
+        }
+    }
+}
+
+component ActionPill inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    callback tapped();
+    height: 36px;
+    horizontal-stretch: 1;
+    border-radius: 18px;
+    background: self.active ? Theme.primary-container : (ta.pressed ? Theme.state-pressed : Theme.container-high);
+    HorizontalLayout {
+        alignment: center; spacing: 5px;
+        padding-left: 8px; padding-right: 8px;
+        Ic {
+            d: root.icon; size: 18px;
+            tint: root.active ? Theme.on-primary-container : Theme.on-surface-variant;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.label != "": Text {
+            text: root.label;
+            color: root.active ? Theme.on-primary-container : Theme.on-surface-variant;
+            font-family: Theme.body; font-size: 12px; font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { clicked => { root.tapped(); } }
+}
+
+component DetailPane inherits Rectangle {
+    in property <bool> show-close: true;
+    in property <length> pad: 16px;
+    // Drag state for horizontal swipe-to-close on narrow screens.
+    in property <bool> swipe-enabled: false;
+    in-out property <length> drag-x: 0px;
+    in-out property <bool> dragging: false;
+
+    background: Theme.surface;
+    border-radius: 0px;
+
+    // Header bar (also acts as a horizontal swipe handle on narrow screens)
+    header := Rectangle {
+        x: 0; y: 0; width: parent.width; height: 52px;
+        background: Theme.container-low;
+
+        if root.swipe-enabled: TouchArea {
+            width: parent.width - 52px; height: parent.height;
+            moved => {
+                if (self.pressed) {
+                    let dx = self.mouse-x - self.pressed-x;
+                    if (dx > 0px) {
+                        root.dragging = true;
+                        root.drag-x = dx;
+                    }
+                }
+            }
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    if (root.dragging && root.drag-x > max(72px, root.width * 0.24)) {
+                        FediG.close-detail();
+                    }
+                    root.dragging = false;
+                    root.drag-x = 0px;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: root.pad; padding-right: 8px; spacing: 10px;
+            Avatar {
+                img: FediG.detail.avatar; has-img: FediG.detail.has-avatar;
+                initials: FediG.detail.initials; sz: 32px;
+                y: (parent.height - self.height) / 2;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1; alignment: center;
+                Text {
+                    text: FediG.detail.author;
+                    color: Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: "@" + FediG.detail.acct;
+                    color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px;
+                    overflow: elide;
+                }
+            }
+            if root.show-close: Rectangle {
+                width: 40px; height: 40px; border-radius: 20px;
+                background: close-ta.pressed ? Theme.state-pressed : transparent;
+                y: (parent.height - self.height) / 2;
+                Ic { d: Icons.close; size: 22px; tint: Theme.on-surface; x: 9px; y: 9px; }
+                close-ta := TouchArea { clicked => { FediG.close-detail(); } }
+            }
+        }
+        Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.outline-variant; }
+    }
+
+    body := Flickable {
+        x: 0; y: header.height;
+        width: parent.width;
+        height: parent.height - header.height - bar.height;
+        content-height: inner.preferred-height + 24px;
+        content-width: parent.width;
+
+        inner := VerticalLayout {
+            x: root.pad; y: 12px;
+            width: parent.width - root.pad * 2;
+            spacing: 12px;
+
+            if FediG.detail.booster != "": HorizontalLayout {
+                spacing: 6px;
+                Ic { d: Icons.refresh; size: 15px; tint: Theme.on-surface-variant; y: 1px; }
+                Text {
+                    text: FediG.detail.booster + " " + @tr("boosted");
+                    color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
+                    overflow: elide;
+                }
+            }
+
+            if FediG.detail.cw != "": Rectangle {
+                border-radius: Theme.r-md;
+                background: Theme.secondary-container;
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: "CW: " + FediG.detail.cw;
+                        color: Theme.on-secondary-container;
+                        font-family: Theme.body; font-size: 13px; font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Text {
+                text: FediG.detail.text;
+                color: Theme.on-surface;
+                font-family: Theme.body; font-size: 15px;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: FediG.detail.time-full;
+                color: Theme.on-surface-variant;
+                font-family: Theme.body; font-size: 12px;
+            }
+
+            for m in FediG.detail.media: Rectangle {
+                border-radius: Theme.r-lg;
+                background: Theme.container-high;
+                clip: true;
+                VerticalLayout {
+                    spacing: 0px;
+                    if m.has-image: Image {
+                        width: parent.width;
+                        height: min(320px, max(120px, parent.width * 0.62));
+                        source: m.image;
+                        image-fit: contain;
+                    }
+                    if !m.has-image: Rectangle {
+                        width: parent.width; height: 96px;
+                        background: Theme.container-highest;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            horizontal-alignment: center; vertical-alignment: center;
+                            text: m.is-video ? @tr("Video / GIF") : @tr("Loading image…");
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.body; font-size: 13px;
+                        }
+                    }
+                    Rectangle {
+                        height: 40px;
+                        background: Theme.container;
+                        HorizontalLayout {
+                            padding-left: 12px; padding-right: 6px; spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                text: m.alt != "" ? m.alt : (m.is-video ? @tr("Open or download full file") : @tr("Download full size"));
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.body; font-size: 11px;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                width: 34px; height: 34px; border-radius: 17px;
+                                background: dl-ta.pressed ? Theme.state-pressed : transparent;
+                                y: 3px;
+                                Ic { d: Icons.download; size: 18px; tint: Theme.primary; x: 8px; y: 8px; }
+                                dl-ta := TouchArea { clicked => { FediG.download-media(m.url); } }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if FediG.detail.links.length > 0: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: @tr("Links (tap to open, hold to copy)");
+                    color: Theme.on-surface-variant;
+                    font-family: Theme.body; font-size: 11px; font-weight: 600;
+                }
+                for l in FediG.detail.links: LinkRow { link: l; }
+            }
+
+            if FediG.detail.url != "": Rectangle {
+                height: 40px; border-radius: Theme.r-md;
+                background: ob-ta.pressed ? Theme.state-pressed : Theme.container;
+                HorizontalLayout {
+                    alignment: center; spacing: 6px;
+                    Ic { d: Icons.globe; size: 17px; tint: Theme.primary; y: 11.5px; }
+                    Text {
+                        text: @tr("Open in browser");
+                        color: Theme.primary; font-family: Theme.body; font-size: 13px; font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                ob-ta := TouchArea { clicked => { FediG.open-link(FediG.detail.url); } }
+            }
+        }
+    }
+
+    // Left-edge swipe-to-close handle on narrow screens (does not block vertical scroll)
+    if root.swipe-enabled: TouchArea {
+        x: 0; y: header.height;
+        width: 26px; height: parent.height - header.height - bar.height;
+        moved => {
+            if (self.pressed) {
+                let dx = self.mouse-x - self.pressed-x;
+                if (dx > 0px) {
+                    root.dragging = true;
+                    root.drag-x = dx;
+                }
+            }
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                if (root.dragging && root.drag-x > max(72px, root.width * 0.24)) {
+                    FediG.close-detail();
+                }
+                root.dragging = false;
+                root.drag-x = 0px;
+            }
+        }
+    }
+
+    // Bottom action bar (clear of the gesture indicator pill)
+    bar := Rectangle {
+        x: 0; y: parent.height - 60px; width: parent.width; height: 60px;
+        background: Theme.container-low;
+        Rectangle { y: 0; width: parent.width; height: 1px; background: Theme.outline-variant; }
+        HorizontalLayout {
+            x: root.pad; y: 8px;
+            width: parent.width - root.pad * 2;
+            height: 36px;
+            spacing: 8px;
+            ActionPill {
+                icon: Icons.reply;
+                label: FediG.detail.reply-count > 0 ? ("" + FediG.detail.reply-count) : "";
+                tapped => { FediG.open-compose(FediG.detail.id, FediG.detail.author); }
+            }
+            ActionPill {
+                icon: Icons.refresh;
+                label: FediG.detail.boost-count > 0 ? ("" + FediG.detail.boost-count) : "";
+                active: FediG.detail.reblogged;
+                tapped => { FediG.action(FediG.detail.id, "boost"); }
+            }
+            ActionPill {
+                icon: FediG.detail.favourited ? Icons.star-f : Icons.star;
+                label: FediG.detail.fav-count > 0 ? ("" + FediG.detail.fav-count) : "";
+                active: FediG.detail.favourited;
+                tapped => { FediG.action(FediG.detail.id, "fav"); }
+            }
+            ActionPill {
+                icon: FediG.detail.bookmarked ? Icons.pin-f : Icons.pin;
+                label: "";
+                active: FediG.detail.bookmarked;
+                tapped => { FediG.action(FediG.detail.id, "bookmark"); }
+            }
+        }
+    }
+}
+
+export component FediApp inherits Rectangle {
+    in property <length> top-pad: 28px;
+    background: Theme.surface;
+
+    property <bool> wide: root.width >= 720px;
+    property <bool> short-h: root.height < 480px;
+    property <length> pad: root.width < 400px ? 12px : 16px;
+    property <length> list-w: root.wide ? max(300px, min(440px, root.width * 0.42)) : root.width;
+    property <length> header-h: root.short-h ? 44px : 52px;
+    property <length> tab-h: root.short-h ? 44px : 58px;
+    property <length> row-h: (root.short-h && !root.wide) ? 98px : 112px;
+    property <length> more-h: (FediG.has-more && FediG.tab != 4) ? 40px : 0px;
+
+    property <length> modal-drag-x: 0px;
+    property <bool> modal-dragging: false;
+
+    init => { FediG.opened(); }
+
+    // 1. Login screen (responsive centered card)
+    if !FediG.signed-in: Flickable {
+        x: 0; y: root.top-pad;
+        width: parent.width; height: parent.height - root.top-pad;
+        content-width: parent.width;
+        content-height: login-card.preferred-height + 48px;
+
+        login-card := VerticalLayout {
+            property <length> card-w: min(parent.width - 32px, 440px);
+            x: (parent.width - self.card-w) / 2;
+            y: max(20px, (parent.height - self.preferred-height) / 2);
+            width: self.card-w;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                Ic { d: Icons.globe-f; size: 30px; tint: Theme.primary; y: 2px; }
+                Text {
+                    text: @tr("Fedi");
+                    color: Theme.on-surface;
+                    font-family: Theme.display; font-size: 26px; font-weight: 700;
+                }
+            }
+            Text {
+                text: @tr("A light Mastodon client built for small screens.");
+                color: Theme.on-surface-variant;
+                font-family: Theme.body; font-size: 14px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: @tr("Server address");
+                color: Theme.on-surface-variant;
+                font-family: Theme.body; font-size: 12px; font-weight: 600;
+            }
+            Rectangle {
+                height: 46px; border-radius: Theme.r-md;
+                background: Theme.container-high;
+                border-width: 1px; border-color: Theme.outline-variant;
+                inst-in := TextInput {
+                    x: 14px; y: 0; width: parent.width - 28px; height: parent.height;
+                    vertical-alignment: center;
+                    color: Theme.on-surface;
+                    font-family: Theme.body; font-size: 15px;
+                    text: "mastodon.social";
+                    single-line: true;
+                    accepted => { FediG.login-browser(self.text); }
+                }
+            }
+            if FediG.login-error != "": Text {
+                text: FediG.login-error;
+                color: Theme.error;
+                font-family: Theme.body; font-size: 12px;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                height: 46px; border-radius: 23px;
+                background: FediG.login-busy ? Theme.container-highest : Theme.primary;
+                Text {
+                    width: parent.width; height: parent.height;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    text: FediG.login-busy ? @tr("Opening browser…") : @tr("Sign in with browser");
+                    color: FediG.login-busy ? Theme.on-surface-variant : Theme.on-primary;
+                    font-family: Theme.body; font-size: 14px; font-weight: 600;
+                }
+                TouchArea {
+                    enabled: !FediG.login-busy;
+                    clicked => { FediG.login-browser(inst-in.text); }
+                }
+            }
+            Text {
+                text: @tr("Or paste an access token:");
+                color: Theme.on-surface-variant;
+                font-family: Theme.body; font-size: 12px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1; height: 42px; border-radius: Theme.r-md;
+                    background: Theme.container-high;
+                    tok-in := TextInput {
+                        x: 12px; width: parent.width - 24px; height: parent.height;
+                        vertical-alignment: center;
+                        color: Theme.on-surface;
+                        font-family: Theme.body; font-size: 13px;
+                        input-type: password;
+                        single-line: true;
+                    }
+                }
+                Rectangle {
+                    width: 84px; height: 42px; border-radius: 21px;
+                    background: Theme.secondary-container;
+                    Text {
+                        width: parent.width; height: parent.height;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        text: @tr("Use");
+                        color: Theme.on-secondary-container;
+                        font-family: Theme.body; font-size: 13px; font-weight: 600;
+                    }
+                    TouchArea {
+                        enabled: !FediG.login-busy;
+                        clicked => { FediG.login-token(inst-in.text, tok-in.text); }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Signed-in layout (single column on narrow, list + detail side-by-side on wide)
+    if FediG.signed-in: Rectangle {
+        x: 0; y: root.top-pad;
+        width: parent.width; height: parent.height - root.top-pad;
+
+        // Left / main pane
+        main := Rectangle {
+            x: 0; y: 0; width: root.list-w; height: parent.height;
+            background: Theme.surface;
+
+            hdr := Rectangle {
+                x: 0; y: 0; width: parent.width; height: root.header-h;
+                background: Theme.container-low;
+                HorizontalLayout {
+                    padding-left: root.pad; padding-right: 8px; spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1; vertical-alignment: center;
+                        text: FediG.tab == 0 ? @tr("Home") : FediG.tab == 1 ? @tr("Local") : FediG.tab == 2 ? @tr("Federated") : FediG.tab == 3 ? @tr("Alert") : @tr("Profile");
+                        color: Theme.on-surface;
+                        font-family: Theme.display; font-size: root.short-h ? 18px : 20px; font-weight: 700;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: 38px; height: 38px; border-radius: 19px;
+                        background: ref-ta.pressed ? Theme.state-pressed : transparent;
+                        y: (parent.height - self.height) / 2;
+                        Ic { d: Icons.refresh; size: 21px; tint: FediG.loading ? Theme.primary : Theme.on-surface; x: 8.5px; y: 8.5px; }
+                        ref-ta := TouchArea { clicked => { FediG.refresh(); } }
+                    }
+                    Rectangle {
+                        width: 38px; height: 38px; border-radius: 19px;
+                        background: new-ta.pressed ? Theme.state-pressed : Theme.primary-container;
+                        y: (parent.height - self.height) / 2;
+                        Ic { d: Icons.edit; size: 19px; tint: Theme.on-primary-container; x: 9.5px; y: 9.5px; }
+                        new-ta := TouchArea { clicked => { FediG.open-compose("", ""); } }
+                    }
+                }
+            }
+
+            // Timeline ListView (strictly fixed row height!)
+            if FediG.tab == 0 || FediG.tab == 1 || FediG.tab == 2: ListView {
+                x: 0; y: hdr.height;
+                width: parent.width;
+                height: parent.height - hdr.height - root.more-h - tabs.height;
+                for row in FediG.rows: Rectangle {
+                    width: main.width; height: root.row-h;
+                    background: row-ta.pressed ? Theme.state-pressed : Theme.surface;
+                    row-ta := TouchArea { clicked => { FediG.open-post(row.id); } }
+                    HorizontalLayout {
+                        x: root.pad; y: 10px;
+                        width: parent.width - root.pad * 2;
+                        height: parent.height - 20px;
+                        spacing: 10px;
+                        Avatar {
+                            img: row.avatar; has-img: row.has-avatar;
+                            initials: row.initials; sz: 32px;
+                            y: 2px;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                height: 18px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: row.booster != "" ? ("↻ " + row.booster + " · " + row.author) : row.author;
+                                    color: Theme.on-surface;
+                                    font-family: Theme.body; font-size: 13px; font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: row.time;
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.body; font-size: 11px;
+                                }
+                            }
+                            Text {
+                                vertical-stretch: 1;
+                                text: row.preview;
+                                color: Theme.on-surface;
+                                font-family: Theme.body; font-size: 13px;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                            if row.badges != "": Text {
+                                height: 16px;
+                                text: row.badges;
+                                color: Theme.primary;
+                                font-family: Theme.body; font-size: 11px; font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.outline-variant.with-alpha(0.5); }
+                }
+            }
+
+            // Notifications ListView (fixed height)
+            if FediG.tab == 3: ListView {
+                x: 0; y: hdr.height;
+                width: parent.width;
+                height: parent.height - hdr.height - root.more-h - tabs.height;
+                for n in FediG.notifs: Rectangle {
+                    width: main.width; height: root.row-h - 8px;
+                    background: n-ta.pressed ? Theme.state-pressed : Theme.surface;
+                    n-ta := TouchArea {
+                        clicked => {
+                            if (n.post-id != "") { FediG.open-post(n.post-id); }
+                        }
+                    }
+                    HorizontalLayout {
+                        x: root.pad; y: 8px;
+                        width: parent.width - root.pad * 2;
+                        height: parent.height - 16px;
+                        spacing: 10px;
+                        Avatar {
+                            img: n.avatar; has-img: n.has-avatar;
+                            initials: n.initials; sz: 32px;
+                            y: 2px;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: n.actor + " " + n.kind-label;
+                                    color: Theme.on-surface;
+                                    font-family: Theme.body; font-size: 13px; font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: n.time;
+                                    color: Theme.on-surface-variant;
+                                    font-family: Theme.body; font-size: 11px;
+                                }
+                            }
+                            if n.preview != "": Text {
+                                vertical-stretch: 1;
+                                text: n.preview;
+                                color: Theme.on-surface-variant;
+                                font-family: Theme.body; font-size: 12px;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.outline-variant.with-alpha(0.5); }
+                }
+            }
+
+            // Profile tab
+            if FediG.tab == 4: VerticalLayout {
+                x: root.pad; y: hdr.height + 16px;
+                width: parent.width - root.pad * 2;
+                spacing: 12px;
+                Rectangle {
+                    border-radius: Theme.r-lg;
+                    background: Theme.container-high;
+                    VerticalLayout {
+                        padding: 14px; spacing: 4px;
+                        Text {
+                            text: FediG.me-name;
+                            color: Theme.on-surface;
+                            font-family: Theme.display; font-size: 17px; font-weight: 700;
+                        }
+                        Text {
+                            text: "@" + FediG.me-acct;
+                            color: Theme.on-surface-variant;
+                            font-family: Theme.body; font-size: 13px;
+                        }
+                        Text {
+                            text: FediG.instance;
+                            color: Theme.primary;
+                            font-family: Theme.body; font-size: 12px;
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 44px; border-radius: 22px;
+                    background: so-ta.pressed ? Theme.state-pressed : Theme.error-container;
+                    Text {
+                        width: parent.width; height: parent.height;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        text: @tr("Sign out");
+                        color: Theme.on-error-container;
+                        font-family: Theme.body; font-size: 14px; font-weight: 600;
+                    }
+                    so-ta := TouchArea { clicked => { FediG.sign-out(); } }
+                }
+            }
+
+            // Non-overlapping "Load more" bar right above the navigation tabs
+            if FediG.has-more && FediG.tab != 4: Rectangle {
+                x: 0; y: parent.height - tabs.height - root.more-h;
+                width: parent.width; height: root.more-h;
+                background: Theme.surface;
+                Rectangle { y: 0; width: parent.width; height: 1px; background: Theme.outline-variant.with-alpha(0.4); }
+                Rectangle {
+                    x: (parent.width - 136px) / 2;
+                    y: 5px;
+                    width: 136px; height: 30px; border-radius: 15px;
+                    background: lm-ta.pressed ? Theme.state-pressed : Theme.container-highest;
+                    Text {
+                        width: parent.width; height: parent.height;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        text: FediG.loading ? @tr("Loading…") : @tr("Load more");
+                        color: Theme.primary;
+                        font-family: Theme.body; font-size: 12px; font-weight: 600;
+                    }
+                    lm-ta := TouchArea {
+                        enabled: !FediG.loading;
+                        clicked => { FediG.load-more(); }
+                    }
+                }
+            }
+
+            // Bottom navigation tabs (full width, evenly distributed)
+            tabs := Rectangle {
+                x: 0; y: parent.height - root.tab-h; width: parent.width; height: root.tab-h;
+                background: Theme.container-low;
+                Rectangle { y: 0; width: parent.width; height: 1px; background: Theme.outline-variant; }
+                HorizontalLayout {
+                    x: 0; y: 1px;
+                    width: parent.width;
+                    height: parent.height - (root.short-h ? 5px : 11px);
+                    for item[idx] in [
+                        { ic: Icons.home, label: @tr("Home") },
+                        { ic: Icons.globe, label: @tr("Local") },
+                        { ic: Icons.world, label: @tr("Federated") },
+                        { ic: Icons.bell, label: @tr("Alert") },
+                        { ic: Icons.account, label: @tr("Profile") },
+                    ]: Rectangle {
+                        horizontal-stretch: 1;
+                        background: tab-ta.pressed ? Theme.state-pressed : transparent;
+                        VerticalLayout {
+                            alignment: center; spacing: 2px;
+                            HorizontalLayout {
+                                alignment: center;
+                                Ic {
+                                    d: item.ic; size: 20px;
+                                    tint: FediG.tab == idx ? Theme.primary : Theme.on-surface-variant;
+                                }
+                            }
+                            if !root.short-h: Text {
+                                horizontal-alignment: center;
+                                text: item.label;
+                                color: FediG.tab == idx ? Theme.primary : Theme.on-surface-variant;
+                                font-family: Theme.body; font-size: root.width < 380px ? 9px : 10px; font-weight: FediG.tab == idx ? 700 : 500;
+                                overflow: elide;
+                            }
+                        }
+                        tab-ta := TouchArea { clicked => { FediG.select-tab(idx); } }
+                    }
+                }
+            }
+        }
+
+        // Right detail pane on tablets / wide screens
+        if root.wide: Rectangle {
+            x: root.list-w; y: 0;
+            width: parent.width - root.list-w; height: parent.height;
+            background: Theme.surface;
+            Rectangle { x: 0; y: 0; width: 1px; height: parent.height; background: Theme.outline-variant; }
+            if FediG.detail-open: DetailPane {
+                x: 1px; y: 0; width: parent.width - 1px; height: parent.height;
+                show-close: true;
+                swipe-enabled: false;
+                pad: 20px;
+            }
+            if !FediG.detail-open: Text {
+                width: parent.width; height: parent.height;
+                horizontal-alignment: center; vertical-alignment: center;
+                text: @tr("Select a post");
+                color: Theme.on-surface-variant;
+                font-family: Theme.body; font-size: 14px;
+            }
+        }
+
+        // Full-screen slide-over modal on narrow screens (horizontal swipe + close button)
+        if !root.wide && FediG.detail-open: DetailPane {
+            x: root.modal-drag-x;
+            y: 0;
+            width: parent.width; height: parent.height;
+            show-close: true;
+            swipe-enabled: true;
+            drag-x <=> root.modal-drag-x;
+            dragging <=> root.modal-dragging;
+            pad: root.pad;
+            animate x { duration: root.modal-dragging ? 0ms : Theme.fast; easing: Theme.ease; }
+        }
+    }
+
+    // 3. Compose / Reply sheet
+    if FediG.composing: Rectangle {
+        x: 0; y: root.top-pad;
+        width: parent.width; height: parent.height - root.top-pad;
+        background: Theme.scrim.with-alpha(0.55);
+        TouchArea { clicked => { FediG.composing = false; } }
+
+        Rectangle {
+            property <length> sw: min(parent.width - 24px, 520px);
+            property <length> sh: min(parent.height - 24px, root.short-h ? 260px : 340px);
+            x: (parent.width - self.sw) / 2;
+            y: 12px;
+            width: self.sw; height: self.sh;
+            border-radius: Theme.r-xl;
+            background: Theme.container;
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1; vertical-alignment: center;
+                        text: FediG.reply-author != "" ? (@tr("Reply to") + " " + FediG.reply-author) : @tr("New post");
+                        color: Theme.on-surface;
+                        font-family: Theme.display; font-size: 16px; font-weight: 700;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: 34px; height: 34px; border-radius: 17px;
+                        background: cx-ta.pressed ? Theme.state-pressed : transparent;
+                        Ic { d: Icons.close; size: 20px; tint: Theme.on-surface; x: 7px; y: 7px; }
+                        cx-ta := TouchArea { clicked => { FediG.composing = false; } }
+                    }
+                }
+                Rectangle {
+                    height: 36px; border-radius: Theme.r-md;
+                    background: Theme.container-high;
+                    TextInput {
+                        x: 12px; width: parent.width - 24px; height: parent.height;
+                        vertical-alignment: center;
+                        color: Theme.on-surface;
+                        font-family: Theme.body; font-size: 12px;
+                        single-line: true;
+                        text <=> FediG.compose-cw;
+                    }
+                    if FediG.compose-cw == "": Text {
+                        x: 12px; height: parent.height; vertical-alignment: center;
+                        text: @tr("Content warning (optional)");
+                        color: Theme.outline;
+                        font-family: Theme.body; font-size: 12px;
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1; border-radius: Theme.r-md;
+                    background: Theme.container-high;
+                    TextInput {
+                        x: 12px; y: 8px; width: parent.width - 24px; height: parent.height - 16px;
+                        color: Theme.on-surface;
+                        font-family: Theme.body; font-size: 14px;
+                        wrap: word-wrap;
+                        single-line: false;
+                        text <=> FediG.compose-text;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    Rectangle {
+                        width: 104px; height: 40px; border-radius: 20px;
+                        background: FediG.compose-busy ? Theme.container-highest : Theme.primary;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            horizontal-alignment: center; vertical-alignment: center;
+                            text: FediG.compose-busy ? @tr("Sending…") : @tr("Post");
+                            color: FediG.compose-busy ? Theme.on-surface-variant : Theme.on-primary;
+                            font-family: Theme.body; font-size: 14px; font-weight: 600;
+                        }
+                        TouchArea {
+                            enabled: !FediG.compose-busy;
+                            clicked => { FediG.submit-post(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1072,6 +1072,10 @@ class Engine(Gtk.ApplicationWindow):
             uri = decision.get_navigation_action().get_request().get_uri() or ""
         except Exception:
             return False
+        if uri.lower().startswith("cheip-fedi://"):
+            self.send({"external_uri": {"uri": uri, "desktop_id": "org.cheipos.fedi"}})
+            decision.ignore()
+            return True
         if self.open_external_uri(uri):
             decision.ignore()
             return True
