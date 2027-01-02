@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# Hand an http(s) link to the Cheip OS shell browser over
+# $XDG_RUNTIME_DIR/cheip-open-uri.sock so links opened through xdg-open,
+# Gio.AppInfo or xdg-desktop-portal reach the running Cheip Web window.
+import json
+import os
+import socket
+import sys
+import urllib.parse
+
+
+def allowed(uri):
+    if not uri or len(uri) > 8192 or any(ord(c) < 0x20 or ord(c) == 0x7F for c in uri):
+        return False
+    return urllib.parse.urlsplit(uri).scheme.lower() in ("http", "https")
+
+
+def main():
+    if len(sys.argv) != 2 or not allowed(sys.argv[1]):
+        return 1
+    sock_path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "cheip-open-uri.sock")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5)
+            s.connect(sock_path)
+            s.sendall((json.dumps({"uri": sys.argv[1]}) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n") and len(buf) < 4096:
+                d = s.recv(4096)
+                if not d:
+                    break
+                buf += d
+        return 0 if json.loads(buf or b"{}").get("ok") else 1
+    except (OSError, ValueError):
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

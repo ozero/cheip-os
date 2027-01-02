@@ -45,6 +45,21 @@ XML = """
       <arg type="a{sv}" name="results" direction="out"/>
     </method>
   </interface>
+  <interface name="org.freedesktop.impl.portal.AppChooser">
+    <method name="ChooseApplication">
+      <arg type="o" name="handle" direction="in"/>
+      <arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="parent_window" direction="in"/>
+      <arg type="as" name="choices" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+      <arg type="u" name="response" direction="out"/>
+      <arg type="a{sv}" name="results" direction="out"/>
+    </method>
+    <method name="UpdateChoices">
+      <arg type="o" name="handle" direction="in"/>
+      <arg type="as" name="choices" direction="in"/>
+    </method>
+  </interface>
 </node>
 """
 
@@ -78,6 +93,11 @@ def opt(options, key, default=None):
 
 
 def handle(method, params, invocation):
+    if method == "ChooseApplication":
+        handle_path, app_id, parent, choices, options = params
+        if "org.cheipos.Web" in choices:
+            return (0, {"choice": GLib.Variant("s", "org.cheipos.Web")})
+        return (1, {})
     handle_path, app_id, parent, title, options = params
     if method == "OpenFile":
         folder = bool(opt(options, "directory", False))
@@ -108,6 +128,9 @@ def handle(method, params, invocation):
 
 
 def on_call(conn, sender, path, iface, method, params, invocation):
+    if method == "UpdateChoices":
+        invocation.return_value(None)
+        return
     # the picker waits for the person: answer from a thread, the loop stays free
     def run():
         try:
@@ -121,7 +144,8 @@ def on_call(conn, sender, path, iface, method, params, invocation):
 
 def on_bus(conn, name):
     info = Gio.DBusNodeInfo.new_for_xml(XML)
-    conn.register_object(PATH, info.interfaces[0], on_call, None, None)
+    for iface in info.interfaces:
+        conn.register_object(PATH, iface, on_call, None, None)
 
 
 Gio.bus_own_name(Gio.BusType.SESSION, BUS, Gio.BusNameOwnerFlags.NONE, on_bus, None, lambda *a: loop.quit())

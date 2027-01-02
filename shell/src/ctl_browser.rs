@@ -123,6 +123,11 @@ pub fn wake() {
     send(serde_json::json!({ "wake": 1 }));
 }
 
+/// Open a URL in a new tab of Cheip Web (queued if it is still starting)
+pub fn new_tab(url: &str) {
+    send(serde_json::json!({ "new_tab": url }));
+}
+
 pub fn connect() {
     if CONN.lock().map(|c| c.is_some()).unwrap_or(false) || CONNECTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;

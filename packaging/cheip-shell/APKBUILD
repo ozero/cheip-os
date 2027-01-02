@@ -77,8 +77,11 @@ package() {
 	install -Dm755 system/cheip-user-migrate "$pkgdir"/usr/libexec/cheip/cheip-user-migrate
 	# Cheip Web, the browser (WebKit; dependencies in postmarketos-ui-cheip)
 	install -Dm755 system/cheip-web/cheip-web "$pkgdir"/usr/bin/cheip-web
+	install -Dm644 system/cheip-web/org.cheipos.Web.desktop "$pkgdir"/usr/share/applications/org.cheipos.Web.desktop
+	install -Dm644 system/cheip-web/cheip-mimeapps.list "$pkgdir"/usr/share/applications/cheip-mimeapps.list
 	# Linux apps open and save files with the Cheip OS picker (portal backend)
 	install -Dm755 system/portal/cheip-portal "$pkgdir"/usr/libexec/cheip/cheip-portal
+	install -Dm755 system/portal/cheip-open-uri "$pkgdir"/usr/libexec/cheip/cheip-open-uri
 	install -Dm644 system/portal/cheip.portal "$pkgdir"/usr/share/xdg-desktop-portal/portals/cheip.portal
 	install -Dm644 system/portal/cheip-portals.conf "$pkgdir"/usr/share/xdg-desktop-portal/cheip-portals.conf
 	install -Dm644 system/portal/org.freedesktop.impl.portal.desktop.cheip.service "$pkgdir"/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.cheip.service

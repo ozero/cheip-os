@@ -1,0 +1,4 @@
+[Default Applications]
+x-scheme-handler/http=org.cheipos.Web.desktop
+x-scheme-handler/https=org.cheipos.Web.desktop
+text/html=org.cheipos.Web.desktop
