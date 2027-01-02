@@ -167,6 +167,17 @@ pub fn connect() {
                     }
                 });
             }
+            // custom URI scheme handed back to a Cheip OS system app (e.g. cheip-fedi://oauth)
+            if let Some(ext) = v.get("external_uri").cloned() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = controller::ui_handle() else { return };
+                    let uri = ext.get("uri").and_then(|x| x.as_str()).unwrap_or("");
+                    let desktop_id = ext.get("desktop_id").and_then(|x| x.as_str()).unwrap_or("");
+                    if desktop_id.eq_ignore_ascii_case("org.cheipos.fedi") {
+                        crate::ctl_fedi::on_oauth_callback(&ui, uri);
+                    }
+                });
+            }
             // a site wants files (upload): the Cheip OS picker, the answer
             // goes back to the page
             if let Some(pk) = v.get("pick").cloned() {

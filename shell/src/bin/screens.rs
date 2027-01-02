@@ -971,6 +971,23 @@ fn main() {
         }
         return;
     }
+    // CHEIP_ONLY=fedi: ultra-lightweight responsive Mastodon client
+    if std::env::var("CHEIP_ONLY").map(|v| v == "fedi").unwrap_or(false) {
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        if let Ok(mut on) = cheip_shell::controller::OPTIONAL_ON.lock() {
+            on.push("fedi".into());
+        }
+        open("fedi");
+        ctx.advance(900);
+        for m in ["", "detail", "notif", "compose", "login"] {
+            cheip_shell::ctl_fedi::preview(&ui, m);
+            ctx.advance(500);
+            ctx.shot(if m.is_empty() { "fedi".to_string() } else { format!("fedi-{m}") }.as_str());
+        }
+        return;
+    }
     // CHEIP_ONLY=remote: the TV remote (phones with an infrared blaster):
     // the keys, the brand list and the guided "Find my TV"
     if std::env::var("CHEIP_ONLY").map(|v| v == "remote").unwrap_or(false) {
