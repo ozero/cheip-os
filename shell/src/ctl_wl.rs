@@ -146,6 +146,54 @@ pub fn allowed_external_uri(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
+/// Escape a string for a single-quoted gdbus GVariant argument
+fn gvariant_single_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Accept a custom app URI scheme (like tuba:// for OAuth callbacks), never
+/// web/file/script schemes or control characters
+pub fn allowed_app_scheme_uri(uri: &str) -> bool {
+    if uri.is_empty() || uri.len() > 8192 || uri.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let Some((scheme, _)) = uri.split_once(':') else { return false };
+    let lower = scheme.to_ascii_lowercase();
+    !lower.is_empty()
+        && lower.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+        && !matches!(lower.as_str(), "http" | "https" | "about" | "data" | "blob" | "file" | "javascript" | "webkit")
+}
+
+/// Hand a custom-scheme URI from Cheip Web (such as an OAuth callback) to an
+/// installed curated Linux app: unpause and raise the app first so it can
+/// answer org.freedesktop.Application.Open immediately
+pub fn open_external_uri(ui: &AppWindow, uri: &str, desktop_id: &str) {
+    if !allowed_app_scheme_uri(uri) {
+        return;
+    }
+    let id = desktop_id.strip_suffix(".desktop").unwrap_or(desktop_id);
+    let Some(app) = crate::linux_apps::CURATED.iter().find(|c| crate::linux_apps::installed(c) && c.desktop.eq_ignore_ascii_case(id)) else {
+        return;
+    };
+    let shell_id = crate::linux_apps::shell_id(app.pkg);
+    let g = ui.global::<Shell>();
+    let w = ui.window().size().to_logical(ui.window().scale_factor());
+    g.invoke_open_app(shell_id.into(), w.width / 2.0 - 28.0, 60.0, 56.0);
+    let dest = app.desktop.to_string();
+    let obj_path = format!("/{}", app.desktop.replace('.', "/"));
+    let uri_arg = format!("[{}]", gvariant_single_quoted(uri));
+    std::thread::spawn(move || {
+        // Brief pause gives SIGCONT a moment before the D-Bus call arrives
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let _ = std::process::Command::new("gdbus")
+            .args(["call", "--session", "--dest", &dest, "--object-path", &obj_path, "--method", "org.freedesktop.Application.Open", &uri_arg, "{}"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
+}
+
 /// Listen on $XDG_RUNTIME_DIR/cheip-open-uri.sock so Linux apps (through
 /// cheip-open-uri / xdg-desktop-portal OpenURI) can open http/https links in
 /// the shell's browser window
@@ -1911,7 +1959,6 @@ mod finger_tests {
         assert!(new_touch(50.0, 32.0).is_some());
         touch_hook(2, 0, 50.0, 60.0, 6);
     }
-
     #[test]
     fn external_uri_allows_only_http_and_https() {
         assert!(allowed_external_uri("https://example.com/path?a=1"));
@@ -1921,5 +1968,16 @@ mod finger_tests {
         assert!(!allowed_external_uri("javascript:alert(1)"));
         assert!(!allowed_external_uri("https://example.com/\nfoo"));
         assert!(!allowed_external_uri(&format!("https://example.com/{}", "a".repeat(8192))));
+    }
+
+    #[test]
+    fn app_scheme_uri_filter_and_escape() {
+        assert!(allowed_app_scheme_uri("tuba://auth_code?code=abc"));
+        assert!(allowed_app_scheme_uri("web+ap://mastodon.social/@user"));
+        assert!(!allowed_app_scheme_uri("https://example.com"));
+        assert!(!allowed_app_scheme_uri("file:///etc/passwd"));
+        assert!(!allowed_app_scheme_uri("javascript:alert(1)"));
+        assert!(!allowed_app_scheme_uri("tuba://bad\nline"));
+        assert_eq!(gvariant_single_quoted("tuba://a'b\\c"), "'tuba://a\\'b\\\\c'");
     }
 }

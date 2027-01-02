@@ -172,6 +172,16 @@ pub fn connect() {
                     }
                 });
             }
+            // a link with a custom app scheme (e.g. tuba:// OAuth callback):
+            // bring the owning Linux app back and pass it the URI
+            if let Some(ext) = v.get("external_uri").cloned() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = controller::ui_handle() else { return };
+                    let uri = ext.get("uri").and_then(|x| x.as_str()).unwrap_or("");
+                    let desktop_id = ext.get("desktop_id").and_then(|x| x.as_str()).unwrap_or("");
+                    crate::ctl_wl::open_external_uri(&ui, uri, desktop_id);
+                });
+            }
             // a site wants files (upload): the Cheip OS picker, the answer
             // goes back to the page
             if let Some(pk) = v.get("pick").cloned() {

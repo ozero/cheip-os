@@ -1072,6 +1072,9 @@ class Engine(Gtk.ApplicationWindow):
             uri = decision.get_navigation_action().get_request().get_uri() or ""
         except Exception:
             return False
+        if self.open_external_uri(uri):
+            decision.ignore()
+            return True
         if "cheip-full" not in uri and getattr(v, "yt_list", None) != uri:
             h = YT_HOME_RE.match(uri)
             if h:
@@ -1091,6 +1094,23 @@ class Engine(Gtk.ApplicationWindow):
         v.yt_tap = decision.get_navigation_action().is_user_gesture()
         decision.ignore()
         self.yt_play(v, m.group(1))
+        return True
+
+    def open_external_uri(self, uri):
+        scheme = urllib.parse.urlsplit(uri).scheme.lower()
+        if not scheme or scheme in ("http", "https", "about", "data", "blob", "file", "javascript", "webkit", "webkit-masked-url"):
+            return False
+        info = Gio.AppInfo.get_default_for_uri_scheme(scheme)
+        if info is None:
+            want = f"x-scheme-handler/{scheme}"
+            for app in Gio.AppInfo.get_all():
+                if want in (app.get_supported_types() or []):
+                    info = app
+                    break
+        desktop_id = info.get_id() if info is not None else ""
+        if not desktop_id or desktop_id == "org.cheipos.Web.desktop":
+            return False
+        self.send({"external_uri": {"uri": uri, "desktop_id": desktop_id}})
         return True
 
     def name_for(self, v, uri):
