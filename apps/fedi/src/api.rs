@@ -2,7 +2,7 @@
 //! Pure `ureq` + `serde_json` (no tokio), reusing existing shell dependencies.
 
 use super::html::{decode_entities, format_time, html_to_plain_and_links, make_preview, safe_http_url};
-use super::model::{MediaItem, NotifItem, Post, MAX_FEED, MAX_NOTIFS, OAUTH_REDIRECT_URI, OAUTH_SCHEME};
+use super::model::{AccountProfile, MediaItem, NotifItem, Post, MAX_FEED, MAX_NOTIFS, OAUTH_REDIRECT_URI, OAUTH_SCHEME};
 use chrono::Utc;
 use serde_json::Value;
 use std::time::Duration;
@@ -226,19 +226,63 @@ fn auth_post(url: &str, token: &str, body: Option<Value>) -> Result<Value, Strin
     resp.into_json::<Value>().map_err(|e| e.to_string())
 }
 
-/// Verify credentials and return `(acct, display_name)`.
-pub fn verify_credentials(instance: &str, token: &str) -> Result<(String, String), String> {
-    let v = auth_get(&format!("{instance}/api/v1/accounts/verify_credentials"), token)?;
+/// Parse a Mastodon account JSON object into `AccountProfile`.
+pub fn parse_account(v: &Value) -> Option<AccountProfile> {
     let acct = v.get("acct").and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let dn = v.get("display_name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-    let name = if dn.is_empty() { acct.clone() } else { decode_entities(&dn) };
     if acct.is_empty() {
-        return Err("Invalid account response".into());
+        return None;
     }
-    Ok((acct, name))
+    let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let dn = v.get("display_name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let display_name = if dn.is_empty() { acct.clone() } else { decode_entities(&dn) };
+    let avatar_url = v
+        .get("avatar_static")
+        .or_else(|| v.get("avatar"))
+        .and_then(|x| x.as_str())
+        .and_then(safe_http_url)
+        .unwrap_or_default();
+    let note_html = v.get("note").and_then(|x| x.as_str()).unwrap_or("");
+    let (note, _) = html_to_plain_and_links(note_html);
+    let url = v.get("url").and_then(|x| x.as_str()).and_then(safe_http_url).unwrap_or_default();
+    Some(AccountProfile {
+        id,
+        acct,
+        display_name,
+        avatar_url,
+        note,
+        url,
+        followers_count: v.get("followers_count").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+        following_count: v.get("following_count").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+        statuses_count: v.get("statuses_count").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+    })
 }
 
-fn pick_author(acct_val: &Value) -> (String, String, String) {
+/// Verify credentials and return the signed-in user's full profile.
+pub fn verify_credentials(instance: &str, token: &str) -> Result<AccountProfile, String> {
+    let v = auth_get(&format!("{instance}/api/v1/accounts/verify_credentials"), token)?;
+    parse_account(&v).ok_or_else(|| "Invalid account response".into())
+}
+
+/// Fetch any user's profile by account ID.
+pub fn fetch_account(instance: &str, token: &str, account_id: &str) -> Result<AccountProfile, String> {
+    let url = format!("{instance}/api/v1/accounts/{}", url_encode(account_id));
+    let v = auth_get(&url, token)?;
+    parse_account(&v).ok_or_else(|| "Invalid account response".into())
+}
+
+/// Fetch posts authored by `account_id`.
+pub fn fetch_account_statuses(instance: &str, token: &str, account_id: &str, max_id: Option<&str>) -> Result<Vec<Post>, String> {
+    let mut url = format!("{instance}/api/v1/accounts/{}/statuses?limit=25", url_encode(account_id));
+    if let Some(m) = max_id.filter(|s| !s.is_empty()) {
+        url.push_str("&max_id=");
+        url.push_str(&url_encode(m));
+    }
+    let v = auth_get(&url, token)?;
+    Ok(parse_timeline(&v, Utc::now()))
+}
+
+fn pick_author(acct_val: &Value) -> (String, String, String, String) {
+    let id = acct_val.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let acct = acct_val.get("acct").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let dn = acct_val.get("display_name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
     let name = if dn.is_empty() { acct.clone() } else { decode_entities(&dn) };
@@ -248,20 +292,20 @@ fn pick_author(acct_val: &Value) -> (String, String, String) {
         .and_then(|x| x.as_str())
         .and_then(safe_http_url)
         .unwrap_or_default();
-    (name, acct, avatar)
+    (id, name, acct, avatar)
 }
 
 /// Parse a Mastodon status JSON object into a `Post`.
 pub fn parse_status(v: &Value, now: chrono::DateTime<Utc>) -> Option<Post> {
     let entry_id = v.get("id")?.as_str()?.to_string();
     let (booster_name, target) = if let Some(rb) = v.get("reblog").filter(|x| x.is_object()) {
-        let (bn, _, _) = pick_author(v.get("account").unwrap_or(&Value::Null));
+        let (_, bn, _, _) = pick_author(v.get("account").unwrap_or(&Value::Null));
         (bn, rb)
     } else {
         (String::new(), v)
     };
     let id = target.get("id")?.as_str()?.to_string();
-    let (author_name, author_acct, avatar_url) = pick_author(target.get("account").unwrap_or(&Value::Null));
+    let (author_id, author_name, author_acct, avatar_url) = pick_author(target.get("account").unwrap_or(&Value::Null));
     let cw = decode_entities(target.get("spoiler_text").and_then(|x| x.as_str()).unwrap_or("").trim());
     let content_html = target.get("content").and_then(|x| x.as_str()).unwrap_or("");
     let (text, links) = html_to_plain_and_links(content_html);
@@ -290,6 +334,7 @@ pub fn parse_status(v: &Value, now: chrono::DateTime<Utc>) -> Option<Post> {
         entry_id,
         id,
         url,
+        author_id,
         author_name,
         author_acct,
         avatar_url,
@@ -324,11 +369,11 @@ pub fn parse_notifications(v: &Value, now: chrono::DateTime<Utc>) -> Vec<NotifIt
                 .filter_map(|item| {
                     let id = item.get("id")?.as_str()?.to_string();
                     let kind = item.get("type").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                    let (actor_name, _actor_acct, avatar_url) = pick_author(item.get("account").unwrap_or(&Value::Null));
+                    let (actor_id, actor_name, _actor_acct, avatar_url) = pick_author(item.get("account").unwrap_or(&Value::Null));
                     let created_at = item.get("created_at").and_then(|x| x.as_str()).unwrap_or("");
                     let (time_short, _) = format_time(created_at, now);
                     let post = item.get("status").filter(|x| x.is_object()).and_then(|s| parse_status(s, now));
-                    Some(NotifItem { id, kind, actor_name, avatar_url, time_short, post })
+                    Some(NotifItem { id, kind, actor_id, actor_name, avatar_url, time_short, post })
                 })
                 .take(MAX_NOTIFS)
                 .collect()
@@ -458,5 +503,28 @@ mod tests {
         assert_eq!(p.media[0].preview_url, "https://example.org/small.jpg");
         assert_eq!(p.media[0].url, "https://example.org/full.jpg");
         assert_eq!(p.time_short, "10m");
+    }
+
+    #[test]
+    fn parses_account_profile_with_html_bio() {
+        let sample: Value = serde_json::from_str(
+            r#"{
+                "id": "42",
+                "acct": "alice",
+                "display_name": "Alice &amp; Co",
+                "avatar_static": "https://example.org/a.png",
+                "note": "<p>Hello<br/>Rust &lt;3</p>",
+                "url": "https://example.org/@alice",
+                "followers_count": 120,
+                "following_count": 45,
+                "statuses_count": 300
+            }"#,
+        )
+        .unwrap();
+        let a = parse_account(&sample).unwrap();
+        assert_eq!(a.id, "42");
+        assert_eq!(a.display_name, "Alice & Co");
+        assert_eq!(a.note, "Hello\nRust <3");
+        assert_eq!((a.followers_count, a.following_count, a.statuses_count), (120, 45, 300));
     }
 }
