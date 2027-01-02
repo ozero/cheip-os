@@ -47,11 +47,53 @@ fn packaged(app: &str) -> bool {
 #[derive(Default)]
 struct Wl {
     handle: Option<wl::Handle>,
-    /// shell app id -> compositor window id
+    /// shell app id -> active compositor window id
     windows: HashMap<String, u32>,
+    /// older windows of the same app (e.g. an onboarding window replaced by
+    /// the main window without being its xdg parent)
+    under: HashMap<String, Vec<u32>>,
     /// launched, window not there yet
     pending: Option<String>,
     shown: Option<u32>,
+}
+
+impl Wl {
+    /// Remember `id` as the active window of `app`, pushing any previous one
+    /// onto `under` so closing the old window does not dismiss the app
+    fn track_opened(&mut self, app: String, id: u32) {
+        if let Some(prev) = self.windows.insert(app.clone(), id) {
+            if prev != id {
+                let stack = self.under.entry(app).or_default();
+                stack.retain(|x| *x != id && *x != prev);
+                stack.push(prev);
+            }
+        }
+    }
+
+    /// Forget window `id`. Returns `(was_shown, replacement)` where
+    /// `replacement` is the previous window of the same app if one remains
+    fn track_closed(&mut self, id: u32) -> (bool, Option<u32>) {
+        for stack in self.under.values_mut() {
+            stack.retain(|x| *x != id);
+        }
+        let app = self.windows.iter().find(|(_, v)| **v == id).map(|(k, _)| k.clone());
+        let Some(app) = app else {
+            return (false, None);
+        };
+        let replacement = self.under.get_mut(&app).and_then(|s| s.pop());
+        if let Some(next) = replacement {
+            self.windows.insert(app, next);
+        } else {
+            self.windows.remove(&app);
+            self.under.remove(&app);
+        }
+        if self.shown == Some(id) {
+            self.shown = replacement;
+            (true, replacement)
+        } else {
+            (false, None)
+        }
+    }
 }
 
 thread_local! {
@@ -399,9 +441,7 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
                     .or_else(|| if lower.is_empty() { PRELOAD.lock().ok().and_then(|mut p| p.take()).map(|a| a.to_string()) } else { None })
                     .or_else(|| w.pending.clone().filter(|p| lower.is_empty() || !p.contains('.') || lower.contains(&p.to_lowercase())));
                 if let Some(app) = app {
-                    if !w.windows.contains_key(&app) {
-                        w.windows.insert(app.clone(), id);
-                    }
+                    w.track_opened(app.clone(), id);
                     if w.pending.as_deref() == Some(app.as_str()) {
                         w.pending = None;
                     }
@@ -607,15 +647,11 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
             frame_taken(shown == Some(id) && g.get_app_open());
         }
         ToUi::Closed { id } => {
-            let mut was_shown = false;
-            WL.with(|w| {
-                let mut w = w.borrow_mut();
-                w.windows.retain(|_, v| *v != id);
-                if w.shown == Some(id) {
-                    w.shown = None;
-                    was_shown = true;
-                }
-            });
+            let (was_shown, replacement) = WL.with(|w| w.borrow_mut().track_closed(id));
+            if let Some(next) = replacement {
+                send(ToWl::Show(Some(next)));
+                return;
+            }
             if was_shown {
                 g.set_wl_has_frame(false);
                 if g.get_pip() {
@@ -1258,7 +1294,9 @@ pub fn kill_app(app: &str) {
         }
     });
     WL.with(|w| {
-        w.borrow_mut().windows.remove(app);
+        let mut w = w.borrow_mut();
+        w.windows.remove(app);
+        w.under.remove(app);
     });
 }
 
@@ -1979,5 +2017,36 @@ mod finger_tests {
         assert!(!allowed_app_scheme_uri("javascript:alert(1)"));
         assert!(!allowed_app_scheme_uri("tuba://bad\nline"));
         assert_eq!(gvariant_single_quoted("tuba://a'b\\c"), "'tuba://a\\'b\\\\c'");
+    }
+
+    #[test]
+    fn closing_old_window_keeps_new_window_shown() {
+        let mut w = Wl::default();
+        // onboarding window opens and is shown
+        w.track_opened("linux.tuba".into(), 1);
+        w.shown = Some(1);
+        // main window opens before onboarding closes
+        w.track_opened("linux.tuba".into(), 2);
+        w.shown = Some(2);
+        assert_eq!(w.windows.get("linux.tuba"), Some(&2));
+        // closing onboarding window does not close the app
+        assert_eq!(w.track_closed(1), (false, None));
+        assert_eq!(w.windows.get("linux.tuba"), Some(&2));
+        assert_eq!(w.shown, Some(2));
+        // closing the remaining window dismisses the app
+        assert_eq!(w.track_closed(2), (true, None));
+        assert!(w.windows.is_empty());
+        assert_eq!(w.shown, None);
+    }
+
+    #[test]
+    fn closing_top_window_restores_previous_window() {
+        let mut w = Wl::default();
+        w.track_opened("linux.tuba".into(), 1);
+        w.track_opened("linux.tuba".into(), 2);
+        w.shown = Some(2);
+        assert_eq!(w.track_closed(2), (true, Some(1)));
+        assert_eq!(w.windows.get("linux.tuba"), Some(&1));
+        assert_eq!(w.shown, Some(1));
     }
 }
