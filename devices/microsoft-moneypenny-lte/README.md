@@ -96,6 +96,9 @@ default" on the install page.
 
 ## Building the full 636 stack (`rm1027-all-0648`)
 
+> Branching, rebuild, upstream comparison, and backup rules for this port are
+> documented in [`BRANCHING.md`](BRANCHING.md).
+
 The branch `rm1027-all-0648` (HEAD `7c22144`, `RELEASE` = `0.6.48`) consolidates
 the full Lumia 636 stack, the official upstream **`v0.6.48` (`b1b5df1`)**
 release, and the separate local fixes from the previous worktrees into one
