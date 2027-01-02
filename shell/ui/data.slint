@@ -318,6 +318,8 @@ export global Shell {
     in-out property <bool> wl-full: false;
     // on-screen keyboard for the outside app (no text-input protocol yet)
     in-out property <bool> wl-kb: false;
+    // the outside app's field takes plain letters only (a password, a number)
+    in-out property <bool> wl-latin: true;
     callback wl-touch(int, int, length, length);
     // back inside the outside app (Android back key, browser history)
     callback wl-back();
@@ -560,6 +562,10 @@ export global Cam {
     in-out property <int> mode: 0;
     // a photo is being taken
     in property <bool> busy: false;
+    // the camera shutter is actively exposing frames
+    in property <bool> exposing: false;
+    // night mode: allow still exposures up to 2.0 sec
+    in-out property <bool> night: false;
     in property <bool> recording: false;
     in property <string> rec-time: "0:00";
     in property <image> last;
@@ -586,6 +592,17 @@ export global Cam {
     in property <bool> level: false;
     in property <float> roll: 0;
     in property <bool> roll-ok: false;
+    // touch-to-focus ring & inline EV exposure compensation (-2.0..+2.0 stops)
+    in property <bool> focus-show: false;
+    in property <float> focus-x: 0.5;
+    in property <float> focus-y: 0.5;
+    // 0 = idle, 1 = focusing, 2 = locked
+    in property <int> focus-state: 0;
+    in property <float> ev: 0.0;
+    in property <string> ev-label: "";
+    callback tap-focus(float, float);
+    callback set-ev(float);
+    callback reset-ev();
     callback shutter();
     callback focus();
     callback flip();
@@ -988,6 +1005,8 @@ export global WebG {
     in property <[WebTab]> tabs;
     in property <int> cur: 0;
     in-out property <bool> lite: true;
+    in-out property <bool> nojs: false;
+    in-out property <bool> noimg: false;
     in-out property <bool> editing: false;
     in-out property <bool> tabs-open: false;
     in-out property <bool> menu-open: false;
@@ -1001,6 +1020,8 @@ export global WebG {
     callback select(int);
     callback close(int);
     callback set-lite(bool);
+    callback set-nojs(bool);
+    callback set-noimg(bool);
     callback typed(string);
     callback copy-link();
     // bookmarks (a row under the address field) and the star in the menu
@@ -1142,6 +1163,12 @@ export global Settings {
     in-out property <bool> name-open: false;
     in property <string> name-title;
     in property <string> name-text;
+    // what is asked ("" the device name), the word in the empty field, a
+    // password behind dots, and whether it may be left empty
+    in property <string> name-key;
+    in property <string> name-hint;
+    in property <bool> name-secret: false;
+    in property <bool> name-empty: false;
     callback name-done(string);
     // Settings > Accounts: the sheet that adds a calendar account. The
     // password is only in its field, which goes away with the sheet

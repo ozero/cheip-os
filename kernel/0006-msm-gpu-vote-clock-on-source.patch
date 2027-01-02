@@ -1,27 +1,37 @@
---- a/drivers/gpu/drm/msm/msm_gpu.c	2026-11-30 12:34:23.910375144 +0100
-+++ b/drivers/gpu/drm/msm/msm_gpu.c	2026-11-30 12:34:33.369328895 +0100
-@@ -57,8 +57,23 @@
+--- a/drivers/gpu/drm/msm/msm_gpu.c
++++ b/drivers/gpu/drm/msm/msm_gpu.c
+@@ -57,6 +57,8 @@ static int disable_pwrrail(struct msm_gpu *gpu)
  
  static int enable_clk(struct msm_gpu *gpu)
  {
--	if (gpu->core_clk && gpu->fast_rate)
-+	if (gpu->core_clk && gpu->fast_rate) {
-+		struct clk *src = clk_get_parent(gpu->core_clk);
++	int ret;
 +
+ 	if (gpu->core_clk && gpu->fast_rate)
  		dev_pm_opp_set_rate(&gpu->pdev->dev, gpu->fast_rate);
-+		/*
-+		 * Cheip OS (MSM8226): the core clock is a branch of the RPM
-+		 * gfx3d clock and does not pass the rate up, so the RPM vote
-+		 * stayed at the boot handoff value. Vote the OPP rate on the
-+		 * source itself
-+		 */
-+		if (src) {
-+			int r = clk_set_rate(src, gpu->fast_rate);
-+
-+			pr_info_once("cheip: gpu clock source set to %lu (ret %d), reads %lu\n",
-+				     gpu->fast_rate, r, clk_get_rate(src));
-+		}
-+	}
  
- 	/* Set the RBBM timer rate to 19.2Mhz */
+@@ -64,7 +66,24 @@ static int enable_clk(struct msm_gpu *gpu)
  	if (gpu->rbbmtimer_clk)
+ 		clk_set_rate(gpu->rbbmtimer_clk, 19200000);
+ 
+-	return clk_bulk_prepare_enable(gpu->nr_clocks, gpu->grp_clks);
++	ret = clk_bulk_prepare_enable(gpu->nr_clocks, gpu->grp_clks);
++	if (ret)
++		return ret;
++
++	/*
++	 * Cheip OS (MSM8226): the core clock hangs from the RPM gfx3d clock,
++	 * and clk-smd-rpm silently drops a rate set while that clock is off.
++	 * The rate set above never got there: the RPM kept a vote of INT_MAX
++	 * and clk_get_rate() said 2147 MHz, which also spoils the load that
++	 * devfreq works out. Set it again now that the clock is on
++	 */
++	if (gpu->core_clk && gpu->fast_rate) {
++		ret = clk_set_rate(gpu->core_clk, gpu->fast_rate);
++		pr_info_once("cheip: gpu clock set to %u (ret %d), reads %lu\n",
++			     gpu->fast_rate, ret, clk_get_rate(gpu->core_clk));
++	}
++
++	return 0;
+ }
+ 
+ static int disable_clk(struct msm_gpu *gpu)

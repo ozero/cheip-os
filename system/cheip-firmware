@@ -273,6 +273,10 @@ if ! off modem && [ -e /var/lib/cheip/modem-on ] && modem_files; then
 		  # "radio" switched off (no SIM, the modem only for its GPS) the
 		  # modem stays in flight mode
 		  timeout 90 /usr/libexec/cheip/cheip-sim-start $(off radio && echo --radio-off)
+		  # Device-specific modem tuning (e.g. LTE-only on Lumia 636 in Japan)
+		  if [ -x /usr/libexec/cheip/cheip-modem-setup ]; then
+			/usr/libexec/cheip/cheip-modem-setup || true
+		  fi
 		  # ModemManager looked before the SIM was ready and gave up on it:
 		  # ended, it comes back by itself (D-Bus) and looks again
 		  if mmcli -m any 2>/dev/null | grep -q sim-missing; then

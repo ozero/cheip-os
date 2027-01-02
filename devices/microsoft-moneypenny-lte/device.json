@@ -5,7 +5,7 @@
   "pmos_device": "qcom-msm8226",
   "status": "port",
   "maintainer": "ozero",
-  "tested": "0.6.46",
+  "tested": "0.6.35",
   "works": [
     "display",
     "touch",
@@ -16,29 +16,16 @@
     "battery",
     "usb",
     "wifi",
-    "bluetooth",
     "audio-speaker",
-    "microphone",
-    "headphone-jack",
     "vibration",
     "power-key",
     "volume-keys",
-    "backlight",
-    "suspend",
-    "camera",
-    "camera-rear",
-    "modem",
-    "mobile-data",
-    "sms",
-    "gps",
-    "calls"
+    "camera"
   ],
   "missing": [
-    "proximity",
-    "ambient-light",
-    "camera-front",
-    "flash"
+    "modem",
+    "suspend"
   ],
   "install": "lumia-sd",
-  "notes": "RM-1027 (TD-LTE), MSM8926 (Snapdragon 400, 4x Cortex-A7), 1 GB RAM, Adreno 305, 480x854. The Lumia 630/635/636/638 board (moneypenny) on the Lumia 735's SoC: same kernel, BootShim and lk1st as the 735, only the device tree differs (dtb.py). Checked on 0.6.35 (Dec 10-12) and on 0.6.46 with the maintainer's full 636 stack (Dec 15-25); a plain official 0.6.46 image with only this folder has not been re-tested after Dec 12. The works list reflects the full stack: calls/VoLTE (Rakuten Mobile 440-11 only), SMS, mobile data, GPS XTRA, suspend with modem/USB wake, headphone jack and the optional rear-camera stack need shared shell/kernel/system changes that are not all in main yet (see README). In current main, display, touch, GPU, rotation, Wi-Fi, Bluetooth media audio, charging, keys, vibration, backlight and the package's automatic sleep are available. Limits: emergency calls (110/118/119/112/911) are blocked and unsupported; no proximity or ambient-light sensor; Bluetooth call audio (HFP/SCO), call hold and a second call are missing; headset microphone is not switched; other moneypenny models (630/635/638) are untested and the 630 is MSM8226 (needs its own tree)."
+  "notes": "RM-1027 (TD-LTE, China), MSM8926 (Snapdragon 400, 4x Cortex-A7), 1 GB RAM, Adreno 305, 480x854. The Lumia 630/635/636/638 board (moneypenny) on the Lumia 735's SoC: same kernel, BootShim and lk1st as the 735, only the device tree differs (dtb.py). Wi-Fi connects (wcn36xx); Bluetooth shows hci0, pairing not tested. Battery level is estimated from the PMIC's battery voltage, as on the 735 (no fuel gauge driver). Sound: the speaker plays through the 735's sound card (\"Lumia 735\", WCD9302 codec), which registers about two minutes after boot; headphones and microphone not tested. Vibration: the motor runs from PMIC LDO28 (regulator-haptic). Camera: 5 MP SMIA rear sensor (Toshiba 0x0c-563a on CCI bus 0, 0x10) with built-in VCM autofocus over MSM8226 CAMSS (csiphy0, 2 lanes); preview/video in 2x2 binning (1280x960, 31 fps) and full 2592x1944 stills through the shell's V4L2 RAW path. Sensors: KX022 accelerometer only; the proximity sensor is the touchscreen's (Windows driver), none under Linux. Other moneypenny models (630/635/638) are untested; the 630 is MSM8226 and needs its own tree."
 }

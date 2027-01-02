@@ -243,6 +243,8 @@ fn apply(ui: &AppWindow, st: &Value) {
     g.set_can_forward(b("can_forward"));
     g.set_secure(b("secure") || url.is_empty());
     g.set_lite(b("lite"));
+    g.set_nojs(b("nojs"));
+    g.set_noimg(b("noimg"));
     g.set_cur(st.get("cur").and_then(|v| v.as_i64()).unwrap_or(0) as i32);
     let tabs: Vec<WebTab> = st
         .get("tabs")
@@ -355,6 +357,20 @@ pub fn wire(ui: &AppWindow) {
         if let Some(ui) = controller::ui_handle() {
             ui.global::<WebG>().set_lite(on);
             controller::toast(&ui, &tr(if on { "Lite on: no ads, no trackers" } else { "Lite off: full pages, slower" }));
+        }
+    });
+    g.on_set_nojs(|on| {
+        send(json!({ "nojs": on }));
+        if let Some(ui) = controller::ui_handle() {
+            ui.global::<WebG>().set_nojs(on);
+            controller::toast(&ui, if on { "JavaScript off: faster pages" } else { "JavaScript on" });
+        }
+    });
+    g.on_set_noimg(|on| {
+        send(json!({ "noimg": on }));
+        if let Some(ui) = controller::ui_handle() {
+            ui.global::<WebG>().set_noimg(on);
+            controller::toast(&ui, if on { "Images off: faster pages" } else { "Images on" });
         }
     });
     g.on_typed(|t| {

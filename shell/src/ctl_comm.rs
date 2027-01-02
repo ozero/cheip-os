@@ -148,7 +148,7 @@ pub fn dial_matches(st: &State, dial: &str) -> Vec<ContactRow> {
 pub fn push_phone(ui: &AppWindow, st: &State) {
     let now = Local::now().naive_local();
     let p = ui.global::<Phone>();
-    p.set_modem_ok(st.modem_ok);
+    p.set_modem_ok(st.modem_ok && !IMS_UNAVAILABLE.with(|f| f.get()));
     p.set_contacts(model(contact_rows(st)));
     let mut calls: Vec<(String, CallRow)> = st
         .store
@@ -304,17 +304,22 @@ pub fn push(ui: &AppWindow, st: &State) {
 fn show_call(ui: &AppWindow, st: &mut State) {
     let ringing_now = st.call.as_ref().map(|c| c.incoming && c.answered_at.is_none()).unwrap_or(false);
     if ringing_now {
+        if st.screen_off {
+            let _ = slint::invoke_from_event_loop(crate::controller::wake_screen);
+        }
         crate::controller::start_ring(st);
     } else {
         crate::controller::stop_ring(st);
     }
     let p = ui.global::<Phone>();
     // call audio from the moment we dial or answer (the ringback tone of an
-    // outgoing call comes from the network, through the same path)
-    if st.live {
+    // outgoing call comes from the network, through the same path).
+    // Userspace VoLTE (`cheip-phone`) manages its own ALSA path; do not open CS-Voice.
+    let uses_ims = st.call.as_ref().is_some_and(|c| modem::is_ims_call(&c.path)) || modem::ims_available();
+    if st.live && !uses_ims {
         crate::voice::talking(st.call.as_ref().is_some_and(|c| c.answered_at.is_some()));
     }
-    if st.live && st.call.is_some() && !ringing_now && !st.voice_on {
+    if st.live && st.call.is_some() && !ringing_now && !st.voice_on && !uses_ims {
         st.voice_on = true;
         let speaker = p.get_call_speaker();
         std::thread::spawn(move || crate::voice::start(speaker));
@@ -431,7 +436,7 @@ fn store_incoming(ui: &AppWindow, st: &mut State, list: Vec<modem::Sms>) {
         if added && !blocked {
             fresh += 1;
             let who = name_or_number(st, &sms.number);
-            crate::controller::post(ui, st, "messages", &who, &sms.text, crate::feedback::Sound::Message);
+            crate::controller::post(ui, st, "messages", &who, &one_line(&sms.text), crate::feedback::Sound::Message);
         }
         // Salvato in locale: lo togliamo dalla SIM/modem che ha poco spazio
         modem::delete_sms(&sms.path);
@@ -478,7 +483,7 @@ pub fn simulate_message(ui: &AppWindow, st: &mut State, number: &str, text: &str
     let who = name_or_number(st, number);
     push_threads(ui, st);
     push_conversation(ui, st);
-    crate::controller::post(ui, st, "messages", &who, text, crate::feedback::Sound::Message);
+    crate::controller::post(ui, st, "messages", &who, &one_line(text), crate::feedback::Sound::Message);
 }
 
 /// Country calling codes for the new-contact picker
@@ -699,12 +704,39 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             return;
         }
         new_call_turn();
+        if modem::is_emergency(&number) {
+            crate::controller::toast(&ui, "Emergency calls (110/118/119) are not supported");
+            return;
+        }
         s.call = Some(CallState { number: number.to_string(), started_at: now_ts(), ..Default::default() });
-        if s.live && s.modem_ok {
-            let path = modem::dial(&number).unwrap_or_default();
-            if let Some(c) = s.call.as_mut() {
-                c.path = path;
-            }
+        if s.live && (s.modem_ok || modem::ims_available()) {
+            let num = number.to_string();
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                let res = modem::dial_checked(&num);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    let Some(st2) = crate::controller::shared() else { return };
+                    let mut s = st2.borrow_mut();
+                    match res {
+                        Ok(path) => {
+                            if let Some(c) = s.call.as_mut() {
+                                c.path = path;
+                            }
+                            show_call(&ui, &mut s);
+                        }
+                        Err(code) => {
+                            end_call(&ui, &mut s);
+                            let msg = match code {
+                                "emergency_unsupported" => crate::i18n::tr("Emergency calls (110/118/119) are not supported"),
+                                "not_registered" => crate::i18n::tr("Calls are not ready yet"),
+                                _ => crate::i18n::tr("Call failed"),
+                            };
+                            crate::controller::toast(&ui, &msg);
+                        }
+                    }
+                });
+            });
         } else if !s.live {
             // Screenshot e test: chiamata simulata subito attiva
             if let Some(c) = s.call.as_mut() {
@@ -717,9 +749,14 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     p.on_answer(with!(ui, st, |ui, s| {
         new_call_turn();
         let live = s.live;
+        // Stop ringtone before opening call audio so ALSA does not contend
+        crate::controller::stop_ring(&mut s);
         if let Some(c) = s.call.as_mut() {
-            if live {
-                modem::accept(&c.path);
+            if live && !c.path.is_empty() {
+                let path = c.path.clone();
+                std::thread::spawn(move || {
+                    modem::accept(&path);
+                });
             }
             c.answered_at = Some(now_ts());
         }
@@ -739,7 +776,10 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         new_call_turn();
         if let Some(c) = &s.call {
             if s.live && !c.path.is_empty() {
-                modem::hangup(&c.path);
+                let path = c.path.clone();
+                std::thread::spawn(move || {
+                    modem::hangup(&path);
+                });
             }
         }
         end_call(&ui, &mut s);
@@ -914,6 +954,8 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
 thread_local! {
     static SIM_SKIPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SIM_PATH: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static IMS_FAIL_NOTIFIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static IMS_UNAVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// SIM PIN screen: the code goes to ModemManager off the UI thread
@@ -973,8 +1015,35 @@ pub fn timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
             // Read on the background thread (mmcli is slow), never here
             let Some(ms) = crate::controller::hw_snapshot().and_then(|h| h.modem) else { return };
             let ok = ms.present;
+            let ims = modem::ims_status();
             let p = ui.global::<Phone>();
-            p.set_modem_label((if ok { ms.operator.clone() } else { "Modem not available".to_string() }).into());
+            if ims.present && !ims.ready {
+                IMS_UNAVAILABLE.with(|f| f.set(true));
+                let lbl = if ims.modem_failed {
+                    crate::i18n::tr("Restart phone for calls")
+                } else {
+                    crate::i18n::tr("Calls unavailable")
+                };
+                p.set_modem_ok(false);
+                p.set_modem_label(lbl.into());
+                if ims.modem_failed && !IMS_FAIL_NOTIFIED.with(|f| f.replace(true)) {
+                    crate::controller::post(
+                        &ui,
+                        &mut s,
+                        "phone",
+                        &crate::i18n::tr("Calls unavailable"),
+                        &crate::i18n::tr("Restart the phone to restore calls"),
+                        crate::feedback::Sound::Notification,
+                    );
+                }
+            } else {
+                IMS_UNAVAILABLE.with(|f| f.set(false));
+                if ims.ready {
+                    IMS_FAIL_NOTIFIED.with(|f| f.set(false));
+                }
+                p.set_modem_ok(ok);
+                p.set_modem_label((if ok { ms.operator.clone() } else { crate::i18n::tr("Modem not available") }).into());
+            }
             let set = ui.global::<Settings>();
             set.set_modem_operator(ms.operator.into());
             set.set_modem_signal(if ok { format!("{}%", ms.signal) } else { "--".into() }.into());
@@ -1027,6 +1096,11 @@ pub fn timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
                 }
             }
             (true, None) => {
+                // Wait briefly while an async outgoing dial is still setting up
+                let starting = s.call.as_ref().is_some_and(|cs| !cs.incoming && cs.path.is_empty() && now_ts() - cs.started_at < 4);
+                if starting {
+                    return;
+                }
                 end_call(&ui, &mut s);
                 return;
             }
@@ -1040,7 +1114,7 @@ pub fn timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
         slint::TimerMode::Repeated,
         std::time::Duration::from_secs(1),
         with!(ui, st, |_ui, s| {
-            if !s.modem_ok || CALLS_ASKED.with(|a| a.replace(true)) {
+            if (!s.modem_ok && !modem::ims_available()) || CALLS_ASKED.with(|a| a.replace(true)) {
                 return;
             }
             let turn = CALL_TURN.with(|t| t.get());
@@ -1060,17 +1134,116 @@ pub fn timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
         }),
     );
     let sms = slint::Timer::default();
+    let mut look = SmsCheck::new(Local::now().timestamp_millis());
     sms.start(
         slint::TimerMode::Repeated,
-        std::time::Duration::from_secs(15),
+        std::time::Duration::from_secs(1),
         with!(ui, st, |ui, s| {
-            if s.modem_ok {
+            if look.tick(Local::now().timestamp_millis()) && s.modem_ok {
                 let list = modem::received_sms();
                 store_incoming(&ui, &mut s, list);
             }
         }),
     );
     vec![status, calls, sms]
+}
+
+/// When to look for new texts: every 15 s of the wall clock while awake, and
+/// once on the second tick after the phone wakes from sleep. Timers count
+/// only awake time, and a phone woken by a text is awake about 5 s before it
+/// sleeps again: a 15 s timer found the text at the next press of the power
+/// key (636, 19 Dec 2026). The wait leaves ModemManager time to read the
+/// text off the modem; one look costs about 0.05 s, once per wake.
+pub struct SmsCheck {
+    last_tick: i64,
+    last_look: i64,
+    after_wake: u8,
+}
+
+impl SmsCheck {
+    const EVERY_MS: i64 = 15_000;
+    /// A gap between one-second ticks longer than this: the phone slept
+    const SLEPT_MS: i64 = 3_000;
+
+    pub fn new(now_ms: i64) -> Self {
+        Self { last_tick: now_ms, last_look: now_ms, after_wake: 0 }
+    }
+
+    /// Called every second with the wall clock in ms: true when it is time to look
+    pub fn tick(&mut self, now_ms: i64) -> bool {
+        let slept = now_ms - self.last_tick > Self::SLEPT_MS;
+        self.last_tick = now_ms;
+        // a clock set back would hold the next look for as long
+        if now_ms < self.last_look {
+            self.last_look = now_ms;
+        }
+        let due = if slept {
+            self.after_wake = 2;
+            false
+        } else if self.after_wake > 0 {
+            self.after_wake -= 1;
+            self.after_wake == 0
+        } else {
+            now_ms - self.last_look >= Self::EVERY_MS
+        };
+        if due {
+            self.last_look = now_ms;
+        }
+        due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SmsCheck;
+
+    /// Ticks once a second from `from` (ms) for `secs` seconds; the seconds
+    /// at which it looked for texts
+    fn run(c: &mut SmsCheck, from: i64, secs: i64) -> Vec<i64> {
+        (1..=secs).filter(|i| c.tick(from + i * 1000)).map(|i| from / 1000 + i).collect()
+    }
+
+    #[test]
+    fn awake_it_looks_every_15_s() {
+        let mut c = SmsCheck::new(0);
+        assert_eq!(run(&mut c, 0, 46), vec![15, 30, 45]);
+    }
+
+    #[test]
+    fn after_a_sleep_it_looks_on_the_second_tick() {
+        let mut c = SmsCheck::new(0);
+        assert_eq!(run(&mut c, 0, 5), Vec::<i64>::new());
+        // frozen 600 s: the first tick after the wake sees the clock jump
+        assert!(!c.tick(605_000), "not at once: ModemManager is still reading the text");
+        assert!(!c.tick(606_000));
+        assert!(c.tick(607_000));
+        // then every 15 s again while it stays awake
+        assert_eq!(run(&mut c, 607_000, 15), vec![622]);
+    }
+
+    #[test]
+    fn short_wakes_each_get_one_look() {
+        // awake 5 s, asleep 60 s, again and again: one look per wake
+        let mut c = SmsCheck::new(0);
+        let mut looks = 0;
+        let mut t = 0;
+        for _ in 0..10 {
+            t += 60_000;
+            for _ in 0..5 {
+                t += 1000;
+                looks += c.tick(t) as i32;
+            }
+        }
+        assert_eq!(looks, 10);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_stop_the_looks() {
+        let mut c = SmsCheck::new(10_000_000);
+        assert_eq!(run(&mut c, 10_000_000, 5), Vec::<i64>::new());
+        // the clock goes back an hour (network time)
+        assert_eq!(run(&mut c, 10_000_000 - 3_600_000, 16), vec![6416]);
+    }
 }
 
 /// Reads a .vcf (off the interface thread) and adds its contacts: Contacts >

@@ -1,18 +1,37 @@
 # Device files for Cheip OS on the Lumia 636 (RM-1027, microsoft-moneypenny-lte)
 pkgname=cheip-device-microsoft-moneypenny-lte
-pkgver=0.1
-pkgrel=0
+pkgver=0.2
+pkgrel=1
 pkgdesc="Cheip OS: Lumia 636 (microsoft-moneypenny-lte) device files"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
 license="GPL-3.0-or-later"
-depends="cheip-shell"
-options="!check"
-source="cheip-sleep cheip-modem-setup"
+depends="cheip-shell python3 py3-gobject3"
+# !fhs: the ModemManager D-Bus file goes in /usr/local/share, which D-Bus
+# reads before /usr/share (abuild refuses /usr/local without it)
+options="!check !fhs"
+source="cheip-sleep cheip-login1 cheip-login1.conf modemmanager.confd org.freedesktop.ModemManager1.service cheip-modem-setup cheip-xtra cheip-phone.initd 78-cheip-ims.rules cheip-jack cheip-jack.initd"
 
 package() {
 	# Sleep with the screen off: the shell asks for it (ctl_sleep.rs)
 	install -Dm755 "$srcdir"/cheip-sleep "$pkgdir"/usr/libexec/cheip/cheip-sleep
+	# ModemManager quiet while the phone sleeps: logind's PrepareForSleep, the
+	# part ModemManager uses (cheip-sleep starts it for a series of sleeps)
+	install -Dm755 "$srcdir"/cheip-login1 "$pkgdir"/usr/libexec/cheip/cheip-login1
+	install -Dm644 "$srcdir"/cheip-login1.conf "$pkgdir"/usr/share/dbus-1/system.d/cheip-login1.conf
+	# ModemManager started with --test-quick-suspend-resume, by OpenRC or by D-Bus
+	install -Dm644 "$srcdir"/modemmanager.confd "$pkgdir"/etc/conf.d/modemmanager
+	install -Dm644 "$srcdir"/org.freedesktop.ModemManager1.service "$pkgdir"/usr/local/share/dbus-1/system-services/org.freedesktop.ModemManager1.service
 	# The modem's APN and usage, before its radio goes on (cheip-firmware)
 	install -Dm755 "$srcdir"/cheip-modem-setup "$pkgdir"/usr/libexec/cheip/cheip-modem-setup
+	# Qualcomm XTRA satellite predictions for faster GPS fixes
+	install -Dm755 "$srcdir"/cheip-xtra "$pkgdir"/usr/libexec/cheip/cheip-xtra
+	# Userspace VoLTE/IMS daemon (binary built from phone/ -> /usr/libexec/cheip/cheip-phone)
+	install -Dm755 "$srcdir"/cheip-phone.initd "$pkgdir"/etc/init.d/cheip-phone
+	install -Dm644 "$srcdir"/78-cheip-ims.rules "$pkgdir"/etc/udev/rules.d/78-cheip-ims.rules
+	# Headphone jack: the sound follows the plug (needs kernel/0018)
+	install -Dm755 "$srcdir"/cheip-jack "$pkgdir"/usr/libexec/cheip/cheip-jack
+	install -Dm755 "$srcdir"/cheip-jack.initd "$pkgdir"/etc/init.d/cheip-jack
+	mkdir -p "$pkgdir"/etc/runlevels/default
+	ln -s /etc/init.d/cheip-jack "$pkgdir"/etc/runlevels/default/cheip-jack
 }

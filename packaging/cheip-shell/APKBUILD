@@ -9,7 +9,7 @@ url="https://cheipstudio.org"
 arch="armv7 aarch64 x86 x86_64"
 license="GPL-3.0-or-later"
 depends="dtc python3 postmarketos-bootsplash libstdc++ umtprd cloud-utils-growpart e2fsprogs-extra lsblk findmnt doas mesa-dri-gallium mesa-egl mesa-gbm mesa-utils busybox-extras wireless-regdb libcap-setcap dropbear networkmanager-cli iw gnome-keyring util-linux-misc modemmanager rmtfs rmtfs-openrc mobile-broadband-provider-info bluez bluez-obexd alsa-utils bluez-alsa bluez-alsa-openrc bluez-alsa-utils alsa-ucm-conf
-	gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav mupdf-tools yt-dlp nodejs espeak-ng qmi-utils"
+	gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav mupdf-tools yt-dlp nodejs espeak-ng qmi-utils v4l-utils"
 makedepends="linux-firmware-qcom gcc musl-dev cargo eudev-dev libinput-dev libdrm-dev mesa-dev libxkbcommon-dev fontconfig-dev libseat-dev
 	gstreamer-dev gst-plugins-base-dev"
 install="$pkgname.post-install $pkgname.post-upgrade"
@@ -88,6 +88,8 @@ package() {
 	install -Dm755 system/cheip-firmware "$pkgdir"/usr/libexec/cheip/cheip-firmware
 	install -Dm755 system/cheip-modem-firmware "$pkgdir"/usr/libexec/cheip/cheip-modem-firmware
 	install -Dm755 system/cheip-sim-start "$pkgdir"/usr/libexec/cheip/cheip-sim-start
+	install -Dm755 kernel/ssd/ssdtool.py "$pkgdir"/usr/libexec/cheip/cheip-ssdtool
+	install -Dm755 system/cheip-sim-activate "$pkgdir"/usr/libexec/cheip/cheip-sim-activate
 	# WCN3620 WLAN NV (linux-firmware qcom/apq8016/WCNSS_qcom_wlan_nv_sbc.bin)
 	install -Dm644 firmware/WCNSS_qcom_wlan_nv_wcn3620.bin "$pkgdir"/usr/share/cheip/wlan/WCNSS_qcom_wlan_nv.bin
 	install -Dm755 system/cheip-firmware.initd "$pkgdir"/etc/init.d/cheip-firmware
@@ -114,6 +116,11 @@ package() {
 		install -Dm644 "$f" "$pkgdir"/usr/share/plymouth/themes/cheip/"$(basename "$f")"
 	done
 	install -Dm755 scripts/dtb-lumia.py "$pkgdir"/usr/libexec/cheip/dtb-lumia.py
+	# Noto CJK (dependency of postmarketos-ui-cheip): the Japanese cut first,
+	# Korean and Chinese pages keep their own
+	install -Dm644 system/fonts/66-cheip-noto-cjk-jp.conf "$pkgdir"/usr/share/fontconfig/conf.avail/66-cheip-noto-cjk-jp.conf
+	mkdir -p "$pkgdir"/etc/fonts/conf.d
+	ln -s /usr/share/fontconfig/conf.avail/66-cheip-noto-cjk-jp.conf "$pkgdir"/etc/fonts/conf.d/66-cheip-noto-cjk-jp.conf
 	install -Dm644 system/cheip-wifi.conf "$pkgdir"/etc/NetworkManager/conf.d/cheip-wifi.conf
 	install -Dm644 keys/claude-dev.pub "$pkgdir"/usr/share/cheip/claude-dev.pub
 	install -Dm644 system/cheip-gpu.modprobe "$pkgdir"/etc/modprobe.d/cheip-gpu.conf
@@ -122,9 +129,9 @@ package() {
 	# long name "Lumia 735"): speaker, headphones, earpiece, mics
 	install -Dm644 "system/ucm/Lumia 735.conf" "$pkgdir/usr/share/alsa/ucm2/conf.d/apq8096/Lumia 735.conf"
 	install -Dm644 system/ucm/Lumia735/HiFi.conf "$pkgdir"/usr/share/alsa/ucm2/Lumia735/HiFi.conf
-	# Voice calls: q6voice for the Lumia kernel (kernel/q6voice, built out of
-	# tree against 6.16.12), loaded by alias from the DT. cheip-voice holds
-	# the CS-Voice PCM open while a call runs
+	# Out-of-tree modules for the Lumia kernel (6.16.12): q6voice for CS voice
+	# calls and cheip_ssd for TrustZone SSD modem firmware decryption.
+	# cheip-voice holds the CS-Voice PCM open while a call runs
 	if [ "$CARCH" = armv7 ]; then
 		for f in kernel/prebuilt/6.16.12/*.ko; do
 			install -Dm644 "$f" "$pkgdir"/lib/modules/6.16.12/extra/cheip/"$(basename "$f")"

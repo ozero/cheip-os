@@ -206,7 +206,19 @@ pub fn start(ui: &AppWindow) {
     i_slint_backend_linuxkms::set_touch_hook(touch_hook);
     g.on_wl_touch(|kind, slot, x, y| {
         if kind == 2 {
-            LAST_TAP.with(|t| t.set(Some(std::time::Instant::now())));
+            // any lift, a long press too: it can move to another field
+            crate::ctl_ime::app_touched();
+        }
+        // Only a real tap counts: a scroll ends with the finger lifted too,
+        // and it reopened the keyboard over a page that kept a field focused.
+        // A new touch also forgets the tap before it: a field focused by the
+        // page while this finger is down must not borrow that old tap
+        let now = std::time::Instant::now();
+        if kind == 0 {
+            LAST_TAP.with(|t| t.set(None));
+        }
+        if TOUCH_TAP.with(|t| t.borrow_mut().touch(kind, x, y, now)) {
+            LAST_TAP.with(|t| t.set(Some(now)));
             // a field that already had the focus before the tap (a terminal
             // like Console: its text input is on from the start): the tap
             // opens the keyboard (05/12)
@@ -464,6 +476,10 @@ fn on_event(ui: &AppWindow, ev: ToUi) {
         // Only after a tap in the app: a page that puts the cursor in a field
         // by itself (YouTube, search pages) opened the keyboard over half the
         // screen as soon as the browser opened (04/12)
+        ToUi::Field { latin } => {
+            g.set_wl_latin(latin);
+            crate::ctl_ime::field_changed(&ui);
+        }
         ToUi::Keyboard(on) => {
             KB_WANT.with(|k| k.set(on));
             let tapped = LAST_TAP.with(|t| t.get().map(|t| t.elapsed() < std::time::Duration::from_millis(3000)).unwrap_or(false));
@@ -596,11 +612,56 @@ static PRELOAD: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(N
 /// The next browser start is a standby one (CHEIP_WEB_STANDBY)
 static BROWSER_STANDBY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A finger on an outside app: only a short, still touch is a tap. A scroll
+/// or a pinch moves the finger and must not open the keyboard over a field
+/// the page already had focused (the keyboard opened on every swipe on
+/// b.hatena.ne.jp, where a search field stays focused behind the page)
+#[derive(Default)]
+struct TouchTap {
+    start: Option<(f32, f32, std::time::Instant)>,
+    moved: bool,
+}
+
+impl TouchTap {
+    /// A finger drifts a few pixels in a tap; scrolling goes far past this
+    const SLOP: f32 = 16.0;
+    const MAX_TIME: std::time::Duration = std::time::Duration::from_millis(700);
+
+    /// A touch event (0 down, 1 move, 2 up); true when it ends a tap
+    fn touch(&mut self, kind: i32, x: f32, y: f32, now: std::time::Instant) -> bool {
+        match kind {
+            0 => {
+                self.start = Some((x, y, now));
+                self.moved = false;
+                false
+            }
+            1 => {
+                if let Some((sx, sy, _)) = self.start {
+                    if (x - sx).abs() > Self::SLOP || (y - sy).abs() > Self::SLOP {
+                        self.moved = true;
+                    }
+                }
+                false
+            }
+            2 => {
+                let tap = match self.start.take() {
+                    Some((_, _, t)) => !self.moved && now.saturating_duration_since(t) <= Self::MAX_TIME,
+                    None => false,
+                };
+                self.moved = false;
+                tap
+            }
+            _ => false,
+        }
+    }
+}
+
 thread_local! {
-    /// The last finger lifted in an outside app (the keyboard may open after it)
+    /// The last tap in an outside app (the keyboard may open after it)
     static LAST_TAP: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
     // what the app's text input asks for right now (keyboard or not)
     static KB_WANT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TOUCH_TAP: RefCell<TouchTap> = RefCell::new(TouchTap::default());
 }
 
 /// The screen is off (locked): nothing new starts
@@ -1748,6 +1809,38 @@ pub fn standby() -> bool {
     SCREEN_OFF.load(Ordering::Relaxed)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::TouchTap;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn tap_is_short_and_still() {
+        let mut t = TouchTap::default();
+        let n = Instant::now();
+        assert!(!t.touch(0, 100.0, 100.0, n));
+        assert!(!t.touch(1, 104.0, 103.0, n + Duration::from_millis(50)));
+        assert!(t.touch(2, 104.0, 103.0, n + Duration::from_millis(120)));
+        assert!(!t.touch(2, 104.0, 103.0, n + Duration::from_millis(150)));
+    }
+
+    #[test]
+    fn scroll_does_not_count_as_tap() {
+        let mut t = TouchTap::default();
+        let n = Instant::now();
+        assert!(!t.touch(0, 180.0, 450.0, n));
+        assert!(!t.touch(1, 180.0, 400.0, n + Duration::from_millis(40)));
+        assert!(!t.touch(2, 180.0, 210.0, n + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn long_press_does_not_count_as_tap() {
+        let mut t = TouchTap::default();
+        let n = Instant::now();
+        assert!(!t.touch(0, 100.0, 100.0, n));
+        assert!(!t.touch(2, 100.0, 100.0, n + Duration::from_millis(900)));
+    }
+}
 #[cfg(test)]
 mod finger_tests {
     use super::*;

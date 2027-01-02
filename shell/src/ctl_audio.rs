@@ -69,6 +69,9 @@ thread_local! {
     /// seconds to go back to after the output changed; 0 none
     static RESUME: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static ORDER: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static ROUTE_SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// When a lost Bluetooth relay last sent for a new output
+    static RELAY_ASKED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
 pub(crate) fn cache() -> PathBuf {
@@ -297,9 +300,46 @@ fn tick(ui: &AppWindow) {
     if crate::ctl_mpris::tick(ui) {
         return;
     }
+    // a new sound output (Bluetooth headphones on or off): the song goes on
+    // there from the same place
+    let route = crate::system::audio_route_gen();
     let a = ui.global::<Audio>();
+    if ROUTE_SEEN.with(|r| r.replace(route)) != route {
+        // the headphones went: pause where it was, like on Android, not on
+        // out loud from the speaker
+        let lost = crate::system::audio_route_lost(route);
+        PLAYER.with(|p| {
+            if let Some(p) = p.borrow_mut().as_mut() {
+                if lost {
+                    p.halt();
+                } else {
+                    p.reopen();
+                }
+            }
+        });
+        if lost && a.get_playing() {
+            a.set_playing(false);
+            a.set_buffering(false);
+        }
+    }
     if !a.get_active() {
         return;
+    }
+    // the Bluetooth relay quit (headphones off or out of reach): the music
+    // plays into the loopback with nobody there. Find the output now, not
+    // at the 15 s check
+    #[cfg(feature = "native")]
+    if a.get_playing() && crate::system::bt_relay_lost() {
+        let due = RELAY_ASKED.with(|t| {
+            let due = t.get().is_none_or(|at| at.elapsed().as_secs() >= 3);
+            if due {
+                t.set(Some(std::time::Instant::now()));
+            }
+            due
+        });
+        if due {
+            std::thread::spawn(crate::system::audio_route);
+        }
     }
     let (pos, dur, ev) = PLAYER.with(|p| {
         let p = p.borrow();
@@ -326,14 +366,21 @@ fn tick(ui: &AppWindow) {
     match ev {
         Event::Eos => next(ui, 1),
         Event::Error(e) => {
+            // close the pipeline: left running after an output error it
+            // raced through the song in silence (Bluetooth headphones off,
+            // 10/12). Play goes on from the same place
             PLAYER.with(|p| {
                 if let Some(p) = p.borrow_mut().as_mut() {
-                    p.stop();
+                    p.halt();
                 }
             });
             a.set_playing(false);
             a.set_buffering(false);
             controller::toast(ui, &crate::i18n::trf("Playback stopped: %1", &[&e.chars().take(60).collect::<String>()]));
+            // the output may be gone (headphones off): pick the new one now,
+            // not at the next check in up to 15 s, so play works at once
+            #[cfg(feature = "native")]
+            std::thread::spawn(crate::system::audio_route);
         }
         Event::None => {}
     }

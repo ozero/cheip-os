@@ -97,40 +97,41 @@ fn main() {
             }
             ToUi::Closed { id } => eprintln!("closed {id}"),
             ToUi::Keyboard(on) => eprintln!("keyboard {on}"),
+            ToUi::Field { latin } => eprintln!("field, latin {latin}"),
             ToUi::Full(on) => eprintln!("full screen {on}"),
             ToUi::Scene { id, layers } => {
-                frames += 1;
-                for l in &layers {
-                    let kind = match &l.content {
-                        cheip_shell::wl::LayerContent::Keep => "keep".to_string(),
-                        cheip_shell::wl::LayerContent::Shm { w, h: hh, bgra, pixels, damage } => {
-                            if frames >= 4 {
-                                let mut px = pixels.lock().unwrap().clone();
-                                if *bgra {
-                                    for p in px.chunks_exact_mut(4) {
-                                        p.swap(0, 2);
-                                    }
+            frames += 1;
+            for l in &layers {
+                let kind = match &l.content {
+                    cheip_shell::wl::LayerContent::Keep => "keep".to_string(),
+                    cheip_shell::wl::LayerContent::Shm { w, h: hh, bgra, pixels, damage } => {
+                        if frames >= 4 {
+                            let mut px = pixels.lock().unwrap().clone();
+                            if *bgra {
+                                for p in px.chunks_exact_mut(4) {
+                                    p.swap(0, 2);
                                 }
-                                image::save_buffer("/tmp/wltest-scene.png", &px, *w as u32, *hh as u32, image::ColorType::Rgba8).ok();
                             }
-                            format!("shm {w}x{hh} bgra {bgra} damage {damage:?}")
+                            image::save_buffer("/tmp/wltest-scene.png", &px, *w as u32, *hh as u32, image::ColorType::Rgba8).ok();
                         }
-                        cheip_shell::wl::LayerContent::Dma { token, w, h: hh, .. } => {
-                            h.tx.send(ToWl::Release(*token)).ok();
-                            format!("dma {w}x{hh}")
-                        }
-                    };
-                    eprintln!("scene {frames} win {id}: layer {} at {},{} {}x{} {kind}", l.key, l.x, l.y, l.w, l.h);
-                }
-                // a scene comes only when something changed on screen (two
-                // at start for a terminal), so typing waits for the second
-                if frames == 2 {
-                    h.tx.send(ToWl::Text("ls /".into())).ok();
-                    h.tx.send(ToWl::Key(28)).ok();
-                }
-                h.taken.store(true, Ordering::Release);
-                h.tx.send(ToWl::Presented).ok();
+                        format!("shm {w}x{hh} bgra {bgra} damage {damage:?}")
+                    }
+                    cheip_shell::wl::LayerContent::Dma { token, w, h: hh, .. } => {
+                        h.tx.send(ToWl::Release(*token)).ok();
+                        format!("dma {w}x{hh}")
+                    }
+                };
+                eprintln!("scene {frames} win {id}: layer {} at {},{} {}x{} {kind}", l.key, l.x, l.y, l.w, l.h);
             }
+            // a scene comes only when something changed on screen (two
+            // at start for a terminal), so typing waits for the second
+            if frames == 2 {
+                h.tx.send(ToWl::Text("ls /".into())).ok();
+                h.tx.send(ToWl::Key(28)).ok();
+            }
+            h.taken.store(true, Ordering::Release);
+            h.tx.send(ToWl::Presented).ok();
+        }
             ToUi::Dma { token, .. } => {
                 h.tx.send(ToWl::Release(token)).ok();
                 h.taken.store(true, Ordering::Release);

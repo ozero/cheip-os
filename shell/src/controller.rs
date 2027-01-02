@@ -376,6 +376,12 @@ impl State {
         self.toggles.iter().find(|t| t.id == id).map(|t| t.on).unwrap_or(false)
     }
 
+    /// Satellite data from Qualcomm for the GPS (Settings > Location): on
+    /// unless switched off
+    pub fn xtra_on(&self) -> bool {
+        self.store.data.prefs.get("xtra").is_none_or(|v| v != "0")
+    }
+
     /// Aggiunge una notifica all'elenco, senza suoni né banner
     pub fn notify(&mut self, app_id: &str, title: &str, text: &str) -> NotifItem {
         let now = Local::now();
@@ -804,7 +810,10 @@ pub fn apply_volumes(ui: &AppWindow) {
     if LIVE_AUDIO.with(|l| l.get()) {
         sys_set_volume(hw);
     }
-    crate::player::set_media_gain(if hw > 0.001 { media / hw } else { 0.0 });
+    // with the volume before the mix the media level is the softvol's and
+    // the music plays at full share
+    let share = if sys::soft_volume() { 1.0 } else { sys::volume_ratio(media, hw) };
+    crate::player::set_media_gain(share);
 }
 
 /// A system sound at volume v: the hardware goes up for it if needed, the
@@ -812,6 +821,12 @@ pub fn apply_volumes(ui: &AppWindow) {
 pub fn play_system(sound: crate::feedback::Sound, v: f32) {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.001 {
+        return;
+    }
+    // volume before the mix (the Lumia): the sound at its own level past
+    // the media volume, the codec and the music untouched
+    if sys::soft_volume() {
+        crate::feedback::play(sound, sys::level_gain(v));
         return;
     }
     let mut hw = HW_LEVEL.with(|h| h.get());
@@ -831,25 +846,71 @@ pub fn play_system(sound: crate::feedback::Sound, v: f32) {
     if v > hw {
         hw = v;
         HW_LEVEL.with(|h| h.set(hw));
-        if LIVE_AUDIO.with(|l| l.get()) {
-            sys_set_volume(hw);
-        }
         if let Some(ui) = ui_handle() {
             let media = ui.global::<Sys>().get_media_volume();
-            crate::player::set_media_gain(media / hw);
+            crate::player::set_media_gain(sys::volume_ratio(media, hw));
         }
+        hw_level_later(hw);
         // back to the media level once the sound is over (a ringtone or an
         // alarm plays again every cycle and lifts it again)
         let raised = hw;
         slint::Timer::single_shot(std::time::Duration::from_millis(3000), move || {
             if HW_LEVEL.with(|h| (h.get() - raised).abs() < 0.0001) {
                 if let Some(ui) = ui_handle() {
-                    apply_volumes(&ui);
+                    let media = ui.global::<Sys>().get_media_volume();
+                    HW_LEVEL.with(|h| h.set(media));
+                    if LIVE_AUDIO.with(|l| l.get()) {
+                        sys_set_volume(media);
+                    }
+                    media_gain_later(sys::volume_ratio(media, raised), sys::volume_ratio(media, media), media);
                 }
             }
         });
     }
-    crate::feedback::play(sound, v / hw);
+    crate::feedback::play(sound, sys::volume_ratio(v, hw));
+}
+
+/// What a player holds before its sound reaches the speaker: GStreamer's
+/// alsasink (200 ms) and dmix (8192 frames at 48 kHz, 170 ms)
+const OUT_LATENCY: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// The three amixer calls of sys::set_volume, measured on the Lumia 636
+const AMIXER_TIME: std::time::Duration = std::time::Duration::from_millis(330);
+
+/// The hardware goes up for a system sound only after the music's lower
+/// share has come through the buffers: at once, the music jumped for a
+/// third of a second (Lumia 636, 10/12). Late rather than early: early
+/// the music jumps, late it only dips under the notification. Dropped if
+/// the level changed meanwhile (the slider)
+fn hw_level_later(level: f32) {
+    if !LIVE_AUDIO.with(|l| l.get()) {
+        return;
+    }
+    slint::Timer::single_shot(OUT_LATENCY + std::time::Duration::from_millis(50), move || {
+        if HW_LEVEL.with(|h| (h.get() - level).abs() < 0.0001) {
+            sys_set_volume(level);
+        }
+    });
+}
+
+/// Coming back down the other way round: the hardware first, the music's
+/// share only once amixer is done, faded in over a third of a second.
+/// With the share back first the music came out of the raised hardware
+/// at full share for a moment, a loud jump that startles (10/12); this
+/// way the worst is a short dip. Each step is dropped if the level
+/// changed meanwhile
+fn media_gain_later(from: f32, to: f32, level: f32) {
+    const STEPS: u32 = 6;
+    let wait = if LIVE_AUDIO.with(|l| l.get()) { AMIXER_TIME + std::time::Duration::from_millis(100) } else { std::time::Duration::ZERO };
+    for n in 1..=STEPS {
+        let g = from + (to - from) * n as f32 / STEPS as f32;
+        let at = wait + std::time::Duration::from_millis(50 * n as u64);
+        slint::Timer::single_shot(at, move || {
+            if HW_LEVEL.with(|h| (h.get() - level).abs() < 0.0001) {
+                crate::player::set_media_gain(g);
+            }
+        });
+    }
 }
 
 /// Music, radio, a video or an app with sound in front: the volume keys
@@ -2801,6 +2862,7 @@ fn set_pref_ui(ui: &AppWindow, k: &str, v: i32) {
         "touchvib" => s.set_touch_vib(v != 0),
         "vibrate_ring" => s.set_vibrate_on_ring(v != 0),
         "kbd_preview" => ui.global::<Kbd>().set_preview(v != 0),
+        "kbd_ja" => ui.global::<Kbd>().set_ja(v != 0),
         "boost" => s.set_boost(v != 0),
         "saver_auto" => s.set_saver_auto(v),
         "standby_clean" => s.set_standby_clean(v != 0),
@@ -3192,15 +3254,16 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         let w = ui.as_weak();
         ui.global::<Kbd>().on_key(move |t| {
             if let Some(ui) = w.upgrade() {
+                // Japanese typing takes the letters until a word is chosen
                 #[cfg(feature = "native")]
-                if crate::ctl_wl::key(&ui, t.as_str()) {
+                if crate::ctl_ime::key(&ui, t.as_str()) {
                     return;
                 }
-                use slint::platform::WindowEvent;
-                ui.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
-                ui.window().dispatch_event(WindowEvent::KeyReleased { text: t });
+                send_key(&ui, t);
             }
         });
+        #[cfg(feature = "native")]
+        crate::ctl_ime::wire(ui, live);
     }
     {
         let s = ui.global::<Sys>();
@@ -3307,6 +3370,14 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         if matches!(id.as_str(), "wifi" | "airplane") {
             WIFI_SWITCHED.set(Some(std::time::Instant::now()));
         }
+        let xtra = s.xtra_on();
+        // While airplane mode is on the individual radios stay off
+        if s.toggle_on("airplane") && matches!(id.as_str(), "wifi" | "bt" | "dati") {
+            return;
+        }
+        let wifi_was = s.toggle_on("wifi");
+        let bt_was = s.toggle_on("bt");
+        let dati_was = s.toggle_on("dati");
         if let Some(t) = s.toggles.iter_mut().find(|t| t.id == id.as_str()) {
             t.on = !t.on;
             if live {
@@ -3321,17 +3392,51 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                             sys::helper(&["saver", arg]);
                         });
                     }
-                    "airplane" => {
-                        crate::modem::AIRPLANE.store(t.on, std::sync::atomic::Ordering::Relaxed);
-                        sys::radio("all", !t.on);
-                    }
+                    "airplane" => {}
                     "gps" => {
                         let on = t.on;
                         std::thread::spawn(move || {
                             crate::modem::set_location(on);
                         });
+                        if on {
+                            crate::modem::xtra_refresh(xtra);
+                        }
                     }
                     _ => {}
+                }
+            }
+        }
+        if id.as_str() == "airplane" {
+            let now = s.toggle_on("airplane");
+            if now {
+                // remember which radios were on so leaving airplane restores them
+                s.store.data.prefs.insert("airplane_wifi".into(), if wifi_was { "1" } else { "0" }.into());
+                s.store.data.prefs.insert("airplane_bt".into(), if bt_was { "1" } else { "0" }.into());
+                s.store.data.prefs.insert("airplane_dati".into(), if dati_was { "1" } else { "0" }.into());
+                s.store.save();
+                for tid in ["wifi", "bt", "dati"] {
+                    if let Some(t) = s.toggles.iter_mut().find(|t| t.id == tid) {
+                        t.on = false;
+                    }
+                }
+                if live {
+                    crate::modem::AIRPLANE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    sys::airplane(true, false, false, false);
+                }
+            } else {
+                let flag = |k: &str, fallback: bool| s.store.data.prefs.get(k).map(|v| v == "1").unwrap_or(fallback);
+                let wifi = flag("airplane_wifi", true);
+                let bt = flag("airplane_bt", s.store.data.prefs.get("t_bt").map(|v| v == "1").unwrap_or(false));
+                let dati = flag("airplane_dati", s.store.data.prefs.get("t_dati").map(|v| v == "1").unwrap_or(false));
+                for (tid, on) in [("wifi", wifi), ("bt", bt), ("dati", dati)] {
+                    if let Some(t) = s.toggles.iter_mut().find(|t| t.id == tid) {
+                        t.on = on;
+                    }
+                }
+                s.store.save();
+                if live {
+                    crate::modem::AIRPLANE.store(false, std::sync::atomic::Ordering::Relaxed);
+                    sys::airplane(false, wifi, bt, dati);
                 }
             }
         }
@@ -4388,7 +4493,9 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             .iter()
             .filter_map(|t| s.store.data.prefs.get(&format!("t_{t}")).map(|v| (t.to_string(), v == "1")))
             .collect();
+        let airplane_on = saved.iter().any(|(id, on)| id == "airplane" && *on);
         let live = s.live;
+        let xtra = s.xtra_on();
         drop(s);
         if let Ok(mut s) = st.try_borrow_mut() {
             for (id, on) in &saved {
@@ -4396,22 +4503,33 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                     t.on = *on;
                 }
             }
+            if airplane_on {
+                for tid in ["wifi", "bt", "dati"] {
+                    if let Some(t) = s.toggles.iter_mut().find(|t| t.id == tid) {
+                        t.on = false;
+                    }
+                }
+            }
             push_toggles(ui, &s);
         }
         if live {
+            if airplane_on {
+                crate::modem::AIRPLANE.store(true, std::sync::atomic::Ordering::Relaxed);
+                sys::airplane(true, false, false, false);
+            }
             for (id, on) in saved {
                 match id.as_str() {
-                    "bt" => sys::radio("bluetooth", on),
-                    "dati" => sys::radio("wwan", on),
-                    "airplane" if on => {
-                        crate::modem::AIRPLANE.store(true, std::sync::atomic::Ordering::Relaxed);
-                        sys::radio("all", false)
-                    }
+                    "bt" if !airplane_on => sys::radio("bluetooth", on),
+                    "dati" if !airplane_on => sys::radio("wwan", on),
+                    "airplane" if on => {}
                     "gps" if on => {
-                        std::thread::spawn(|| {
+                        std::thread::spawn(move || {
                             // the modem comes up a while after the shell
                             for _ in 0..20 {
                                 if crate::modem::set_location(true) {
+                                    // the satellite data once it answers
+                                    // (no network yet: again in 5 minutes)
+                                    crate::modem::xtra_refresh(xtra);
                                     break;
                                 }
                                 std::thread::sleep(std::time::Duration::from_secs(15));
@@ -4424,11 +4542,15 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             // Sound output follows the Bluetooth headphones: they reconnect on
             // their own once trusted, so check every 15 s (bluetoothctl is
             // cheap), and at once when a link comes or goes (read from /sys).
-            // What already plays is moved to headphones that just connected
+            // What already plays is moved to headphones that just connected.
+            // The first time the file is written whatever it says: a file from
+            // before (an update, headphones connected across a restart) can
+            // name the same output in an older form, straight to BlueALSA
+            // rather than through the relay
             std::thread::spawn(|| {
+                sys::audio_route_again();
                 let mut on_bt = sys::bt_route();
                 loop {
-                    sys::audio_route();
                     let now = sys::bt_route();
                     if now && !on_bt {
                         let _ = slint::invoke_from_event_loop(crate::ctl_audio::follow_headphones);
@@ -4443,6 +4565,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                             break;
                         }
                     }
+                    sys::audio_route();
                 }
             });
         }
@@ -4526,6 +4649,14 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
             if ui.global::<Shell>().get_screen_off() && HW_OFF.with(|t| { let n = t.get().wrapping_add(1); t.set(n); n % 6 != 0 }) {
                 return;
             }
+            // The Lumia's sound card registers about 100 s after boot, the
+            // shell now starts at about 35 s: until the card is there system
+            // sounds vibrate, then they play
+            if !HAS_AUDIO.with(|a| a.get()) && sys::has_audio() {
+                HAS_AUDIO.with(|a| a.set(true));
+                ui.global::<Sys>().set_has_audio(true);
+                crate::bg(sys::audio_route_again);
+            }
             push_hw(&ui);
         }
     }); }
@@ -4571,6 +4702,17 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
 
 thread_local! {
     static CLIPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A key or a text from the shell keyboard, to the field being typed into
+pub fn send_key(ui: &AppWindow, t: slint::SharedString) {
+    #[cfg(feature = "native")]
+    if crate::ctl_wl::key(ui, t.as_str()) {
+        return;
+    }
+    use slint::platform::WindowEvent;
+    ui.window().dispatch_event(WindowEvent::KeyPressed { text: t.clone() });
+    ui.window().dispatch_event(WindowEvent::KeyReleased { text: t });
 }
 
 /// The newest text of the keyboard's clipboard

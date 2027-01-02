@@ -1,0 +1,4 @@
+# The IMS connection's own QMI control channel (DATA6_CNTL): keep ModemManager
+# from reprobing the modem when cheip-phone opens it. ID_MM_PORT_IGNORE alone
+# is not enough; clear the marks added by 77-mm-qcom-soc.rules.
+SUBSYSTEM=="rpmsg", ATTR{name}=="DATA6_CNTL", ENV{ID_MM_CANDIDATE}="", ENV{ID_MM_PHYSDEV_UID}="", ENV{ID_MM_QCOM_SOC}="", ENV{ID_MM_PORT_TYPE_QMI}=""

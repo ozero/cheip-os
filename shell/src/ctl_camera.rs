@@ -52,7 +52,31 @@ struct St {
     retry_at: Option<Instant>,
     rec_path: Option<PathBuf>,
     rec_audio: bool,
+    /// When the touch-focus ring + EV slider should auto-fade
+    focus_until: Option<Instant>,
+    /// Current exposure compensation in stops (-2.0..=+2.0)
+    ev: f32,
     af: Af,
+}
+
+fn format_ev(ev: f32) -> String {
+    let q = (ev * 10.0).round() / 10.0;
+    if q.abs() < 0.05 {
+        String::new()
+    } else {
+        format!("{q:+.1}")
+    }
+}
+
+fn reset_focus_ui(ui: &AppWindow, s: &mut St) {
+    s.focus_until = None;
+    s.ev = 0.0;
+    crate::camera_raw::reset_controls();
+    let c = ui.global::<Cam>();
+    c.set_focus_show(false);
+    c.set_focus_state(0);
+    c.set_ev(0.0);
+    c.set_ev_label("".into());
 }
 
 thread_local! {
@@ -78,6 +102,29 @@ fn on_frame(w: u32, h: u32, data: Vec<u8>) {
             let c = ui.global::<Cam>();
             c.set_frame(image(w, h, &data));
             c.set_live(true);
+        }
+    });
+}
+
+fn on_gpu_frame(frame: crate::camera_gpu::GpuPreviewFrame) {
+    if PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = slint::invoke_from_event_loop(move || {
+        PENDING.store(false, Ordering::Release);
+        if let Some(ui) = ui_handle() {
+            if let Some((tex, ow, oh)) = crate::camera_gpu::render_preview_frame(frame) {
+                // SAFETY: `tex` is a live GL_TEXTURE_2D RGBA8 texture created on
+                // the UI thread's current EGL context and kept alive in PREVIEW_GPU.
+                let img = unsafe {
+                    slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(tex, (ow, oh).into())
+                        .origin(slint::BorrowedOpenGLTextureOrigin::TopLeft)
+                        .build()
+                };
+                let c = ui.global::<Cam>();
+                c.set_frame(img);
+                c.set_live(true);
+            }
         }
     });
 }
@@ -152,9 +199,11 @@ fn start_af(s: &mut St) {
 
 fn stop_preview(s: &mut St) {
     stop_af(s);
+    crate::camera_gpu::release_preview_gpu();
     if let Some(p) = s.preview.take() {
         p.finish();
     }
+    crate::camera_gpu::release_preview_gpu();
 }
 
 fn step_af(cam: &CamInfo, af: &mut Af) {
@@ -222,6 +271,7 @@ fn stop_all(ui: &AppWindow, s: &mut St) {
     }
     stop_preview(s);
     camera::set_torch(false);
+    reset_focus_ui(ui, s);
     ui.global::<Cam>().set_live(false);
 }
 
@@ -260,8 +310,10 @@ fn start_recording(ui: &AppWindow, s: &mut St) {
     let path = camera::new_path("Videos", "VID", "mp4");
     s.ui_rot = crate::ctl_rotate::current();
     let rot = total_rot(&cam, s.ui_rot);
+    let dev_rot = crate::ctl_rotate::device_orientation().unwrap_or(s.ui_rot);
+    let rec_rot = total_rot(&cam, dev_rot);
     let audio = REC_AUDIO.load(Ordering::Relaxed) && crate::perms::allowed("camera", "mic");
-    let rec = Rec { path: &path, rot, audio };
+    let rec = Rec { path: &path, rot: rec_rot, audio };
     match Preview::start(&cam, rot, cam.front, Some(rec), on_frame) {
         Ok(p) => {
             eprintln!("camera: recording {} (audio {audio})", path.display());
@@ -322,18 +374,22 @@ fn take_photo(ui: &AppWindow, s: &mut St) {
         camera::set_torch(false);
     }
     stop_preview(s);
-    let rot = total_rot(&cam, crate::ctl_rotate::current());
+    // Use the phone's physical orientation from the accelerometer so landscape
+    // photos are saved upright even when screen auto-rotate is locked off.
+    let dev_rot = crate::ctl_rotate::device_orientation().unwrap_or_else(crate::ctl_rotate::current);
+    let rot = total_rot(&cam, dev_rot);
     let wide = c.get_aspect() == 1;
     std::thread::spawn(move || {
-        let got = Still::grab(&cam, 8, flash || torch);
-        // the camera is free: the preview comes back while the photo is saved
-        CAPTURING.store(false, Ordering::Release);
+        let got = Still::grab_rgb(&cam, 8, flash || torch);
         let res = got.and_then(|(w, h, data)| {
             let path = camera::new_path("Pictures", "IMG", "jpg");
-            let (w, h, data) = camera::apply_zoom_rgba(w, h, data, camera::zoom());
-            let (w, h, data) = if wide { camera::crop_16_9(w, h, data) } else { (w, h, data) };
-            camera::save_jpeg(w, h, data, rot, &path).map(|thumb| (path, thumb))
+            let (w, h, data) = camera::apply_zoom_rgb(w, h, data, camera::zoom());
+            let (w, h, data) = if wide { camera::crop_16_9_rgb(w, h, data) } else { (w, h, data) };
+            camera::save_jpeg_rgb(w, h, data, rot, &path).map(|thumb| (path, thumb))
         });
+        // Release the camera after JPEG save finishes (~0.2 s with libjpeg-turbo)
+        // so the restarted preview never steals CPU from JPEG encoding.
+        CAPTURING.store(false, Ordering::Release);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = ui_handle() else { return };
             let c = ui.global::<Cam>();
@@ -462,6 +518,20 @@ fn tick() {
                     step_af(&cam, &mut s.af);
                 }
             }
+            // Update touch-focus lock state and auto-fade timer
+            if c.get_focus_show() {
+                if c.get_focus_state() == 1 {
+                    let locked = s.preview.as_ref().and_then(|p| p.focus_locked()).unwrap_or(true);
+                    if locked {
+                        c.set_focus_state(2);
+                        s.focus_until = Some(Instant::now() + Duration::from_millis(2600));
+                    }
+                }
+                if s.focus_until.is_some_and(|t| Instant::now() >= t) {
+                    c.set_focus_show(false);
+                    s.focus_until = None;
+                }
+            }
             return;
         }
         if CAPTURING.load(Ordering::Acquire) || s.retry_at.is_some_and(|t| Instant::now() < t) {
@@ -479,6 +549,7 @@ fn switch_to(ui: &AppWindow, idx: usize) {
         }
         stop_preview(&mut s);
         camera::set_torch(false);
+        reset_focus_ui(ui, &mut s);
         s.idx = idx;
         camera::set_zoom(100);
         if !s.cams[idx].front {
@@ -546,6 +617,16 @@ pub fn wire(ui: &AppWindow, live: bool) {
     c.set_aspect(pref_i("cam_aspect").clamp(0, 1));
     c.set_grid(pref_i("cam_grid") == 1);
     c.set_level(pref_i("cam_level") == 1);
+    let night_on = pref_i("cam_night") == 1;
+    c.set_night(night_on);
+    crate::camera_raw::set_night_mode(night_on);
+    crate::camera_raw::set_exposing_sink(Some(std::sync::Arc::new(|on| {
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_exposing(on);
+            }
+        });
+    })));
     c.on_timer_next(|| {
         let Some(ui) = ui_handle() else { return };
         let c = ui.global::<Cam>();
@@ -687,8 +768,68 @@ pub fn wire(ui: &AppWindow, live: bool) {
             ui.global::<Cam>().set_review(false);
         }
     });
+    c.on_tap_focus(|vx, vy| {
+        let Some(ui) = ui_handle() else { return };
+        ST.with(|st| {
+            let mut s = st.borrow_mut();
+            let Some(cam) = s.cams.get(s.idx).cloned() else { return };
+            let c = ui.global::<Cam>();
+            let rot = total_rot(&cam, s.ui_rot);
+            let wide = c.get_aspect() == 1;
+            let (sx, sy) = crate::camera_raw::view_to_sensor(vx, vy, rot, cam.front, wide);
+            let (sx, sy) = camera::unzoom(sx, sy, camera::zoom());
+            s.ev = 0.0;
+            crate::camera_raw::set_ev(0.0);
+            if let Some(ref p) = s.preview {
+                p.set_ev(0.0);
+                p.set_focus_point(sx, sy);
+            }
+            c.set_focus_x(vx.clamp(0.06, 0.94));
+            c.set_focus_y(vy.clamp(0.06, 0.94));
+            c.set_focus_state(1);
+            c.set_focus_show(true);
+            c.set_ev(0.0);
+            c.set_ev_label("".into());
+            s.focus_until = Some(Instant::now() + Duration::from_secs(5));
+        });
+    });
+    c.on_set_ev(|ev| {
+        let Some(ui) = ui_handle() else { return };
+        ST.with(|st| {
+            let mut s = st.borrow_mut();
+            let q = ((ev.clamp(-2.0, 2.0) * 10.0).round() / 10.0).clamp(-2.0, 2.0);
+            let q = if q.abs() < 0.05 { 0.0 } else { q };
+            s.ev = q;
+            crate::camera_raw::set_ev(q);
+            if let Some(ref p) = s.preview {
+                p.set_ev(q);
+            }
+            let c = ui.global::<Cam>();
+            c.set_ev(q);
+            c.set_ev_label(format_ev(q).into());
+            c.set_focus_show(true);
+            s.focus_until = Some(Instant::now() + Duration::from_secs(3));
+        });
+    });
+    c.on_reset_ev(|| {
+        let Some(ui) = ui_handle() else { return };
+        ST.with(|st| {
+            let mut s = st.borrow_mut();
+            s.ev = 0.0;
+            crate::camera_raw::set_ev(0.0);
+            if let Some(ref p) = s.preview {
+                p.set_ev(0.0);
+            }
+            let c = ui.global::<Cam>();
+            c.set_ev(0.0);
+            c.set_ev_label("".into());
+        });
+    });
 
     if live {
+        if crate::camera_gpu::preview_gpu_available() {
+            crate::camera_raw::set_gpu_preview_sink(Some(std::sync::Arc::new(on_gpu_frame)));
+        }
         let t = slint::Timer::default();
         t.start(slint::TimerMode::Repeated, Duration::from_millis(250), tick);
         TIMER.with(|x| *x.borrow_mut() = Some(t));

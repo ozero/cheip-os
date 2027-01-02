@@ -10,6 +10,7 @@ pub mod theme_file;
 pub mod ctl_appopts;
 pub mod calc;
 pub mod camera;
+pub mod camera_raw;
 #[cfg(feature = "native")]
 pub mod vault;
 #[cfg(feature = "native")]
@@ -34,6 +35,12 @@ pub mod ctl_mem;
 pub mod ctl_rotate;
 pub mod ctl_bright;
 pub mod ctl_battery;
+#[cfg(feature = "native")]
+pub mod ime;
+#[cfg(feature = "native")]
+pub mod ctl_ime;
+#[cfg(feature = "native")]
+pub mod camera_gpu;
 #[cfg(feature = "native")]
 pub mod ctl_wl;
 #[cfg(feature = "native")]

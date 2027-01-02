@@ -1,0 +1,16 @@
+--- a/drivers/gpu/drm/msm/msm_gpu.c
++++ b/drivers/gpu/drm/msm/msm_gpu.c
+@@ -984,6 +984,13 @@
+ 
+ 	msm_gem_object_set_name(gpu->memptrs_bo, "memptrs");
+ 
++	/*
++	 * Cheip OS: memory from the VRAM carveout is not cleared, and a3xx
++	 * never writes the submit stats in here. What was left in them went
++	 * into the sums of retire_submit(), which could divide by zero
++	 */
++	memset(memptrs, 0, sizeof(struct msm_rbmemptrs) * nr_rings);
++
+ 	if (nr_rings > ARRAY_SIZE(gpu->rb)) {
+ 		DRM_DEV_INFO_ONCE(drm->dev, "Only creating %zu ringbuffers\n",
+ 			ARRAY_SIZE(gpu->rb));

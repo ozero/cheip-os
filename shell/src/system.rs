@@ -5,6 +5,7 @@ use crate::i18n::tr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn read_trim(p: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
@@ -46,7 +47,9 @@ pub fn battery() -> Option<(i32, bool)> {
         }
     }
     // No fuel gauge (Lumia: pm8226 has no BMS driver): estimate from the
-    // battery voltage read by the PMIC ADC, with Nokia's own table
+    // battery voltage read by the PMIC ADC, with Nokia's own table for the
+    // phone's battery
+    let p = battery_profile();
     let plugged = class_dirs("power_supply").iter().any(|d| {
         read_trim(d.join("status")).as_deref() == Some("Charging")
             || (read_trim(d.join("online")).as_deref() == Some("1") && read_trim(d.join("type")).as_deref() != Some("Battery"))
@@ -59,16 +62,17 @@ pub fn battery() -> Option<(i32, bool)> {
         return has_charger.then_some((-1, plugged));
     };
     // While current flows into the battery its terminals read higher than the
-    // resting voltage: about 1 A through ~0.1 ohm (Nokia RBAT at 23 C)
-    // On battery the terminals sag under load (screen, processor): about
-    // 0.14 ohm inside the cell. Without a current sensor (no BMS driver on
+    // resting voltage: the charge current through the cell (Nokia RBAT at 23 C)
+    // On battery the terminals sag under load (screen, processor), through
+    // the same resistance. Without a current sensor (no BMS driver on
     // pm8226) the load is estimated, and the best reading of the last two
     // minutes counts: a busy moment must not show as 20% gone for good
     // (0.5.9: the level fell fast with the screen on and never came back)
-    let ocv = if charging { mv - 90 } else { rested_mv(mv + (est_load_ma() * 0.14) as i32) };
-    // Constant voltage phase: the terminals sit at 4.30 V, so the voltage says
-    // ~90% for the whole last part of the charge (the old cap at 90%). Time in
-    // that phase counts instead: 90% on entering, 100% after ~30 minutes
+    let ocv = if charging { mv - p.charge_drop_mv } else { rested_mv(mv + (est_load_ma() * p.r_ohm) as i32) };
+    // Constant voltage phase: the terminals sit at the charger's top voltage,
+    // so the voltage says ~90% for the whole last part of the charge (the old
+    // cap at 90%). Time in that phase counts instead: 90% on entering, 100%
+    // after ~30 minutes
     let target = soc_from_ocv(ocv).max(cv_floor(plugged, mv));
     // Real fuel gauge when the PMIC current sensor answers: count the charge
     // going in and out, anchored to Nokia's voltage table when it is reliable
@@ -122,9 +126,10 @@ fn cv_floor(plugged: bool, mv: i32) -> i32 {
     use std::sync::Mutex;
     static SINCE: Mutex<Option<web_time::Instant>> = Mutex::new(None);
     let mut g = SINCE.lock().unwrap_or_else(|e| e.into_inner());
-    if !plugged || mv < 4240 {
+    let p = battery_profile();
+    if !plugged || !cv_entered(p, mv) {
         // A short dip (the charge script restarting the charger) keeps the time
-        if !plugged || mv < 4150 {
+        if !plugged || mv < p.cv_keep_mv {
             *g = None;
         }
         return 0;
@@ -133,8 +138,76 @@ fn cv_floor(plugged: bool, mv: i32) -> i32 {
     (90 + (since.elapsed().as_secs() / 180) as i32).min(100)
 }
 
-/// BV-T5A nominal capacity (Lumia 735)
-const BATTERY_MAH: f64 = 2220.0;
+/// The constant voltage phase of the charge: plugged in, terminals this high
+fn cv_entered(p: &BatteryProfile, mv: i32) -> bool {
+    mv >= p.cv_enter_mv
+}
+
+/// A battery's charge curve and charging numbers, chosen by the device tree
+pub struct BatteryProfile {
+    pub name: &'static str,
+    /// Resting voltage in mV for each charge level, ending with (9999, 100)
+    pub ocv: &'static [(i32, i32)],
+    /// Nominal capacity
+    pub mah: f64,
+    /// Resistance inside the cell: the sag under load
+    pub r_ohm: f64,
+    /// How much higher the terminals read while the charge current flows
+    pub charge_drop_mv: i32,
+    /// Plugged in with the terminals at this: constant voltage phase
+    pub cv_enter_mv: i32,
+    /// Below this the phase is over (a short dip above it keeps it)
+    pub cv_keep_mv: i32,
+}
+
+/// Nokia BV-T5A (BATTERY.PROVISION on the Lumia 735, OCV vs SOC at 23 C)
+pub const BV_T5A: BatteryProfile = BatteryProfile {
+    name: "BV-T5A",
+    ocv: &[
+        (3100, 0), (3408, 1), (3519, 2), (3589, 3), (3644, 4), (3675, 5), (3682, 6), (3685, 7), (3686, 8), (3687, 9),
+        (3688, 10), (3715, 15), (3745, 20), (3763, 25), (3773, 30), (3782, 35), (3794, 40), (3810, 45), (3831, 50), (3872, 55),
+        (3917, 60), (3953, 65), (3977, 70), (4040, 75), (4083, 80), (4137, 85), (4191, 90), (4249, 95), (4317, 100), (9999, 100),
+    ],
+    mah: 2220.0,
+    r_ohm: 0.14,
+    charge_drop_mv: 90,
+    cv_enter_mv: 4240,
+    cv_keep_mv: 4150,
+};
+
+/// Nokia BL-5H, the Lumia 630/635/636 battery (BATTERY.PROVISION in the 636's
+/// EFIESP partition, "BL-5H LG & Samsung", 2013-10-18, OCV vs SOC at 23 C):
+/// 1830 mAh, RBAT 126 mohm at 23 C. battery.json there charges it at 850 mA up
+/// to 4.20 V, so the terminals read ~105 mV high while charging and the
+/// constant voltage phase starts just under 4.20 V
+pub const BL_5H: BatteryProfile = BatteryProfile {
+    name: "BL-5H",
+    ocv: &[
+        (3100, 0), (3353, 1), (3470, 2), (3549, 3), (3605, 4), (3641, 5), (3655, 6), (3661, 7), (3665, 8), (3668, 9),
+        (3670, 10), (3696, 15), (3731, 20), (3750, 25), (3761, 30), (3766, 35), (3772, 40), (3782, 45), (3796, 50), (3823, 55),
+        (3863, 60), (3888, 65), (3915, 70), (3945, 75), (3977, 80), (4016, 85), (4059, 90), (4104, 95), (4159, 100), (9999, 100),
+    ],
+    mah: 1830.0,
+    r_ohm: 0.13,
+    charge_drop_mv: 105,
+    cv_enter_mv: 4180,
+    cv_keep_mv: 4100,
+};
+
+/// The battery for a device tree's compatible list (NUL separated):
+/// the Lumia 630/635/636 ("moneypenny") carry a BL-5H, the rest a BV-T5A
+pub fn profile_for(compatible: &[u8]) -> &'static BatteryProfile {
+    if compatible.split(|&b| b == 0).any(|c| c == b"microsoft,moneypenny") {
+        &BL_5H
+    } else {
+        &BV_T5A
+    }
+}
+
+fn battery_profile() -> &'static BatteryProfile {
+    static P: std::sync::OnceLock<&'static BatteryProfile> = std::sync::OnceLock::new();
+    P.get_or_init(|| profile_for(&fs::read("/proc/device-tree/compatible").unwrap_or_default()))
+}
 
 struct Gauge {
     mah: f64,
@@ -175,16 +248,17 @@ pub fn battery_current_ma() -> Option<f64> {
 fn gauge_update(mv: i32, ocv_pct: i32, plugged: bool, _charging: bool) -> Option<i32> {
     let mut lock = GAUGE.lock().unwrap_or_else(|e| e.into_inner());
     let now = web_time::Instant::now();
+    let p = battery_profile();
     if lock.is_none() {
         // Resume from the saved state if it still agrees with the voltage,
         // otherwise start from the voltage table
-        let ocv_mah = ocv_pct as f64 / 100.0 * BATTERY_MAH;
+        let ocv_mah = ocv_pct as f64 / 100.0 * p.mah;
         let saved: Option<(f64, u8, f64)> = gauge_file().and_then(|f| fs::read_to_string(f).ok()).and_then(|t| {
             let v: Vec<&str> = t.split_whitespace().collect();
             Some((v.first()?.parse().ok()?, v.get(1)?.parse().ok()?, v.get(2)?.parse().ok()?))
         });
         let (mah, channel, sign) = match saved {
-            Some((m, c, sg)) if (m - ocv_mah).abs() < BATTERY_MAH * 0.15 => (m, Some(c), sg),
+            Some((m, c, sg)) if (m - ocv_mah).abs() < p.mah * 0.15 => (m, Some(c), sg),
             Some((_, c, sg)) => (ocv_mah, Some(c), sg),
             None => (ocv_mah, None, 0.0),
         };
@@ -222,26 +296,26 @@ fn gauge_update(mv: i32, ocv_pct: i32, plugged: bool, _charging: bool) -> Option
     if !plugged && drain.abs() < 40.0 {
         let since = *g.quiet_since.get_or_insert(now);
         if now.duration_since(since).as_secs() > 15 * 60 {
-            g.mah = 0.7 * g.mah + 0.3 * (ocv_pct as f64 / 100.0 * BATTERY_MAH);
+            g.mah = 0.7 * g.mah + 0.3 * (ocv_pct as f64 / 100.0 * p.mah);
             g.quiet_since = Some(now);
         }
     } else {
         g.quiet_since = None;
     }
-    // Constant voltage phase (the charger holds 4.30 V): the level follows
-    // the charge current as it tapers. Counting alone stopped near 90%
-    // (an aged cell holds less than 2220 mAh), and the charge script restarts
-    // the charger after it ends, so "not charging" never lasted
-    if plugged && mv >= 4240 {
+    // Constant voltage phase (the charger holds its top voltage): the level
+    // follows the charge current as it tapers. Counting alone stopped near 90%
+    // (an aged cell holds less than its rated mAh), and the charge script
+    // restarts the charger after it ends, so "not charging" never lasted
+    if plugged && cv_entered(p, mv) {
         let ich = (-drain).max(0.0);
         let floor = if ich < 120.0 { 1.0 } else { (0.99 - (ich - 120.0) / 880.0 * 0.14).max(0.85) };
-        g.mah = g.mah.max(floor * BATTERY_MAH).max(ocv_pct as f64 / 100.0 * BATTERY_MAH);
+        g.mah = g.mah.max(floor * p.mah).max(ocv_pct as f64 / 100.0 * p.mah);
     }
     // Nearly empty under load: never show more than the voltage allows
     if !plugged && mv < 3500 {
-        g.mah = g.mah.min(0.03 * BATTERY_MAH);
+        g.mah = g.mah.min(0.03 * p.mah);
     }
-    g.mah = g.mah.clamp(0.0, BATTERY_MAH);
+    g.mah = g.mah.clamp(0.0, p.mah);
     if now.duration_since(g.saved).as_secs() > 60 {
         g.saved = now;
         if let Some(f) = gauge_file() {
@@ -249,7 +323,7 @@ fn gauge_update(mv: i32, ocv_pct: i32, plugged: bool, _charging: bool) -> Option
             let _ = fs::write(f, format!("{:.1} {} {}\n", g.mah, channel, g.sign));
         }
     }
-    Some((g.mah / BATTERY_MAH * 100.0).round() as i32)
+    Some((g.mah / p.mah * 100.0).round() as i32)
 }
 
 /// Is a charger cable connected? Cheap sysfs read, for the fast cable watcher
@@ -273,18 +347,18 @@ pub fn charger_online() -> Option<bool> {
     seen.then_some(false)
 }
 
-/// Nokia BV-T5A profile (BATTERY.PROVISION on the Lumia 735, OCV vs SOC at
-/// 23 C): resting voltage in mV for each charge level
+/// Charge level from the resting voltage, with the phone's battery table
 pub fn soc_from_ocv(mv: i32) -> i32 {
-    const T: [(i32, i32); 30] = [
-        (3100, 0), (3408, 1), (3519, 2), (3589, 3), (3644, 4), (3675, 5), (3682, 6), (3685, 7), (3686, 8), (3687, 9),
-        (3688, 10), (3715, 15), (3745, 20), (3763, 25), (3773, 30), (3782, 35), (3794, 40), (3810, 45), (3831, 50), (3872, 55),
-        (3917, 60), (3953, 65), (3977, 70), (4040, 75), (4083, 80), (4137, 85), (4191, 90), (4249, 95), (4317, 100), (9999, 100),
-    ];
-    if mv <= T[0].0 {
+    soc_from_ocv_in(battery_profile(), mv)
+}
+
+/// Charge level from the resting voltage in mV, with one battery's table
+pub fn soc_from_ocv_in(p: &BatteryProfile, mv: i32) -> i32 {
+    let t = p.ocv;
+    if mv <= t[0].0 {
         return 0;
     }
-    for w in T.windows(2) {
+    for w in t.windows(2) {
         let ((v0, p0), (v1, p1)) = (w[0], w[1]);
         if mv <= v1 {
             return (p0 + (p1 - p0) * (mv - v0) / (v1 - v0).max(1)).clamp(0, 100);
@@ -396,7 +470,7 @@ fn cycles_file() -> Option<PathBuf> {
 }
 
 pub fn power_info() -> PowerInfo {
-    let mut info = PowerInfo { capacity_mah: BATTERY_MAH, ..Default::default() };
+    let mut info = PowerInfo { capacity_mah: battery_profile().mah, ..Default::default() };
     let (mah, raw) = {
         let g = GAUGE.lock().ok();
         let g = g.as_ref().and_then(|g| g.as_ref());
@@ -429,7 +503,7 @@ pub fn power_info() -> PowerInfo {
         }
         *e = Some((avg, now, drained));
         info.ma = Some(avg);
-        info.cycles = Some(drained / BATTERY_MAH);
+        info.cycles = Some(drained / battery_profile().mah);
         info.cycles_counted = true;
     }
     for d in class_dirs("power_supply") {
@@ -946,44 +1020,80 @@ fn parse_sim_slots(s: &str) -> Vec<SimSlot> {
     slots.into_values().collect()
 }
 
-pub fn radio(kind: &str, on: bool) {
-    // NetworkManager per wifi e dati, rfkill per il bluetooth
-    match kind {
-        // off the UI thread: NetworkManager can take seconds to answer
-        "wifi" => {
-            std::thread::spawn(move || {
-                run("nmcli", &["radio", "wifi", if on { "on" } else { "off" }]);
-                if on {
-                    wifi_autoconnect();
-                }
-            });
-        }
-        "wwan" => {
-            std::thread::spawn(move || {
-                run("nmcli", &["radio", "wwan", if on { "on" } else { "off" }]);
-                if on {
-                    // the mobile connection with the operator's APN, made once
-                    crate::modem::ensure_data_connection();
-                    run("nmcli", &["connection", "up", "Mobile data"]);
-                }
-            });
-        }
-        "bluetooth" => {
-            // through the helper (root): rfkill and the BlueZ adapter power
-            let on = on;
-            std::thread::spawn(move || {
-                helper(&["bt", if on { "on" } else { "off" }, &dev_text("Cheip phone")]);
-            });
-        }
-        "all" => {
-            // airplane mode: rfkill needs root, as for Bluetooth
-            let on = on;
-            std::thread::spawn(move || {
-                helper(&["airplane", if on { "off" } else { "on" }]);
-            });
-        }
-        _ => {}
+/// Radio operations go through the helper and must not race each other
+/// (toggle Wi-Fi and Bluetooth together, or exit airplane while restoring)
+static RADIO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn wifi_action(on: bool) {
+    helper(&["wifi", if on { "on" } else { "off" }]);
+    if on {
+        wifi_autoconnect();
     }
+}
+
+fn wwan_action(on: bool) {
+    helper(&["wwan", if on { "on" } else { "off" }]);
+    if !on {
+        return;
+    }
+    for attempt in 0..6 {
+        if crate::modem::ensure_data_connection()
+            && run("nmcli", &["--wait", "10", "connection", "up", "Mobile data"])
+        {
+            break;
+        }
+        if attempt < 5 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    }
+}
+
+fn bt_action(on: bool) {
+    helper(&["bt", if on { "on" } else { "off" }, &dev_text("Cheip phone")]);
+    // check the sound route at once instead of waiting for the 15 s audio loop
+    audio_route();
+}
+
+pub fn radio(kind: &str, on: bool) {
+    let kind = kind.to_string();
+    // off the UI thread: NetworkManager and the helpers can take seconds
+    std::thread::spawn(move || {
+        let _guard = RADIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        match kind.as_str() {
+            "wifi" => wifi_action(on),
+            "wwan" => wwan_action(on),
+            "bluetooth" => bt_action(on),
+            "all" => {
+                helper(&["airplane", if on { "off" } else { "on" }]);
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Enter or leave airplane mode. Leaving restarts each radio the shell
+/// remembered as on before airplane mode (`wifi`, `bt`, `dati`); the helper
+/// first resets the whole radio stack and restarts modem/IMS services.
+pub fn airplane(on: bool, wifi: bool, bt: bool, dati: bool) {
+    std::thread::spawn(move || {
+        let _guard = RADIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if on {
+            helper(&["airplane", "on"]);
+            audio_route();
+        } else {
+            helper(&["airplane", "off"]);
+            if wifi {
+                wifi_action(true);
+            }
+            if bt {
+                bt_action(true);
+            }
+            if dati {
+                wwan_action(true);
+            }
+            audio_route();
+        }
+    });
 }
 
 /// A wireless network interface exists (driver and firmware loaded)
@@ -1161,6 +1271,29 @@ pub fn self_ticks() -> Option<u64> {
     let rest = &s[s.rfind(')')? + 2..];
     let f: Vec<&str> = rest.split_whitespace().collect();
     Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
+}
+
+/// Wi-Fi is on, but the Lumia firmware refused the chip's start
+/// (`wcn36xx` hal_start status 38): NetworkManager leaves wlan0 unavailable
+/// and every scan comes back empty until the Wi-Fi core is restarted
+pub fn wifi_chip_stuck() -> bool {
+    if !wifi_on() {
+        return false;
+    }
+    let wcn = fs::read_link("/sys/class/net/wlan0/device/driver")
+        .map(|p| p.to_string_lossy().contains("wcn36xx"))
+        .unwrap_or(false);
+    if !wcn {
+        return false;
+    }
+    Command::new("nmcli")
+        .args(["-t", "-f", "DEVICE,STATE", "dev"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+            let mut f = l.splitn(2, ':');
+            f.next() == Some("wlan0") && f.next() == Some("unavailable")
+        }))
+        .unwrap_or(false)
 }
 
 pub fn wifi_on() -> bool {
@@ -1475,6 +1608,11 @@ fn tas_fallback_raw(v: f32) -> u32 {
 
 /// Volume ALSA 0..1 (la shell gira fuori dalla sessione utente, niente PipeWire)
 pub fn volume() -> Option<f32> {
+    // the codec sits at the top under a volume before the mix: nothing to
+    // read there, the saved levels stand
+    if soft_volume() {
+        return None;
+    }
     if let Some(raw) = loudspeaker_amp() {
         if mixer_controls().is_some_and(|names| has_master_control(&names)) {
             if let Ok(out) = Command::new("amixer").args(["-M", "get", "Master"]).output() {
@@ -1517,6 +1655,10 @@ fn curve(ctl: &str) -> &'static str {
     if ctl.contains("A2DP") { "-R" } else { "-M" }
 }
 
+/// The mixer control that moves the volume
+fn mixer_control() -> Option<String> {
+    pick_control(&mixer_controls()?)
+}
 /// All simple mixer control names reported by `amixer scontrols`
 fn mixer_controls() -> Option<Vec<String>> {
     let out = Command::new("amixer").arg("scontrols").output().ok()?;
@@ -1601,8 +1743,93 @@ fn hp_top_db() -> i32 {
 }
 const SPK_TOP_DB: i32 = -12;
 
+/// The output's volume goes in dB (Lumia codec) rather than in percent:
+/// set by set_volume, read by volume_ratio
+static CODEC_DB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How loud a stream at level `a` must play under the hardware at level
+/// `b` (a system sound lifted it) to sound at `a`: the share in amplitude
+pub fn volume_ratio(a: f32, b: f32) -> f32 {
+    volume_ratio_for(CODEC_DB.load(std::sync::atomic::Ordering::Relaxed), a, b)
+}
+
+/// On the codec the slider is dB (level_to_db): a plain a / b left music
+/// 5 dB louder while a notification played (0.5 under 0.7, Lumia 636 10/12)
+pub fn volume_ratio_for(codec_db: bool, a: f32, b: f32) -> f32 {
+    if a <= 0.001 || b <= 0.001 {
+        return 0.0;
+    }
+    let r = if codec_db { 10f32.powf((level_to_db(a) - level_to_db(b)) as f32 / 20.0) } else { a / b };
+    r.min(1.0)
+}
+
+/// The phone's sound takes its volume before the mix (asound.conf v3 on
+/// the Lumia): media on the softvol "Cheip Media", system sounds at their
+/// own gain through cheipsystem, the codec fixed at the top
+pub fn soft_volume() -> bool {
+    fs::read_to_string(ASOUND_CONF).map(|t| t.contains("pcm.cheipmedia")).unwrap_or(false)
+}
+
+/// The ALSA device for system sounds: past the media volume when there is one
+pub fn system_sound_device() -> Option<&'static str> {
+    soft_volume().then_some("cheipsystem")
+}
+
+/// Amplitude for a slider level on the dB scale of the codec and of
+/// Cheip Media (-40..0 dB): a system sound's gain over the fixed codec
+pub fn level_gain(v: f32) -> f32 {
+    let db = level_to_db(v);
+    if db <= -84 { 0.0 } else { 10f32.powf(db as f32 / 20.0) }
+}
+
+/// The last media level asked for: set again on a new sound output
+static LAST_VOLUME: AtomicU32 = AtomicU32::new(0x3f19999a); // 0.6
+/// The route the codec was last put at the top for
+static TOP_GEN: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The card that holds Cheip Media in an asound.conf: the phone's codec
+/// card (L735), or the loopback of the Bluetooth relay
+pub fn soft_volume_card(conf: &str) -> Option<String> {
+    let at = conf.find("pcm.cheipmedia")?;
+    conf[at..].lines().find_map(|l| l.trim().strip_prefix("card ").map(|c| c.trim().to_string()))
+}
+
+/// Cheip Media at level v, on the 41 steps of the softvol (1 dB each, 0 is
+/// silence). The control appears when the pcm is first opened: open it
+/// once if it is not there yet. The level is set before the output goes to
+/// the top, so the output never plays raised under an older, louder level
+fn set_soft_volume(v: f32) {
+    let card = fs::read_to_string(ASOUND_CONF).ok().and_then(|t| soft_volume_card(&t)).unwrap_or_else(|| "L735".into());
+    let db = level_to_db(v);
+    let raw = if db <= -84 { 0 } else { db + 40 };
+    let val = raw.clamp(0, 40).to_string();
+    let set = || run("amixer", &["-q", "-c", &card, "cset", "name=Cheip Media", &val]);
+    if !set() {
+        run("aplay", &["-q", "-D", "cheipmedia", "-t", "raw", "-f", "S16_LE", "-c", "2", "-r", "48000", "/dev/null"]);
+        set();
+    }
+    let gen = audio_route_gen();
+    if TOP_GEN.swap(gen, Ordering::Relaxed) != gen {
+        if card == "L735" {
+            run("amixer", &["-q", "--", "set", "RX3 Digital", &format!("{SPK_TOP_DB}dB")]);
+            for c in ["RX1 Digital", "RX2 Digital"] {
+                run("amixer", &["-q", "--", "set", c, &format!("{}dB", hp_top_db())]);
+            }
+        } else if let Some(ctl) = mixer_control() {
+            // relayed to Bluetooth headphones: their own volume at the top,
+            // the level is Cheip Media's like on the phone
+            run("amixer", &["-q", "-M", "set", &ctl, "100%"]);
+        }
+    }
+}
+
 pub fn set_volume(v: f32) {
     let v = v.clamp(0.0, 1.0);
+    LAST_VOLUME.store(v.to_bits(), Ordering::Relaxed);
+    if soft_volume() {
+        set_soft_volume(v);
+        return;
+    }
     let amp = loudspeaker_amp();
     let names = mixer_controls();
     let has_master = names.as_ref().is_some_and(|n| has_master_control(n));
@@ -1629,7 +1856,9 @@ pub fn set_volume(v: f32) {
     }
     let Some(names) = names else { return };
     let Some(ctl) = pick_control(&names) else { return };
-    if ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital") {
+    let codec = ctl.starts_with("RX4 Digital") || ctl.starts_with("RX3 Digital");
+    CODEC_DB.store(codec, std::sync::atomic::Ordering::Relaxed);
+    if codec {
         // Speaker (RX4 on the WCD9306, RX3 on the WCD9302) and headphones or
         // earpiece (RX1, RX2) together, so the level does not jump when the
         // output changes. The speaker sums both channels: 6 dB less there
@@ -1767,7 +1996,7 @@ pub const ASOUND_CONF: &str = "/etc/asound.conf";
 pub fn asound_mark(bt: Option<&str>) -> String {
     match bt {
         Some(mac) => format!("# Cheip OS: sound goes to Bluetooth {mac}"),
-        None => "# Cheip OS: sound goes to the phone, v2".into(),
+        None => "# Cheip OS: sound goes to the phone, v3".into(),
     }
 }
 
@@ -1779,6 +2008,31 @@ pub fn bt_route() -> bool {
 /// ALSA "default" for every app: the Bluetooth headphones when connected
 /// (bluealsa), otherwise the sound card
 pub fn audio_route() {
+    route_audio(false);
+}
+
+/// The sound card came up after the shell: written without it, the file
+/// may hold only its first line (the helper sets up the mix only for a card
+/// that is there). Write it again and set the volume on the card
+pub fn audio_route_again() {
+    route_audio(true);
+}
+
+fn route_audio(again: bool) {
+    // the 15 s check, a player that lost its output and a Bluetooth change
+    // may all ask at once: one at a time, the others have nothing left to
+    // do. A forced one (the sound card came late) waits its turn: the one
+    // running may have looked before the card was there
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _busy = if again {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner())
+    } else {
+        match BUSY.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        }
+    };
     let bt = bt_audio_sink();
     let want = asound_mark(bt.as_deref());
     let conf = fs::read_to_string(ASOUND_CONF).unwrap_or_default();
@@ -1790,32 +2044,91 @@ pub fn audio_route() {
     let late_card = bt.is_none()
         && !conf.contains("dmix")
         && fs::read_to_string("/proc/asound/cards").is_ok_and(|c| c.contains("Lumia 735"));
-    if have.as_deref() != Some(want.as_str()) || late_card {
-        helper(&["audio-route", bt.as_deref().unwrap_or("phone")]);
-        #[cfg(feature = "native")]
-        alsa_reread();
+    let was_bt = have.as_deref().is_some_and(|h| h.starts_with("# Cheip OS: sound goes to Bluetooth"));
+    if (again || late_card || have.as_deref() != Some(want.as_str()) || bt_relay_lost()) && helper(&["audio-route", bt.as_deref().unwrap_or("phone")]) {
+        alsa_reload();
+        let gen = ROUTE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+        if was_bt && bt.is_none() {
+            LOST_GEN.store(gen, Ordering::Relaxed);
+        }
+        // the media level on the new output (softvol or the headphones')
+        set_volume(f32::from_bits(LAST_VOLUME.load(Ordering::Relaxed)));
     }
 }
 
-/// alsa-lib reads /etc/asound.conf once per program: the shell kept the
-/// output it had found at its start, headphones connected later stayed
-/// silent. Forgotten here, the next sound that opens reads it again; one
-/// that is already playing stays where it is (#297)
+/// Bumped at every new sound output: the players open theirs again
+static ROUTE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The output generation that came when the Bluetooth headphones went
+static LOST_GEN: AtomicU32 = AtomicU32::new(u32::MAX);
+
+pub fn audio_route_gen() -> u32 {
+    ROUTE_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The output `gen` came because the Bluetooth headphones went: music
+/// pauses rather than going on out loud from the speaker. Over the relay
+/// nothing fails on the player's side to stop it (the loopback is always
+/// there), as it did when it played straight to the headphones
+pub fn audio_route_lost(gen: u32) -> bool {
+    LOST_GEN.load(Ordering::Relaxed) == gen
+}
+
+/// The Bluetooth relay (alsaloop, from the helper) is set in asound.conf
+/// but not running: the headphones' PCM went (link lost, switched off) and
+/// alsaloop quit. Everything played into the loopback would go nowhere
+pub fn bt_relay_lost() -> bool {
+    let relayed = fs::read_to_string(ASOUND_CONF).map(|t| t.contains("\n# relayed:")).unwrap_or(false);
+    relayed && !relay_running(fs::read_to_string("/run/cheip-btrelay.pid").ok().as_deref())
+}
+
+/// What the output holds back past what ALSA reports to a player: the
+/// relay to Bluetooth headphones (alsaloop's latency, in asound.conf). A
+/// player sees only the dmix on the loopback, so a video ran that much
+/// ahead of its sound (Files, Lumia 636 12/11)
+pub fn output_hidden_delay_ms() -> u32 {
+    fs::read_to_string(ASOUND_CONF).ok().and_then(|t| relay_latency_ms(&t)).unwrap_or(0)
+}
+
+/// "# relayed: ..., latency 200 ms" in asound.conf
+pub fn relay_latency_ms(conf: &str) -> Option<u32> {
+    let line = conf.lines().find(|l| l.starts_with("# relayed:"))?;
+    let at = line.find("latency ")? + "latency ".len();
+    line[at..].split_whitespace().next()?.parse().ok()
+}
+
+pub fn relay_running(pid: Option<&str>) -> bool {
+    pid.and_then(|p| p.trim().parse::<u32>().ok())
+        .is_some_and(|p| fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "alsaloop"))
+}
+
+/// alsa-lib reads its configuration once per process and afterwards only
+/// checks alsa.conf for changes, not /etc/asound.conf loaded from it: the
+/// shell's own players (Music, system sounds) kept opening the phone's
+/// speaker with the Bluetooth headphones connected, while a new process
+/// played on them (Lumia 636, 10/12). Drop the cached configuration so the
+/// next stream reads the new file. Safe with streams open: alsa-lib frees
+/// only what no stream uses. libasound comes with GStreamer's ALSA plugin:
+/// not loaded yet, nothing cached, nothing to do (RTLD_NOLOAD)
 #[cfg(feature = "native")]
-fn alsa_reread() {
+fn alsa_reload() {
+    // SAFETY: plain C calls; the symbol has the signature int (void) in
+    // every alsa-lib, and the handle is only used here
     unsafe {
-        // GStreamer has not loaded it yet: nothing was read, nothing to forget
-        let lib = libc::dlopen(c"libasound.so.2".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
-        if lib.is_null() {
+        let h = libc::dlopen(b"libasound.so.2\0".as_ptr().cast(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+        if h.is_null() {
             return;
         }
-        let forget = libc::dlsym(lib, c"snd_config_update_free_global".as_ptr());
-        if !forget.is_null() {
-            let forget: extern "C" fn() -> libc::c_int = std::mem::transmute(forget);
-            forget();
+        let f = libc::dlsym(h, b"snd_config_update_free_global\0".as_ptr().cast());
+        if !f.is_null() {
+            let free_global: extern "C" fn() -> libc::c_int = std::mem::transmute(f);
+            free_global();
         }
+        libc::dlclose(h);
     }
 }
+
+#[cfg(not(feature = "native"))]
+fn alsa_reload() {}
 
 pub fn bt_paired() -> Vec<String> {
     Command::new("bluetoothctl")
@@ -1905,13 +2218,86 @@ mod tests {
     }
 
     #[test]
+    fn system_sound_gain_on_the_db_scale() {
+        // 0.7 is -12 dB under the fixed codec: x0.251; the top is x1, 0 silent
+        assert!((level_gain(0.7) - 10f32.powf(-12.0 / 20.0)).abs() < 0.001);
+        assert!((level_gain(1.0) - 1.0).abs() < 1e-6);
+        assert_eq!(level_gain(0.0), 0.0);
+    }
+
+    #[test]
+    fn soft_volume_card_from_conf() {
+        let phone = "# Cheip OS: sound goes to the phone, v3\npcm.cheipmix {\n\tslave {\n\t\tpcm \"hw:L735,0\"\n\t}\n}\npcm.cheipmedia {\n\ttype softvol\n\tcontrol {\n\t\tname \"Cheip Media\"\n\t\tcard L735\n\t}\n}\n";
+        assert_eq!(soft_volume_card(phone).as_deref(), Some("L735"));
+        let bt = "# Cheip OS: sound goes to Bluetooth AA:BB:CC:DD:EE:FF\n# relayed: dmix on the loopback, alsaloop to BlueALSA\npcm.cheipmedia {\n\ttype softvol\n\tslave.pcm \"cheipmix\"\n\tcontrol {\n\t\tname \"Cheip Media\"\n\t\tcard Loopback\n\t}\n}\n";
+        assert_eq!(soft_volume_card(bt).as_deref(), Some("Loopback"));
+        // straight to BlueALSA: no volume before the mix
+        assert_eq!(soft_volume_card("pcm.!default {\n\ttype plug\n\tslave.pcm \"bluealsa\"\n}\n"), None);
+    }
+
+    #[test]
+    fn relay_latency_from_conf() {
+        let bt = "# Cheip OS: sound goes to Bluetooth AA:BB:CC:DD:EE:FF\n# relayed: dmix on the loopback, alsaloop to BlueALSA, latency 200 ms\npcm.cheipmix {\n}\n";
+        assert_eq!(relay_latency_ms(bt), Some(200));
+        // relayed before the latency was written: nothing to add
+        assert_eq!(relay_latency_ms("# Cheip OS: sound goes to Bluetooth AA:BB:CC:DD:EE:FF\n# relayed: dmix on the loopback, alsaloop to BlueALSA\n"), None);
+        assert_eq!(relay_latency_ms("# Cheip OS: sound goes to the phone, v3\n"), None);
+    }
+
+    #[test]
+    fn relay_running_needs_a_live_alsaloop() {
+        assert!(!relay_running(None));
+        assert!(!relay_running(Some("")));
+        assert!(!relay_running(Some("not a pid")));
+        // this test's own process is not alsaloop
+        assert!(!relay_running(Some(&std::process::id().to_string())));
+    }
+
+    #[test]
+    fn media_share_of_a_louder_hardware_level() {
+        // Lumia codec: the slider is -40..0 dB, so media 0.5 (-20 dB) under
+        // a system sound at 0.7 (-12 dB, 8 dB up) plays 8 dB down: x0.398
+        let r = volume_ratio_for(true, 0.5, 0.7);
+        assert!((r - 10f32.powf(-8.0 / 20.0)).abs() < 0.001, "{r}");
+        assert!((volume_ratio_for(true, 0.6, 0.6) - 1.0).abs() < 1e-6);
+        assert_eq!(volume_ratio_for(true, 0.0, 0.7), 0.0);
+        // percent controls (amixer -M): the share as before
+        assert!((volume_ratio_for(false, 0.5, 0.7) - 0.5 / 0.7).abs() < 1e-6);
+        assert_eq!(volume_ratio_for(false, 0.5, 0.0), 0.0);
+        // never louder than the stream itself
+        assert!(volume_ratio_for(true, 0.9, 0.5) <= 1.0);
+    }
+
+    #[test]
     fn nokia_soc_table() {
-        assert_eq!(soc_from_ocv(3000), 0);
-        assert_eq!(soc_from_ocv(3831), 50);
-        assert_eq!(soc_from_ocv(4191), 90);
-        assert_eq!(soc_from_ocv(4317), 100);
-        assert_eq!(soc_from_ocv(4400), 100);
-        assert!((soc_from_ocv(4000) - 72).abs() <= 1);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 3000), 0);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 3831), 50);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 4191), 90);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 4317), 100);
+        assert_eq!(soc_from_ocv_in(&BV_T5A, 4400), 100);
+        assert!((soc_from_ocv_in(&BV_T5A, 4000) - 72).abs() <= 1);
+    }
+
+    #[test]
+    fn bl5h_table() {
+        assert_eq!(soc_from_ocv_in(&BL_5H, 3100), 0);
+        assert_eq!(soc_from_ocv_in(&BL_5H, 3796), 50);
+        assert_eq!(soc_from_ocv_in(&BL_5H, 4159), 100);
+        assert_eq!(soc_from_ocv_in(&BL_5H, 4300), 100);
+        assert_eq!(soc_from_ocv_in(&BL_5H, 3685), 12);
+    }
+
+    #[test]
+    fn battery_profile_by_device_tree() {
+        assert_eq!(profile_for(b"microsoft,moneypenny\0qcom,msm8926\0qcom,msm8226\0").name, "BL-5H");
+        assert_eq!(profile_for(b"microsoft,superman-lte\0qcom,msm8926\0").name, "BV-T5A");
+        assert_eq!(profile_for(b"").name, "BV-T5A");
+    }
+
+    #[test]
+    fn charge_phase_by_battery() {
+        assert!(cv_entered(&BL_5H, 4190));
+        assert!(!cv_entered(&BV_T5A, 4190));
     }
 
     #[test]

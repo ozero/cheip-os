@@ -23,6 +23,18 @@ oc_dtb() {
 	rm -rf "$TMPD"
 }
 
+# Mobile data netdevs (wwan*/rmnet*): bring them down and forget old
+# addresses so a fresh mobile-data session starts cleanly. QMI/AT ports
+# have no netdev entry and stay untouched.
+wwan_reset_links() {
+	for i in /sys/class/net/wwan* /sys/class/net/rmnet*; do
+		[ -e "$i" ] || continue
+		n=${i##*/}
+		ip link set dev "$n" down >/dev/null 2>&1 || true
+		ip addr flush dev "$n" >/dev/null 2>&1 || true
+	done
+}
+
 case "${1:-}" in
 	update)
 		# Progress for the shell: apk writes "done/total" lines to fd 3.
@@ -218,6 +230,60 @@ case "${1:-}" in
 		printf '%s\n' "$ERR" >&2
 		exit 1
 		;;
+	wifi)
+		# Wi-Fi on or off: NetworkManager radio state, rfkill and the
+		# wcn36xx core recovery when the firmware refuses its start
+		case "${2:-}" in
+			off)
+				timeout 20 nmcli radio wifi off >/dev/null 2>&1 || true
+				for i in $(seq 1 10); do
+					[ "$(nmcli radio wifi 2>/dev/null || true)" = disabled ] && break
+					sleep 1
+				done
+				rfkill block wifi 2>/dev/null || true
+				;;
+			on)
+				rfkill unblock wifi 2>/dev/null || true
+				timeout 20 nmcli radio wifi on >/dev/null 2>&1 || true
+				for i in $(seq 1 10); do
+					[ "$(nmcli radio wifi 2>/dev/null || true)" = enabled ] && break
+					sleep 1
+				done
+				if [ -e /sys/class/net/wlan0 ]; then
+					ws=""
+					for i in 1 2 3; do
+						ws=$(nmcli -t -f DEVICE,STATE dev 2>/dev/null | sed -n 's/^wlan0://p' || true)
+						case "$ws" in
+							""|unavailable) sleep 1 ;;
+							*) break ;;
+						esac
+					done
+					if [ "$ws" = unavailable ] && readlink -f /sys/class/net/wlan0/device/driver 2>/dev/null | grep -q wcn36xx; then
+						"$0" wifi-recover >/dev/null 2>&1 || true
+					fi
+				fi
+				;;
+			*) echo "uso: wifi on|off" >&2; exit 2 ;;
+		esac
+		;;
+	wifi-recover)
+		# Wi-Fi is on but the Lumia firmware refused the chip's start
+		# (wcn36xx hal_start status 38): restart the Wi-Fi core only, so the
+		# audio DSP keeps running
+		modprobe qcom_wcnss_pil 2>/dev/null; modprobe wcn36xx 2>/dev/null
+		for r in /sys/class/remoteproc/remoteproc*; do
+			grep -qiE "pronto|wcnss" "$r/name" "$r/firmware" 2>/dev/null || continue
+			[ "$(cat "$r/state")" = running ] && { echo stop > "$r/state"; sleep 3; }
+			echo start > "$r/state"
+		done
+		for i in $(seq 1 20); do ip link show wlan0 >/dev/null 2>&1 && break; sleep 2; done
+		ip link set wlan0 up 2>/dev/null
+		nmcli radio wifi on 2>/dev/null
+		for i in $(seq 1 15); do
+			nmcli -t -f DEVICE,STATE dev 2>/dev/null | grep -q '^wlan0:\(connected\|disconnected\)$' && break
+			sleep 1
+		done
+		;;
 	wifi-restart)
 		# Settings > Network: the Wi-Fi core is not answering. The audio DSP
 		# stops (it can hold the core's memory) and stays off, then the core
@@ -236,6 +302,7 @@ case "${1:-}" in
 		ip link set wlan0 up 2>/dev/null
 		nmcli radio wifi on 2>/dev/null
 		;;
+
 	netreset)
 		# Settings > Reset: every saved Wi-Fi network forgotten (Bluetooth
 		# devices are removed by the shell with bluetoothctl)
@@ -437,15 +504,59 @@ case "${1:-}" in
 		"$0" cpu-apply
 		;;
 	bt)
-		# Bluetooth on or off for real: the radio (rfkill) and the adapter
-		# power in BlueZ. 0.6.10 called rfkill as the user: it failed in
-		# silence and the switch went back off
+		# Bluetooth on or off for real: reset the radio, the HCI transport
+		# and the services (BlueZ and bluealsa) so off->on starts from a
+		# clean state, not from a stale adapter or PCM cache
 		case "${2:-}" in
-			on) rfkill unblock bluetooth; sleep 0.5; timeout 8 bluetoothctl power on >/dev/null 2>&1
+			off)
+				timeout 8 bluetoothctl power off >/dev/null 2>&1
+				rc-service bluealsa stop >/dev/null 2>&1 || true
+				rc-service bluetooth stop >/dev/null 2>&1 || true
+				rfkill block bluetooth
+				;;
+			on)
+				rc-service bluealsa stop >/dev/null 2>&1 || true
+				rc-service bluetooth stop >/dev/null 2>&1 || true
+				rfkill unblock bluetooth
+				# physical layer: rebind the HCI transport device behind
+				# each adapter (Lumia: btqcomsmd, other phones their own),
+				# so a controller left wedged by the soft block starts fresh
+				for h in /sys/class/bluetooth/hci*; do
+					[ -e "$h/device/driver" ] || continue
+					drv=$(readlink -f "$h/device/driver" 2>/dev/null) || continue
+					dev=$(readlink -f "$h/device" 2>/dev/null) || continue
+					[ -w "$drv/unbind" ] && [ -w "$drv/bind" ] || continue
+					echo "${dev##*/}" > "$drv/unbind" 2>/dev/null
+					sleep 1
+					echo "${dev##*/}" > "$drv/bind" 2>/dev/null
+				done
+				rfkill unblock bluetooth
+				for i in $(seq 1 20); do
+					ls /sys/class/bluetooth/hci* >/dev/null 2>&1 && break
+					sleep 1
+				done
+				# service layer: fresh bluetoothd, adapter powered on, then
+				# bluealsa; wait for the D-Bus controller and retry power on
+				rc-service bluetooth start >/dev/null 2>&1 || true
+				for i in $(seq 1 20); do
+					timeout 5 bluetoothctl show 2>/dev/null | grep -q '^Controller ' && break
+					sleep 1
+				done
+				ok=0
+				for i in 1 2 3 4 5; do
+					if timeout 8 bluetoothctl power on >/dev/null 2>&1 ||
+					   timeout 5 bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
+						ok=1
+						break
+					fi
+					sleep 1
+				done
 				# the name in Settings > About, chosen or not (BlueZ's own is "BlueZ 5.88")
 				n=$(head -n 1 /var/lib/cheip/devname 2>/dev/null || true)
-				timeout 6 bluetoothctl system-alias "${n:-${3:-Cheip phone}}" >/dev/null 2>&1 ;;
-			off) timeout 8 bluetoothctl power off >/dev/null 2>&1; rfkill block bluetooth ;;
+				timeout 6 bluetoothctl system-alias "${n:-${3:-Cheip phone}}" >/dev/null 2>&1 || true
+				rc-service bluealsa start >/dev/null 2>&1 || true
+				[ "$ok" = 1 ] || exit 1
+				;;
 			*) echo "uso: bt on|off" >&2; exit 2 ;;
 		esac
 		;;
@@ -456,12 +567,114 @@ case "${1:-}" in
 		shift
 		exec timeout 45 bluetoothctl "$@"
 		;;
+	wwan)
+		# Mobile data on or off: reset NetworkManager's WWAN radio, the
+		# WWAN/rmnet data netdevs and the modem/NetworkManager data state,
+		# keeping calls, SMS and IMS on the modem alive
+		case "${2:-}" in
+			off)
+				# release the active data bearer before disabling the radio
+				# (skip the slow nmcli down when no data session is active)
+				if nmcli -t -f NAME,TYPE con show --active 2>/dev/null | grep -q '^Mobile data:gsm$'; then
+					timeout 15 nmcli connection down "Mobile data" >/dev/null 2>&1 || true
+				fi
+				timeout 20 nmcli radio wwan off >/dev/null 2>&1 || true
+				for i in $(seq 1 10); do
+					[ "$(nmcli radio wwan 2>/dev/null || true)" = disabled ] && break
+					sleep 1
+				done
+				# a data bearer left behind (NetworkManager missed it) would
+				# block the next activation: clear it now without touching
+				# IMS/voice (a missing SIM/bearer is a no-op)
+				if timeout 5 mmcli -m any -K 2>/dev/null | grep -q 'modem.generic.bearers *: /'; then
+					timeout 15 mmcli -m any --simple-disconnect >/dev/null 2>&1 || true
+				fi
+				wwan_reset_links
+				;;
+			on)
+				# physical data path: clear old addresses/routes if the radio
+				# was off before bringing WWAN back up
+				if [ "$(nmcli radio wwan 2>/dev/null || true)" != enabled ]; then
+					wwan_reset_links
+				fi
+				# rmtfs is the modem's storage; if it is gone the modem
+				# cannot answer QMI/data, so start it (never restart it)
+				if ! pidof rmtfs >/dev/null 2>&1 && command -v rc-service >/dev/null 2>&1; then
+					rc-service rmtfs start >/dev/null 2>&1 || true
+					sleep 2
+				fi
+				# service layer: NetworkManager must be answering
+				if ! timeout 5 nmcli -t general status >/dev/null 2>&1; then
+					if rc-service networkmanager status >/dev/null 2>&1; then
+						rc-service networkmanager restart >/dev/null 2>&1 || true
+					else
+						rc-service networkmanager start >/dev/null 2>&1 || true
+					fi
+					for i in $(seq 1 15); do
+						timeout 5 nmcli -t general status >/dev/null 2>&1 && break
+						sleep 1
+					done
+				fi
+				# NetworkManager WWAN radio on, wait until accepted
+				timeout 20 nmcli radio wwan on >/dev/null 2>&1 || true
+				for i in $(seq 1 10); do
+					[ "$(nmcli radio wwan 2>/dev/null || true)" = enabled ] && break
+					sleep 1
+				done
+				rfkill unblock wwan 2>/dev/null || true
+				# ModemManager: make sure it sees the modem, restarting it
+				# only when it is missing or not answering
+				if ! timeout 10 mmcli -L 2>/dev/null | grep -q 'ModemManager1/Modem/'; then
+					if rc-service modemmanager status >/dev/null 2>&1; then
+						rc-service modemmanager restart >/dev/null 2>&1 || true
+					else
+						killall ModemManager >/dev/null 2>&1 || true
+						sleep 1
+					fi
+					for i in $(seq 1 15); do
+						timeout 5 mmcli -L 2>/dev/null | grep -q 'ModemManager1/Modem/' && break
+						sleep 1
+					done
+				fi
+				# ModemManager may leave the modem disabled after a PIN:
+				# enable it for data (a missing SIM is left as it is)
+				mstate=$(timeout 5 mmcli -m any -K 2>/dev/null | sed -n 's/^modem.generic.state *: //p' || true)
+				if [ "$mstate" = disabled ]; then
+					timeout 15 mmcli -m any -e >/dev/null 2>&1 || true
+				fi
+				# wait briefly for the gsm device to leave unavailable unless
+				# the modem reports a missing SIM
+				missing=$(timeout 5 mmcli -m any -K 2>/dev/null | grep -c 'sim-missing' || true)
+				if [ "$missing" = 0 ]; then
+					for i in $(seq 1 10); do
+						gs=$(nmcli -t -f DEVICE,TYPE,STATE dev 2>/dev/null | awk -F: '$2=="gsm" {print $3; exit}' || true)
+						case "$gs" in
+							""|unavailable) sleep 1 ;;
+							*) break ;;
+						esac
+					done
+				fi
+				;;
+			*) echo "uso: wwan on|off" >&2; exit 2 ;;
+		esac
+		;;
 	modem)
 		# reprobe: ModemManager looks at the modem again (a SIM put in
 		# while the phone is on); it never does on its own once it found
 		# the modem without a SIM
 		case "${2:-}" in
-			reprobe) rc-service modemmanager restart >/dev/null 2>&1 & ;;
+			reprobe)
+				(
+					[ -x /usr/libexec/cheip/cheip-sim-activate ] && python3 /usr/libexec/cheip/cheip-sim-activate >/dev/null 2>&1 || true
+					if rc-service modemmanager status >/dev/null 2>&1; then
+						rc-service modemmanager restart >/dev/null 2>&1 || true
+					else
+						killall ModemManager 2>/dev/null || true
+						sleep 1
+						mmcli -S >/dev/null 2>&1 || true
+					fi
+				) </dev/null >/dev/null 2>&1 &
+				;;
 			# gps-on: the modem's GPS straight over QMI, also without a SIM
 			# (ModemManager gives up on a modem with no SIM and never turns
 			# its GPS on). The modem goes to low power if it was left
@@ -532,18 +745,60 @@ case "${1:-}" in
 				) </dev/null >/dev/null 2>&1 &
 				echo $! > "$D/pid"
 				;;
-			*) echo "uso: modem reprobe|gps-on" >&2; exit 2 ;;
+			# xtra: satellite predictions for the GPS (modem.rs xtra_refresh),
+			# only devices that ship the helper (the Lumia 636)
+			xtra)
+				[ -x /usr/libexec/cheip/cheip-xtra ] || exit 1
+				exec timeout 300 /usr/libexec/cheip/cheip-xtra
+				;;
+			*) echo "uso: modem reprobe|gps-on|xtra" >&2; exit 2 ;;
 		esac
 		;;
 	airplane)
-		# every radio off (on) or back on (off)
+		# Airplane mode: stop every radio through its own reset path and
+		# bring the management/radio services back in the right order.
+		# Wi-Fi, Bluetooth and mobile data are restarted by the shell only
+		# if they were on before, after "airplane off" has run.
 		case "${2:-}" in
-			on) rfkill block all ;;
-			off) rfkill unblock all ;;
+			on)
+				"$0" wwan off >/dev/null 2>&1 || true
+				"$0" bt off >/dev/null 2>&1 || true
+				"$0" wifi off >/dev/null 2>&1 || true
+				# modem radio off; the modem stays discoverable by
+				# ModemManager so airplane off can re-enable it
+				timeout 15 mmcli -m any -d >/dev/null 2>&1 || true
+				# IMS/call daemon belongs to the radio stack: stop it
+				if command -v rc-service >/dev/null 2>&1; then
+					rc-service cheip-phone stop >/dev/null 2>&1 || true
+				fi
+				rfkill block all
+				[ ! -x /usr/libexec/cheip/cheip-airplane ] || /usr/libexec/cheip/cheip-airplane on
+				;;
+			off)
+				rfkill unblock all
+				rfkill unblock wifi 2>/dev/null || true
+				rfkill unblock bluetooth 2>/dev/null || true
+				rfkill unblock wwan 2>/dev/null || true
+				# modem back after disable; wait for ModemManager to see it
+				# and retry enable while it re-probes the QMI port
+				for i in $(seq 1 15); do
+					timeout 5 mmcli -L 2>/dev/null | grep -q 'ModemManager1/Modem/' && break
+					sleep 1
+				done
+				for i in 1 2 3 4 5; do
+					timeout 15 mmcli -m any -e >/dev/null 2>&1 || true
+					ms=$(timeout 5 mmcli -m any -K 2>/dev/null | sed -n 's/^modem.generic.state *: //p' || true)
+					[ -n "$ms" ] && [ "$ms" != disabled ] && break
+					sleep 1
+				done
+				# IMS/call daemon after the modem is enabled
+				if command -v rc-service >/dev/null 2>&1; then
+					rc-service cheip-phone start >/dev/null 2>&1 || true
+				fi
+				[ ! -x /usr/libexec/cheip/cheip-airplane ] || /usr/libexec/cheip/cheip-airplane off
+				;;
 			*) echo "uso: airplane on|off" >&2; exit 2 ;;
 		esac
-		# radios without an rfkill switch: the device ships its own part
-		[ ! -x /usr/libexec/cheip/cheip-airplane ] || /usr/libexec/cheip/cheip-airplane "$2"
 		;;
 	flag)
 		# Marker files the shell keeps in /var/lib/cheip (it is a normal user,
@@ -564,6 +819,12 @@ case "${1:-}" in
 		# ALSA "default" for every app (the shell asks: it is a normal user and
 		# /etc is not its to write). phone, or the MAC of Bluetooth headphones
 		t="${2:-}"
+		# The relay to Bluetooth headphones (below): alsaloop, one at a time
+		relay_pid=/run/cheip-btrelay.pid
+		relay_stop() {
+			start-stop-daemon --stop --quiet --pidfile "$relay_pid" --exec /usr/bin/alsaloop >/dev/null 2>&1 || true
+			rm -f "$relay_pid"
+		}
 		case "$t" in
 			phone)
 				if grep -q "Lumia 735" /proc/asound/cards 2>/dev/null; then
@@ -571,9 +832,15 @@ case "${1:-}" in
 					# else: GStreamer asked for the file's own format and the
 					# driver refused (no sound and a video that never started in
 					# the browser, 09/12). So everything is converted to that, and
-					# mixed, so a system sound does not find the card busy
+					# mixed, so a system sound does not find the card busy.
+					# The volume is set before the mix, not on the codec: media
+					# (every app, "default") through the softvol "Cheip Media",
+					# system sounds through cheipsystem at their own level from
+					# the shell. A system sound louder than the music lifted the
+					# codec and the music jumped or dipped with it, the two
+					# never in step through the buffers (10/12)
 					cat > /etc/asound.conf.new <<-'EOF'
-					# Cheip OS: sound goes to the phone, v2
+					# Cheip OS: sound goes to the phone, v3
 					pcm.cheipmix {
 						type dmix
 						ipc_key 573148
@@ -587,7 +854,22 @@ case "${1:-}" in
 							buffer_size 8192
 						}
 					}
+					pcm.cheipmedia {
+						type softvol
+						slave.pcm "cheipmix"
+						control {
+							name "Cheip Media"
+							card L735
+						}
+						min_dB -40.0
+						max_dB 0.0
+						resolution 41
+					}
 					pcm.!default {
+						type plug
+						slave.pcm "cheipmedia"
+					}
+					pcm.cheipsystem {
 						type plug
 						slave.pcm "cheipmix"
 					}
@@ -603,7 +885,7 @@ case "${1:-}" in
 					# video play on the loudspeaker and on headphones.
 					# ttable is input.output.
 					cat > /etc/asound.conf.new <<-'EOF'
-					# Cheip OS: sound goes to the phone, v2
+					# Cheip OS: sound goes to the phone, v3
 					pcm.quadup {
 						type route
 						slave {
@@ -636,17 +918,93 @@ case "${1:-}" in
 					}
 					EOF
 				else
-					echo "# Cheip OS: sound goes to the phone, v2" > /etc/asound.conf.new
+					echo "# Cheip OS: sound goes to the phone, v3" > /etc/asound.conf.new
 				fi
 				;;
 			[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f])
-				# channels 2: bluealsa follows the sound, so a mono one switched the
-				# headphones to mono, and some earbuds play that on one side only
-				printf '%s\n' "# Cheip OS: sound goes to Bluetooth $t" "defaults.bluealsa.device \"$t\"" 'defaults.bluealsa.profile "a2dp"' 'pcm.!default {' '	type plug' '	slave { pcm "bluealsa" channels 2 }' '}' 'ctl.!default {' '	type bluealsa' '}' > /etc/asound.conf.new
+				# BlueALSA takes one client per headphones: with music on, a
+				# notification failed with "output device error" (Lumia 636,
+				# 10/12). So every app plays into a dmix on a loopback card and
+				# alsaloop carries the mix to the headphones. alsaloop follows
+				# the loopback: with nothing playing it sends nothing and the
+				# headphones' stream is not running (sleep goes on). The volume
+				# is set before the mix as on the phone (softvol "Cheip Media"
+				# on the loopback card), the headphones' own at the top. No
+				# loopback in the kernel: straight to BlueALSA, one sound at a
+				# time, as before
+				relay_stop
+				relay=0
+				# what alsaloop holds between the two: players are told in
+				# asound.conf (video waits for the sound by as much)
+				lat=200
+				if modprobe snd-aloop id=Loopback pcm_substreams=1 >/dev/null 2>&1 && [ -e /proc/asound/Loopback ] && [ -x /usr/bin/alsaloop ]; then
+					# alsaloop quits when the headphones' PCM is not there
+					# yet (it comes a moment after the connection)
+					d=$(printf '%s' "$t" | tr : _)
+					i=0
+					until bluealsactl -q list-pcms 2>/dev/null | grep -q "dev_$d/a2dpsrc/sink" || [ $i -ge 10 ]; do
+						sleep 0.5; i=$((i + 1))
+					done
+					start-stop-daemon --start --quiet --background --make-pidfile --pidfile "$relay_pid" --exec /usr/bin/alsaloop -- \
+						-C hw:Loopback,1,0 -P "plug:'bluealsa:DEV=$t,PROFILE=a2dp'" -f S16_LE -c 2 -r 48000 -t $((lat * 1000)) -S 0 -z >/dev/null 2>&1 || true
+					sleep 1
+					kill -0 "$(cat "$relay_pid" 2>/dev/null)" 2>/dev/null && relay=1
+				fi
+				if [ $relay = 1 ]; then
+					cat > /etc/asound.conf.new <<-EOF
+					# Cheip OS: sound goes to Bluetooth $t
+					# relayed: dmix on the loopback, alsaloop to BlueALSA, latency $lat ms
+					defaults.bluealsa.device "$t"
+					defaults.bluealsa.profile "a2dp"
+					pcm.cheipmix {
+						type dmix
+						ipc_key 573149
+						ipc_perm 0666
+						slave {
+							pcm "hw:Loopback,0,0"
+							format S16_LE
+							rate 48000
+							channels 2
+							period_size 1024
+							buffer_size 8192
+						}
+					}
+					pcm.cheipmedia {
+						type softvol
+						slave.pcm "cheipmix"
+						control {
+							name "Cheip Media"
+							card Loopback
+						}
+						min_dB -40.0
+						max_dB 0.0
+						resolution 41
+					}
+					pcm.!default {
+						type plug
+						slave.pcm "cheipmedia"
+					}
+					pcm.cheipsystem {
+						type plug
+						slave.pcm "cheipmix"
+					}
+					ctl.!default {
+						type bluealsa
+					}
+					EOF
+				else
+					relay_stop
+					# channels 2: bluealsa follows the sound, so a mono one switched the
+					# headphones to mono, and some earbuds play that on one side only
+					printf '%s\n' "# Cheip OS: sound goes to Bluetooth $t" "defaults.bluealsa.device \"$t\"" 'defaults.bluealsa.profile "a2dp"' 'pcm.!default {' '	type plug' '	slave { pcm "bluealsa" channels 2 }' '}' 'ctl.!default {' '	type bluealsa' '}' > /etc/asound.conf.new
+				fi
 				;;
 			*) echo "uso: audio-route phone|MAC" >&2; exit 2 ;;
 		esac
 		chmod 644 /etc/asound.conf.new && mv /etc/asound.conf.new /etc/asound.conf
+		# back on the phone: the relay goes, after the file, so no new
+		# stream finds the loopback with nobody reading it
+		if [ "$t" = phone ]; then relay_stop; fi
 		# Programs already running re-read /etc/asound.conf only when this changes
 		touch /usr/share/alsa/alsa.conf
 		;;
@@ -719,10 +1077,20 @@ case "${1:-}" in
 		;;
 	i2cscan)
 		# read only: which addresses answer on every I2C bus (finding the
-		# light sensor); kept for the phone report
+		# light sensor); kept for the phone report. Not the camera bus (CCI):
+		# its sensors answer only while the camera driver powers them, and
+		# every silent address costs the controller a 100 ms timeout and a
+		# kernel error line, 112 of them a scan
 		python3 - > /var/log/cheip-i2c.txt 2>&1 <<'PY' || true
 import fcntl, os, glob
 for dev in sorted(glob.glob("/dev/i2c-*")):
+    try:
+        with open("/sys/class/i2c-dev/%s/name" % os.path.basename(dev)) as f:
+            name = f.read().strip()
+    except OSError:
+        name = ""
+    if "CCI" in name:
+        print(dev, "skipped,", name); continue
     try:
         fd = os.open(dev, os.O_RDWR)
     except OSError as e:
@@ -785,6 +1153,11 @@ PY
 		;;
 	cpu-apply)
 		# The clocks the system should have now (boot, saver, performance)
+		# A step that fails must not stop the others: a kernel refuses a 0
+		# for the policy's boost while the global one is off, and with
+		# "set -e" everything below was skipped (Lumia 636: no top speed and no
+		# graphics cap from the day Overclock was turned off)
+		set +e
 		p=$(cat /var/lib/cheip/perf 2>/dev/null)
 		# Overclock (Settings > System): the turbo steps of the device tree
 		# (cpufreq boost). Switched on and then a crash before it was
@@ -931,6 +1304,7 @@ PY
 	ui)
 		# Screen on: CPU never below 787 MHz, so a touch never waits for the
 		# clock to ramp up from 300 MHz (lag on 0.4.90). Screen off: 300 MHz
+		set +e # each step on its own, as in cpu-apply
 		case "${2:-}" in
 			on) min=787200; was_off=0; [ -e /run/cheip-screen-off ] && was_off=1; rm -f /run/cheip-screen-off ;;
 			off) min=300000; was_off=1; [ -e /run/cheip-screen-off ] || was_off=0; touch /run/cheip-screen-off ;;

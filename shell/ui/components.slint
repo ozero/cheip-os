@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Shapes } from "shapes.slint";
 import { Sys, AppEntry, Style, Shell, AppOpts, DetoxG, Audio } from "data.slint";
+import { Kbd } from "kbd.slint";
 
 export { Icons, Shapes }
 
@@ -176,11 +177,12 @@ export component StatusBar inherits Rectangle {
         if Sys.wifi-on && Sys.has-wifi && Sys.wifi-connected: Icon { d: Sys.wifi-level >= 4 ? Icons.wifi-4 : Sys.wifi-level == 3 ? Icons.wifi-3 : Sys.wifi-level == 2 ? Icons.wifi-2 : Icons.wifi-1; size: 15px; tint: root.fg; y: 6.5px; }
         if Sys.dnd-on: Icon { d: Icons.dnd-f; size: 15px; tint: root.fg; y: 6.5px; }
         if Sys.bt-connected: Icon { d: Icons.bluetooth-f; size: 15px; tint: root.fg; y: 6.5px; }
-        // mobile network: the generation, then four bars like Android
+        // mobile network: the generation only with mobile data on (Android
+        // drops 4G/3G when data is off), then four bars like Android
         if Sys.has-cell: HorizontalLayout {
             spacing: 2px;
             horizontal-stretch: 0;
-            if Sys.cell-tech != "": Text { text: Sys.cell-tech; color: root.fg; font-family: Theme.body; font-size: 10px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 0; }
+            if Sys.data-on && Sys.cell-tech != "": Text { text: Sys.cell-tech; color: root.fg; font-family: Theme.body; font-size: 10px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 0; }
             Rectangle {
                 width: 15px; height: 28px;
                 for b in 4: Rectangle {
@@ -422,6 +424,8 @@ export component Field inherits Rectangle {
     in property <InputType> kind: InputType.text;
     callback accepted(string);
     callback edited(string);
+    // Plain letters only: no Japanese typing here
+    in property <bool> latin: root.kind != InputType.text;
     out property <bool> has-focus: input.has-focus;
     // Password fields: the eye button shows the text in clear
     property <bool> secret: root.kind == InputType.password;
@@ -468,6 +472,10 @@ export component Field inherits Rectangle {
         selection-background-color: Theme.primary.with-alpha(0.35);
         accepted => { root.accepted(self.text); }
         edited => { root.edited(self.text); }
+        changed has-focus => {
+            if (root.latin) { Kbd.latin-fields = max(0, Kbd.latin-fields + (self.has-focus ? 1 : -1)); }
+            Kbd.reset();
+        }
       }
     }
     // hidden password: one dot per character, drawn as shapes (the UI font

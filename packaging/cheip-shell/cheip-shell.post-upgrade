@@ -7,6 +7,11 @@ grep -q 'p a2dp-sink' /etc/conf.d/bluealsa 2>/dev/null && sed -i 's/ -p a2dp-sin
 	rc-service bluealsa stop >/dev/null 2>&1
 rc-update add bluealsa default >/dev/null 2>&1 || true
 rc-service bluealsa start >/dev/null 2>&1 || true
+# Lumia: the shell asks for sleep itself now (ctl_sleep.rs and the device's
+# cheip-sleep); the old service would sleep without knowing about calls
+if rc-update del cheip-sleepd default >/dev/null 2>&1; then
+	pkill -f /usr/libexec/cheip/cheip-sleepd >/dev/null 2>&1
+fi
 # Our own files in /etc are never edited by hand: when apk kept an old copy
 # and wrote the new one as .apk-new (0.4.90 ran an old init script), use it
 for f in /etc/NetworkManager/conf.d/cheip-wifi.conf /etc/doas.d/cheip.conf \

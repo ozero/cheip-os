@@ -1,0 +1,91 @@
+From: ozero <139508+ozero@users.noreply.github.com>
+Subject: [PATCH] power: supply: qcom_smbb: the USB cable going in or out wakes the system
+
+The charger never armed any of its interrupts for wakeup, so a cable
+plugged in (or pulled out) during suspend-to-idle went unseen until
+something else woke the system: no charge notice and, on the Lumias,
+where smbb is also the USB extcon, no USB link. On the Lumia 636 (PM8226)
+the phone slept on with the cable in until the power key was pressed.
+
+Make the device wakeup capable and arm chg-gone and usb-valid while
+suspended. Both are needed: on the 636 usb-valid fired twice in 6.7 hours
+of plugging and unplugging, chg-gone on every plug. The power key already
+wakes the system through the same SPMI PMIC arbiter, so nothing else is
+needed. Arming the two by hand on a running 636 (enable_irq_wake, 6.16.12)
+made a plug end s2idle ("woke chg-gone"); usb-valid alone did not.
+
+--- a/drivers/power/supply/qcom_smbb.c
++++ b/drivers/power/supply/qcom_smbb.c
+@@ -123,6 +123,9 @@
+ 
+ 	struct regulator_desc otg_rdesc;
+ 	struct regulator_dev *otg_reg;
++
++	int wake_irq[2];
++	int nwake;
+ };
+ 
+ static const unsigned int smbb_usb_extcon_cable[] = {
+@@ -942,6 +945,10 @@
+ 				smbb_charger_irqs[i].name);
+ 			return rc;
+ 		}
++
++		if (smbb_charger_irqs[i].handler == smbb_usb_valid_handler ||
++		    smbb_charger_irqs[i].handler == smbb_chg_gone_handler)
++			chg->wake_irq[chg->nwake++] = irq;
+ 	}
+ 
+ 	/*
+@@ -997,6 +1004,11 @@
+ 
+ 	platform_set_drvdata(pdev, chg);
+ 
++	/* The cable going in or out ends suspend-to-idle */
++	rc = devm_device_init_wakeup(&pdev->dev);
++	if (rc)
++		dev_warn(&pdev->dev, "cannot wake the system: %d\n", rc);
++
+ 	return 0;
+ }
+ 
+@@ -1009,6 +1021,31 @@
+ 	regmap_update_bits(chg->regmap, chg->addr + SMBB_CHG_CTRL, CTRL_EN, 0);
+ }
+ 
++static int smbb_charger_suspend(struct device *dev)
++{
++	struct smbb_charger *chg = dev_get_drvdata(dev);
++	int i;
++
++	if (device_may_wakeup(dev))
++		for (i = 0; i < chg->nwake; i++)
++			enable_irq_wake(chg->wake_irq[i]);
++	return 0;
++}
++
++static int smbb_charger_resume(struct device *dev)
++{
++	struct smbb_charger *chg = dev_get_drvdata(dev);
++	int i;
++
++	if (device_may_wakeup(dev))
++		for (i = 0; i < chg->nwake; i++)
++			disable_irq_wake(chg->wake_irq[i]);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(smbb_charger_pm_ops,
++				smbb_charger_suspend, smbb_charger_resume);
++
+ static const struct of_device_id smbb_charger_id_table[] = {
+ 	{ .compatible = "qcom,pm8226-charger" },
+ 	{ .compatible = "qcom,pm8941-charger" },
+@@ -1022,6 +1059,7 @@
+ 	.driver = {
+ 		.name = "qcom-smbb",
+ 		.of_match_table = smbb_charger_id_table,
++		.pm = pm_sleep_ptr(&smbb_charger_pm_ops),
+ 	},
+ };
+ module_platform_driver(smbb_charger_driver);

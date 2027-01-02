@@ -448,9 +448,19 @@ fn main() {
         ui.global::<Sys>().set_charge_limit(80);
         ctx.advance(600);
         for p in std::env::var("CHEIP_PAGES").unwrap_or_else(|_| "network,wifi,devices,apps,apps_all,notifications,battery,storage,sound,display,nightlight,style,a11y,security,lockscreen,accounts,location,android,system,gestures,keyboard,datetime,update,reset,developer,about".into()).split(',') {
+            if p == "apn" {
+                let a = |operator: &str, apn: &str| cheip_shell::modem::Apn { operator: operator.into(), apn: apn.into(), ..Default::default() };
+                cheip_shell::ctl_settings::demo_apn(&ui, cheip_shell::ctl_settings::Apns { saved: a("", "internet.two.example"), listed: vec![a("Operator One", "internet.one.example"), a("Operator Two", "internet.two.example")] });
+            }
             set.invoke_open_page(p.into());
             ctx.advance(500);
             ctx.shot(&format!("settings-{p}"));
+            if p == "apn" {
+                set.invoke_row_clicked("act:apn:apn".into());
+                ctx.advance(500);
+                ctx.shot("settings-apn-typing");
+                set.set_name_open(false);
+            }
             if p == "accounts" {
                 account_shots(&mut ctx, &ui);
             }
@@ -1642,6 +1652,25 @@ fn main() {
         shell.set_wl_kb(true);
         ctx.advance(500);
         ctx.shot("chrome-keyboard");
+        // Japanese typing (only with a dictionary on the phone)
+        let kbd = ui.global::<cheip_shell::Kbd>();
+        shell.set_wl_latin(false);
+        kbd.set_ja_able(true);
+        ctx.advance(300);
+        ctx.shot("chrome-keyboard-ja-off");
+        kbd.set_ja(true);
+        ctx.advance(300);
+        ctx.shot("chrome-keyboard-ja");
+        kbd.set_reading("あしたのごごさんじにえきd".into());
+        kbd.set_cands(slint::ModelRc::new(slint::VecModel::from(["明日の午後３時に駅", "明日の五五３時に駅", "明日の", "あしたの", "足田野", "明日の午後", "あしたのごごさんじにえき", "明日", "足"].map(slint::SharedString::from).to_vec())));
+        ctx.advance(300);
+        ctx.shot("chrome-keyboard-ja-typing");
+        kbd.set_reading("".into());
+        shell.set_wl_latin(true);
+        ctx.advance(300);
+        ctx.shot("chrome-keyboard-ja-password");
+        kbd.set_ja(false);
+        kbd.set_ja_able(false);
         shell.set_wl_kb(false);
         shell.set_wl_app(false);
         ctx.advance(300);
@@ -1779,6 +1808,18 @@ fn main() {
             ctx.advance(400);
             ctx.shot("apps-messages-thread-select");
             ui.global::<cheip_shell::Msg>().invoke_clear_selection();
+            // texts that do not fit on a line: no spaces to break at, a long link
+            for (from, texts) in [
+                ("1417", ["楽天モバイルからのお知らせです。ご利用ありがとうございます。留守番電話の設定はこちらからどうぞ。", "着信あり \n12.14 01:27\n+819012345678\n留守電を設定\nhttps://example.org/ON"]),
+                ("1418", ["https://example.org/a/very/long/address/without/any/space/in/it?and=some&more=parameters_0123456789", "Code_0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]),
+            ] {
+                for text in texts {
+                    cheip_shell::ctl_comm::simulate_message(&ui, &mut st.borrow_mut(), from, text);
+                }
+                ui.global::<cheip_shell::Msg>().invoke_open_thread(from.into());
+                ctx.advance(800);
+                ctx.shot(&format!("apps-messages-long-{from}"));
+            }
             shell.invoke_close_app();
             ctx.advance(600);
         }

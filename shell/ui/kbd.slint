@@ -1,0 +1,42 @@
+// What the on-screen keyboard shares with Rust and with the text fields.
+// Apart from keyboard.slint, so components.slint can use it too
+
+export global Kbd {
+    callback key(string);
+    // Edit actions on the focused field: "a" select all, "x" cut, "c" copy, "v" paste
+    callback edit(string);
+    // Every tap: haptic tick (Rust, if enabled in Settings)
+    callback click();
+    in-out property <bool> shift: false;
+    in-out property <bool> symbols: false;
+    // the second page of symbols ($ [ ] { } \ | ~ ^ % < >)
+    in-out property <bool> sym2: false;
+    // width of the keyboard: a held key's variants stay on screen
+    in-out property <length> kw: 400px;
+    // Settings > Keyboard
+    in-out property <bool> preview: true;
+    // the last texts copied, newest first (at most 5)
+    in property <[string]> clips;
+    // after Select all: Copy and Cut show until the next key
+    in-out property <bool> selecting: false;
+    // the list of copied texts in place of the keys
+    in-out property <bool> clip-open: false;
+    // a copied text tapped in the list: typed into the field
+    callback paste-clip(string);
+
+    // Japanese typing. The key for it is there only with a dictionary
+    in-out property <bool> ja-able: false;
+    // the person's choice, kept in the settings
+    in-out property <bool> ja: false;
+    callback set-ja(bool);
+    // on right now (never in a field for plain letters)
+    in-out property <bool> ja-on: false;
+    // how many fields for plain letters have the focus (0 or 1 at rest)
+    in-out property <int> latin-fields: 0;
+    // what is being typed, not in the field yet, and what it can become
+    in property <string> reading;
+    in property <[string]> cands;
+    callback pick(int);
+    // another field, the keyboard closed: what was being typed is dropped
+    callback reset();
+}

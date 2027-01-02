@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
 import { Web } from "data.slint";
+import { Kbd } from "kbd.slint";
 import { Icon, Icons, StatusBar, RoundButton, Title, ListRow } from "components.slint";
 
 export component BrowserApp inherits Rectangle {
@@ -28,6 +29,7 @@ export component BrowserApp inherits Rectangle {
             vertical-alignment: center; overflow: elide;
         }
         addr := TextInput {
+            changed has-focus => { Kbd.reset(); }
             x: 38px; width: parent.width - 50px; height: parent.height;
             color: Theme.text; font-family: Theme.body; font-size: 14px;
             vertical-alignment: center; single-line: true;

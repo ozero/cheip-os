@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
 import { Msg, Phone, Shell, ThreadRow, ContactLabel } from "data.slint";
+import { Kbd } from "kbd.slint";
 import { Icon, Icons, StatusBar, RoundButton, Title, Avatar, Field, Fab, EmptyState, AppGear, PillButton } from "components.slint";
 
 // One conversation in the list: avatar, name (bold when unread), last text, count.
@@ -131,6 +132,7 @@ export component MessagesApp inherits Rectangle {
                 text: @tr("Search conversations"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
             }
             sq := TextInput {
+                changed has-focus => { Kbd.reset(); }
                 x: 56px; width: parent.width - 108px; height: parent.height;
                 vertical-alignment: center; single-line: true;
                 color: Theme.on-surface; font-family: Theme.body; font-size: 16px;
@@ -262,10 +264,13 @@ export component MessagesApp inherits Rectangle {
 
         flick := Flickable {
             x: 12px; y: 84px; width: th.width - 24px; height: th.height - 84px - th.bar-h - (Msg.status != "" ? 36px : 0px);
+            // a long word (a link) must not widen the content: it would move
+            // every bubble to the right, out of the screen
+            content-width: self.width;
             content-height: col.preferred-height;
             content-y: min(0px, self.height - col.preferred-height);
             col := VerticalLayout {
-                width: flick.width;
+                x: 0px; width: flick.width;
                 spacing: 2px;
                 padding-bottom: 8px;
                 for m in Msg.messages: VerticalLayout {
@@ -294,6 +299,8 @@ export component MessagesApp inherits Rectangle {
                                 VerticalLayout {
                                     padding-left: 14px; padding-right: 14px; padding-top: 9px; padding-bottom: 9px;
                                     Text {
+                                        // 0: a word longer than the bubble breaks, instead of widening it
+                                        min-width: 0px;
                                         text: m.text; wrap: word-wrap;
                                         color: m.failed ? Theme.on-error-container : m.out ? Theme.on-primary : Theme.on-surface;
                                         font-family: Theme.body; font-size: 15px;
@@ -409,6 +416,7 @@ export component MessagesApp inherits Rectangle {
                 text: @tr("Message"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
             }
             ci := TextInput {
+                changed has-focus => { Kbd.reset(); }
                 init => { if (Msg.draft != "") { self.text = Msg.draft; Msg.draft = ""; } }
                 x: 18px; y: 14px; width: comp.width - 36px; height: comp.height - 28px;
                 single-line: false; wrap: word-wrap;

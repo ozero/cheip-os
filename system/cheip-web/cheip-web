@@ -27,9 +27,15 @@ os.environ.setdefault("NO_AT_BRIDGE", "1")
 os.environ.setdefault("GTK_IM_MODULE", "wayland")
 DATA_HOME = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
 GPU_FILE = os.path.join(DATA_HOME, "cheip-web", "gpu")
-# one letter for each GPU start that has not shown a page yet. One alone can be
-# the browser closed, or the phone switched off, while the page was loading. Two
-# in a row mean that the GPU run dies, and the browser goes back to the CPU
+# "More faster pages" in the browser settings: "1" on, "0" or no file off
+SIMPLE_FILE = os.path.join(DATA_HOME, "cheip-web", "simple")
+# "Block JavaScript" / "Block images": "1" blocked, "0" or no file allowed
+NOJS_FILE = os.path.join(DATA_HOME, "cheip-web", "nojs")
+NOIMG_FILE = os.path.join(DATA_HOME, "cheip-web", "noimg")
+# one letter for each GPU start that has not shown a page yet (or a small
+# number for standby starts cut short). One alone can be the browser closed,
+# or the phone switched off, while the page was loading. Two in a row mean
+# that the GPU run dies, and the browser goes back to the CPU
 GPU_TRYING = os.path.join(DATA_HOME, "cheip-web", "gpu-trying")
 # The GPU path is on by default since 0.6.26: tried on the Lumia 735 with
 # 128 to 192 MB of graphics memory, scrolling was smoother than on the CPU.
@@ -37,22 +43,59 @@ GPU_TRYING = os.path.join(DATA_HOME, "cheip-web", "gpu-trying")
 GPU_DEFAULT = True
 
 
+def standby_cut_short():
+    """A browser started ahead of time and closed before anyone opened it (the
+    shell started again, a switch changed in the settings) says nothing about
+    the GPU: only the third in a row counts as a GPU that does not start"""
+    try:
+        with open(GPU_TRYING) as f:
+            return 0 < int(f.read().strip() or 0) < 3
+    except (OSError, ValueError):
+        return False
+
+
+def gpu_trying():
+    # standby starts are counted as digits; user-facing starts append "x" so
+    # two consecutive failures fall back to CPU
+    if os.environ.get("CHEIP_WEB_STANDBY") == "1":
+        try:
+            with open(GPU_TRYING) as f:
+                cur = f.read().strip()
+                n = str(int(cur) + 1) if cur.isdigit() else "1"
+        except (OSError, ValueError):
+            n = "1"
+        mode, data = "w", n
+    else:
+        mode, data = "a", "x"
+    try:
+        os.makedirs(os.path.dirname(GPU_TRYING), exist_ok=True)
+        with open(GPU_TRYING, mode) as f:
+            f.write(data)
+    except OSError:
+        pass
+
+
 def gpu_wanted():
     # the shell must show GPU buffers as textures (CHEIP_WL_GPU=1, set by
     # the shell) and the GPU must be up (render node from cheip-gpu)
     if os.environ.get("CHEIP_WL_GPU") != "1" or not os.path.exists("/dev/dri/renderD128"):
         return False
-    if os.path.exists(GPU_TRYING) and os.path.getsize(GPU_TRYING) > 1:
-        # the last two GPU starts never showed a page: back to the CPU for
-        # good (the option is off again in the settings)
-        print("cheip-web: the last two GPU starts failed, drawing on the CPU", file=sys.stderr)
+    if os.path.exists(GPU_TRYING) and not standby_cut_short():
         try:
-            os.unlink(GPU_TRYING)
-            with open(GPU_FILE, "w") as f:
-                f.write("0")
+            cur = open(GPU_TRYING).read()
         except OSError:
-            pass
-        return False
+            cur = ""
+        if cur.count("x") > 1 or (cur.strip().isdigit() and int(cur.strip()) >= 3):
+            # two GPU starts (or three standby starts) never showed a page:
+            # back to the CPU for good (the option is off again in the settings)
+            print("cheip-web: the last GPU starts failed, drawing on the CPU", file=sys.stderr)
+            try:
+                os.unlink(GPU_TRYING)
+                with open(GPU_FILE, "w") as f:
+                    f.write("0")
+            except OSError:
+                pass
+            return False
     # the settings switch: "1" on, "0" off, no file: the default
     try:
         with open(GPU_FILE) as f:
@@ -72,12 +115,7 @@ if GPU:
     # work on this GPU), composited and scrolled on the GPU: scrolling moves
     # textures instead of copying the page
     os.environ.setdefault("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1")
-    try:
-        os.makedirs(os.path.dirname(GPU_TRYING), exist_ok=True)
-        with open(GPU_TRYING, "a") as f:
-            f.write("x")
-    except OSError:
-        pass
+    gpu_trying()
 else:
     # CPU drawing into shared memory: the shell copies only the damaged
     # rectangles of each frame
@@ -143,6 +181,119 @@ def mem_total_mb():
 
 
 LOW_MEMORY = mem_total_mb() < 1024
+
+
+def flag_wanted(path):
+    try:
+        with open(path) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def save_flag(path, on):
+    def job():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("1" if on else "0")
+    DISK.put(job)
+
+
+def simple_wanted():
+    return flag_wanted(SIMPLE_FILE)
+
+
+SIMPLE = simple_wanted()
+# shadows and blur are most of the work of a page with many effects: without
+# both a Snapdragon 400 scrolls it at 25 frames a second instead of 8. A user
+# style with !important wins over the page's own, inline styles too
+SIMPLE_CSS = """*, *::before, *::after, *::backdrop {
+  box-shadow: none !important; text-shadow: none !important;
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  filter: none !important;
+}"""
+# Cap requestAnimationFrame at about 5 fps (200 ms between frames). Waits with
+# setTimeout and then asks the native requestAnimationFrame, so hidden pages
+# stay paused and callbacks still get a real DOMHighResTimeStamp
+SIMPLE_RAF_JS = r"""
+(function () {
+  if (window.__cheipRaf) return;
+  window.__cheipRaf = 1;
+  var origRaf = window.requestAnimationFrame;
+  var origCancel = window.cancelAnimationFrame;
+  var origSetTimeout = window.setTimeout;
+  var origClearTimeout = window.clearTimeout;
+  if (typeof origRaf !== "function" || typeof origCancel !== "function") return;
+  var MIN_MS = 200;
+  var seq = 0, last = -1, timer = 0, nativeId = 0;
+  var queue = new Map(), active = null;
+  function now() {
+    return window.performance && performance.now ? performance.now() : Date.now();
+  }
+  function schedule() {
+    if (timer || nativeId || queue.size === 0) return;
+    var wait = last >= 0 ? Math.max(0, last + MIN_MS - now()) : 0;
+    if (wait === 0) {
+      nativeId = origRaf.call(window, flush);
+    } else {
+      timer = origSetTimeout.call(window, function () {
+        timer = 0;
+        if (queue.size > 0 && !nativeId) {
+          nativeId = origRaf.call(window, flush);
+        }
+      }, wait);
+    }
+  }
+  function flush(ts) {
+    nativeId = 0;
+    last = now();
+    var batch = queue;
+    queue = new Map();
+    active = batch;
+    batch.forEach(function (cb) {
+      try {
+        cb(ts);
+      } catch (e) {
+        origSetTimeout.call(window, function () { throw e; }, 0);
+      }
+    });
+    active = null;
+    schedule();
+  }
+  window.requestAnimationFrame = function requestAnimationFrame(cb) {
+    if (typeof cb !== "function") return origRaf.call(window, cb);
+    var id = ++seq;
+    queue.set(id, cb);
+    schedule();
+    return id;
+  };
+  window.cancelAnimationFrame = function cancelAnimationFrame(id) {
+    if (queue.delete(id)) {
+      if (queue.size === 0) {
+        if (timer) { origClearTimeout.call(window, timer); timer = 0; }
+        if (nativeId) { origCancel.call(window, nativeId); nativeId = 0; }
+      }
+      return;
+    }
+    if (active) active.delete(id);
+  };
+})();
+"""
+# "Faster pages": the shell gives the browser a window of 240 points for 360
+# (LOWRES_PX in its wl.rs) and shows it bigger. Pages shrink as much, so their
+# layout stays 360 px wide
+def lowres_wanted():
+    try:
+        with open(os.path.join(DATA_HOME, "cheip-web", "lowres")) as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+LOWRES = lowres_wanted()
+# long links and words break instead of making the page wider than the screen.
+# Only a default: no !important, and on the root, so a page's own rule wins
+BASE_CSS = ":root { overflow-wrap: anywhere; }"
 # started ahead of time by the shell: no page until the browser is opened
 STANDBY = os.environ.get("CHEIP_WEB_STANDBY") == "1"
 
@@ -630,6 +781,13 @@ def rules():
     return json.dumps(r)
 
 
+def simple_rules():
+    # Block downloaded web fonts so pages fall back to system fonts immediately
+    return json.dumps([
+        {"trigger": {"url-filter": ".*", "resource-type": ["font"]}, "action": {"type": "block"}},
+    ])
+
+
 def to_url(text, lite):
     t = (text or "").strip()
     if not t:
@@ -673,7 +831,10 @@ class Engine(Gtk.ApplicationWindow):
         self.set_default_size(360, 560)
         self.set_decorated(False)
         self.lite = True
+        self.nojs = flag_wanted(NOJS_FILE)
+        self.noimg = flag_wanted(NOIMG_FILE)
         self.filter = None
+        self.simple_filter = None
         self.clients = []
         mps = self.memory_pressure()
         if mps is not None:
@@ -719,6 +880,13 @@ class Engine(Gtk.ApplicationWindow):
         # shell what is selected, the shell shows Copy, Select all, Search
         self.ucm.add_script(WebKit.UserScript.new(SELECT_JS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
                                                   WebKit.UserScriptInjectionTime.END, None, None))
+        self.ucm.add_style_sheet(WebKit.UserStyleSheet.new(BASE_CSS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                                                           WebKit.UserStyleLevel.USER, None, None))
+        if SIMPLE:
+            self.ucm.add_style_sheet(WebKit.UserStyleSheet.new(SIMPLE_CSS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                                                               WebKit.UserStyleLevel.USER, None, None))
+            self.ucm.add_script(WebKit.UserScript.new(SIMPLE_RAF_JS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                                                      WebKit.UserScriptInjectionTime.START, None, None))
         try:
             self.ucm.register_script_message_handler("cheip", None)
         except TypeError:
@@ -785,7 +953,7 @@ class Engine(Gtk.ApplicationWindow):
             print("cheip-web: memory settings", e, file=sys.stderr)
             return None
 
-    # ---- content blocking (Lite) ----
+    # ---- content blocking (Lite & More faster pages) ----
     def load_filter(self):
         store = WebKit.UserContentFilterStore.new(os.path.join(CACHE, "filters"))
         data = GLib.Bytes.new(rules().encode())
@@ -798,14 +966,36 @@ class Engine(Gtk.ApplicationWindow):
                 print("cheip-web: filter", e, file=sys.stderr)
         store.save("cheip-lite-1", data, None, done)
 
+        if SIMPLE:
+            sdata = GLib.Bytes.new(simple_rules().encode())
+
+            def sdone(st, res):
+                try:
+                    self.simple_filter = st.save_finish(res)
+                    self.apply_lite()
+                except GLib.Error as e:
+                    print("cheip-web: simple filter", e, file=sys.stderr)
+            store.save("cheip-simple-1", sdata, None, sdone)
+
     def apply_lite(self):
         self.ucm.remove_all_filters()
         if self.lite and self.filter is not None:
             self.ucm.add_filter(self.filter)
+        if SIMPLE and self.simple_filter is not None:
+            self.ucm.add_filter(self.simple_filter)
         for t in self.tabs:
             if t.view is not None:
-                s = t.view.get_settings()
-                s.set_media_playback_requires_user_gesture(self.lite)
+                self.apply_view_settings(t.view.get_settings(), yt_playing=getattr(t.view, "yt_state", "") == "shown")
+
+    def apply_view_settings(self, s, yt_playing=False):
+        s.set_media_playback_requires_user_gesture(False if yt_playing else self.lite)
+        s.set_enable_javascript(not self.nojs)
+        s.set_auto_load_images(not self.noimg)
+        if SIMPLE:
+            s.set_enable_media(bool(yt_playing))
+            s.set_enable_mediasource(False)
+            if hasattr(s, "set_enable_media_capabilities"):
+                s.set_enable_media_capabilities(False)
 
     # ---- tabs ----
     def on_page_message(self, ucm, value):
@@ -829,7 +1019,7 @@ class Engine(Gtk.ApplicationWindow):
         s.set_enable_media_stream(False)
         s.set_enable_developer_extras(False)
         s.set_enable_page_cache(False)
-        s.set_media_playback_requires_user_gesture(self.lite)
+        self.apply_view_settings(s)
         s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.ALWAYS if GPU else WebKit.HardwareAccelerationPolicy.NEVER)
         v.set_vexpand(True)
         v.set_hexpand(True)
@@ -894,6 +1084,9 @@ class Engine(Gtk.ApplicationWindow):
             decision.use_with_policies(WebKit.WebsitePolicies(autoplay=WebKit.AutoplayPolicy.ALLOW))
             return True
         if not m or "cheip-full" in uri or getattr(v, "yt_vid", None) == m.group(1):
+            if getattr(v, "yt_state", "") == "shown" and (not m or "cheip-full" in uri):
+                v.yt_state = ""
+                self.apply_view_settings(v.get_settings(), yt_playing=False)
             return False
         v.yt_tap = decision.get_navigation_action().is_user_gesture()
         decision.ignore()
@@ -938,6 +1131,9 @@ class Engine(Gtk.ApplicationWindow):
         m = YT_RE.match(uri)
         if not m:
             v.yt_vid = None
+            if getattr(v, "yt_state", "") == "shown":
+                v.yt_state = ""
+                self.apply_view_settings(v.get_settings(), yt_playing=False)
             return
         if "cheip-full" not in uri and getattr(v, "yt_vid", None) != m.group(1):
             # after another video it plays on, else it waits for a tap
@@ -961,8 +1157,9 @@ class Engine(Gtk.ApplicationWindow):
                     return False
                 if got:
                     v.yt_state = "shown"
-                    # a video you tapped plays at once (Lite blocks autoplay)
-                    v.get_settings().set_media_playback_requires_user_gesture(False)
+                    # a video you tapped plays at once (Lite blocks autoplay,
+                    # More faster pages disables media on normal pages)
+                    self.apply_view_settings(v.get_settings(), yt_playing=True)
                     v.load_html(YT_PAGE.format(title=html.escape(got[0]), src=html.escape(yt_local(got[1], page), quote=True), vid=vid), page)
                 else:
                     self.yt_dlp(v, vid, page)
@@ -1006,7 +1203,7 @@ class Engine(Gtk.ApplicationWindow):
                 return
             title = html.escape(lines[0])
             v.yt_state = "shown"
-            v.get_settings().set_media_playback_requires_user_gesture(False)
+            self.apply_view_settings(v.get_settings(), yt_playing=True)
             v.load_html(YT_PAGE.format(title=title, src=html.escape(yt_local(lines[-1]), quote=True), vid=vid), page)
         proc.communicate_utf8_async(None, None, done)
 
@@ -1195,6 +1392,8 @@ class Engine(Gtk.ApplicationWindow):
             "tabs": tabs,
             "cur": self.cur,
             "lite": self.lite,
+            "nojs": self.nojs,
+            "noimg": self.noimg,
             "full": bool(getattr(self, "full", False)),
         }
 
@@ -1276,6 +1475,9 @@ class Engine(Gtk.ApplicationWindow):
     def command(self, m):
         if self.asleep:
             self.asleep = False
+            if GPU and not GPU_SEEN:
+                # from here on someone is waiting for a page
+                DISK.put(lambda: open(GPU_TRYING, "w").close())
             if not any(k in m for k in ("go", "new_tab", "select")):
                 self.show_tab(self.cur)
         if "wake" in m:
@@ -1315,6 +1517,16 @@ class Engine(Gtk.ApplicationWindow):
             self.close_tab(int(m["close"]))
         elif "lite" in m:
             self.lite = bool(m["lite"])
+            self.apply_lite()
+            v.reload()
+        elif "nojs" in m:
+            self.nojs = bool(m["nojs"])
+            save_flag(NOJS_FILE, self.nojs)
+            self.apply_lite()
+            v.reload()
+        elif "noimg" in m:
+            self.noimg = bool(m["noimg"])
+            save_flag(NOIMG_FILE, self.noimg)
             self.apply_lite()
             v.reload()
         elif "picked" in m:
@@ -1360,11 +1572,19 @@ class App(Gtk.Application):
         # the screen, stayed at 1x; every tab made later came out 1.54x
         # (devicePixelRatio 3.08, 233 CSS px wide: 11/12). zoom_level hides
         # this factor, so the 100% reset in on_load never saw it
-        st.set_property("gtk-xft-dpi", 96 * 1024)
+        # With "Faster pages" that same zoom, at 64 / 96, shrinks the pages
+        st.set_property("gtk-xft-dpi", (64 if LOWRES else 96) * 1024)
         try:
             st.set_property("gtk-interface-color-scheme", Gtk.InterfaceColorScheme.DARK)
         except Exception:
             st.set_property("gtk-application-prefer-dark-theme", True)
+        if SIMPLE:
+            # pages see prefers-reduced-motion: reduce (gtk-enable-animations
+            # does not reach them)
+            try:
+                st.set_property("gtk-interface-reduced-motion", Gtk.ReducedMotion.REDUCE)
+            except (AttributeError, TypeError) as e:
+                print("cheip-web: reduced motion", e, file=sys.stderr)
 
     def do_activate(self):
         win = self.get_active_window()

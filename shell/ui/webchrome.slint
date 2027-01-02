@@ -269,6 +269,31 @@ export component WebMenu inherits Rectangle {
                     Switch { x: parent.width - 64px; on: WebG.lite; toggled(v) => { WebG.set-lite(v); } }
                 }
             }
+            HorizontalLayout {
+                padding-left: 16px; padding-right: 16px; spacing: 8px; height: 50px;
+                Rectangle {
+                    height: 44px; border-radius: 22px;
+                    background: WebG.nojs ? Theme.primary-container : Theme.container-high;
+                    Text {
+                        text: WebG.nojs ? @tr("JS: Off") : @tr("JS: On");
+                        color: WebG.nojs ? Theme.on-primary-container : Theme.on-surface;
+                        font-family: Theme.body; font-size: 14px; font-weight: 600;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { WebG.set-nojs(!WebG.nojs); } }
+                }
+                Rectangle {
+                    height: 44px; border-radius: 22px;
+                    background: WebG.noimg ? Theme.primary-container : Theme.container-high;
+                    Text {
+                        text: WebG.noimg ? @tr("Images: Off") : @tr("Images: On");
+                        color: WebG.noimg ? Theme.on-primary-container : Theme.on-surface;
+                        font-family: Theme.body; font-size: 14px; font-weight: 600;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { WebG.set-noimg(!WebG.noimg); } }
+                }
+            }
             MenuRow { icon: WebG.bookmarked ? Icons.star-f : Icons.star; label: WebG.bookmarked ? @tr("Remove bookmark") : @tr("Add to bookmarks"); enabled: WebG.url != ""; clicked => { WebG.menu-open = false; WebG.toggle-bookmark(); } }
             MenuRow { icon: Icons.share; label: @tr("Share"); enabled: WebG.url != ""; clicked => { WebG.menu-open = false; ShareG.share(WebG.title, WebG.url); } }
             MenuRow { icon: Icons.plus; label: @tr("Add to home screen"); enabled: WebG.url != ""; clicked => { WebG.menu-open = false; WebG.home-sheet = true; } }
