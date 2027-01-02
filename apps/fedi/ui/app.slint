@@ -238,6 +238,9 @@ component DetailPane inherits Rectangle {
     background: Theme.surface;
     border-radius: 0px;
 
+    // Absorb taps on empty space so they never fall through to the timeline ListView underneath.
+    TouchArea { }
+
     // Header bar (also acts as a horizontal swipe handle on narrow screens)
     header := Rectangle {
         x: 0; y: 0; width: parent.width; height: 52px;
