@@ -783,6 +783,7 @@ impl State {
     /// The app on screen gets this size
     fn fit(&self, size: (i32, i32)) {
         for w in self.wins.iter().filter(|w| Some(w.id) == self.shown) {
+            let size = size_in(size, px_per_point(w.top.wl_surface()));
             w.top.with_pending_state(|s| s.size = Some(size.into()));
             w.top.send_pending_configure();
         }
