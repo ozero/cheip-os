@@ -37,6 +37,8 @@ use smithay::delegate_seat;
 use smithay::delegate_shm;
 use smithay::delegate_xdg_shell;
 use smithay::delegate_viewporter;
+use smithay::delegate_fractional_scale;
+use smithay::wayland::fractional_scale::{with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState};
 use smithay::wayland::idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState};
 use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
 use smithay::input::keyboard::{FilterResult, XkbConfig};
@@ -173,6 +175,19 @@ pub struct Handle {
     /// The UI took the last frame: the compositor may make the next one
     pub taken: Arc<AtomicBool>,
     pub socket: String,
+}
+
+/// Effective display scale advertised via `wp_fractional_scale_v1`, derived
+/// from `SLINT_SCALE_FACTOR` and clamped to `1.0..=SCALE`.
+fn parse_panel_scale(raw: Option<&str>) -> f64 {
+    raw.and_then(|v| v.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 1.0)
+        .map(|s| s.min(SCALE as f64))
+        .unwrap_or(SCALE as f64)
+}
+
+fn panel_scale() -> f64 {
+    parse_panel_scale(std::env::var("SLINT_SCALE_FACTOR").ok().as_deref())
 }
 
 /// The surface's current GPU buffer, kept (not released) while on screen
@@ -395,6 +410,7 @@ struct State {
     next_token: u64,
     _text_input: TextInputManagerState,
     _viewporter: ViewporterState,
+    _fractional_scale: FractionalScaleManagerState,
     _idle_inhibit: IdleInhibitManagerState,
     loop_handle: LoopHandle<'static, State>,
     next_fence_gen: u64,
@@ -944,7 +960,23 @@ delegate_text_input_manager!(State);
 // Firefox draws the page in a subsurface whose buffer is in screen pixels
 // and sets its size in points with wp_viewport. Without the protocol the
 // page came out twice as big and covered the toolbar (Firefox on 0.4.96)
+impl FractionalScaleHandler for State {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        let scale = if surface.client().is_some_and(|c| client_is_lowres(&c)) {
+            1.0
+        } else {
+            panel_scale()
+        };
+        with_states(&surface, |states| {
+            with_fractional_scale(states, |fs| {
+                fs.set_preferred_scale(scale);
+            });
+        });
+    }
+}
+
 delegate_viewporter!(State);
+delegate_fractional_scale!(State);
 delegate_idle_inhibit!(State);
 
 /// Window geometry offset (client side shadows): where the window starts in its surface
@@ -1863,6 +1895,7 @@ pub fn start(ui: impl Fn(ToUi) + Send + 'static) -> Option<Handle> {
                 next_token: 0,
                 _text_input: TextInputManagerState::new::<State>(&dh),
                 _viewporter: ViewporterState::new::<State>(&dh),
+                _fractional_scale: FractionalScaleManagerState::new::<State>(&dh),
                 _idle_inhibit: IdleInhibitManagerState::new::<State>(&dh),
                 loop_handle: lh.clone(),
                 next_fence_gen: 0,
@@ -1942,6 +1975,17 @@ mod tests {
     use super::*;
     use smithay::utils::Rectangle;
     use smithay::wayland::compositor::RectangleKind;
+
+    #[test]
+    fn panel_scale_parses_and_clamps() {
+        assert_eq!(parse_panel_scale(None), 2.0);
+        assert_eq!(parse_panel_scale(Some("")), 2.0);
+        assert_eq!(parse_panel_scale(Some("NaN")), 2.0);
+        assert_eq!(parse_panel_scale(Some("0.5")), 2.0);
+        assert_eq!(parse_panel_scale(Some("1.1670")), 1.167);
+        assert_eq!(parse_panel_scale(Some("1.3333")), 1.3333);
+        assert_eq!(parse_panel_scale(Some("3.0")), 2.0);
+    }
 
     #[test]
     fn rows_merge_sorted_and_overlapping() {
