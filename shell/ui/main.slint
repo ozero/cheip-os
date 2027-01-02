@@ -20,8 +20,8 @@ import { NovaApp, NovaCall, NovaCallBar, Nova, NovaChat, NovaMsg, NovaReact, Nov
 export { Nova, NovaChat, NovaMsg, NovaReact, NovaLink }
 import { MapsApp, Maps, MapTile, MapLabel, MapPlace, MapStep, MapMark } from "../../apps/maps/ui/app.slint";
 import { CodeApp, CodeG, CodeSpan, CodeLine, CodeSel, CodeTab, CodeFile, CodeProblem, TermSpan, TermRow, CodeAiPart } from "../../apps/code/ui/app.slint";
-import { FediApp, FediG, FediLink, FediMedia, FediRow, FediNotif, FediDetail } from "../../apps/fedi/ui/app.slint";
-export { FediG, FediLink, FediMedia, FediRow, FediNotif, FediDetail }
+import { FediApp, FediG, FediLink, FediMedia, FediRow, FediNotif, FediProfile, FediDetail } from "../../apps/fedi/ui/app.slint";
+export { FediG, FediLink, FediMedia, FediRow, FediNotif, FediProfile, FediDetail }
 export { CodeG, CodeSpan, CodeLine, CodeSel, CodeTab, CodeFile, CodeProblem, TermSpan, TermRow, CodeAiPart }
 export { Maps, MapTile, MapLabel, MapPlace, MapStep, MapMark }
 import { MusicApp, RadioApp } from "audio.slint";
@@ -516,6 +516,7 @@ export component AppWindow inherits Window {
             if (Shell.app-id == "code" && CodeG.panel > 0) { CodeG.panel = 0; return; }
             if (Shell.app-id == "fedi" && FediG.composing) { FediG.composing = false; return; }
             if (Shell.app-id == "fedi" && FediG.detail-open) { FediG.close-detail(); return; }
+            if (Shell.app-id == "fedi" && FediG.profile-open) { FediG.close-profile(); return; }
             if (Shell.app-id == "maps" && Maps.gps-ask) { Maps.gps-ask = false; return; }
             if (Shell.app-id == "maps" && Maps.searching) { Maps.searching = false; return; }
             if (Shell.app-id == "maps" && Maps.steps-open) { Maps.steps-open = false; return; }

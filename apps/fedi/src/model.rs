@@ -43,6 +43,7 @@ pub struct Post {
     /// Target status ID (for boosts, this is the original boosted post's ID).
     pub id: String,
     pub url: String,
+    pub author_id: String,
     pub author_name: String,
     pub author_acct: String,
     pub avatar_url: String,
@@ -74,6 +75,7 @@ pub struct NotifItem {
     pub id: String,
     /// "mention", "favourite", "reblog", "follow", "poll", "status", "update", ...
     pub kind: String,
+    pub actor_id: String,
     pub actor_name: String,
     pub avatar_url: String,
     pub time_short: String,
@@ -82,11 +84,25 @@ pub struct NotifItem {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct AccountProfile {
+    pub id: String,
+    pub acct: String,
+    pub display_name: String,
+    pub avatar_url: String,
+    pub note: String,
+    pub url: String,
+    pub followers_count: u32,
+    pub following_count: u32,
+    pub statuses_count: u32,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Session {
     pub instance: String,
     pub client_id: String,
     pub client_secret: String,
     pub token: String,
+    pub account_id: String,
     pub acct: String,
     pub display_name: String,
 }

@@ -1,7 +1,7 @@
 //! Slint UI controller, Host interface, background workers, and demo mode for Fedi.
 
 use super::{api, media, model};
-use model::{attach_max_w, LinkItem, MediaItem, NotifItem, Post, Session, MAX_FEED, MAX_NOTIFS};
+use model::{attach_max_w, AccountProfile, LinkItem, MediaItem, NotifItem, Post, Session, MAX_FEED, MAX_NOTIFS};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -61,6 +61,15 @@ struct State {
     local: Vec<Post>,
     federated: Vec<Post>,
     notifs: Vec<NotifItem>,
+    /// Own profile & posts shown in the Profile tab (tab == 4).
+    me_profile: Option<AccountProfile>,
+    me_posts: Vec<Post>,
+    /// Other user's detail view overlay.
+    profile_open: bool,
+    profile_gen: u64,
+    profile: Option<AccountProfile>,
+    profile_posts: Vec<Post>,
+    profile_loading: bool,
     /// Currently open post in the detail modal (or right pane on wide screens).
     detail: Option<Post>,
     /// Generation counter so late image loads from a closed modal are dropped.
@@ -96,6 +105,7 @@ fn load_session() -> Session {
         client_id: vault_get("fedi:client_id").unwrap_or_default(),
         client_secret: vault_get("fedi:client_secret").unwrap_or_default(),
         token: vault_get("fedi:token").unwrap_or_default(),
+        account_id: vault_get("fedi:account_id").unwrap_or_default(),
         acct: vault_get("fedi:acct").unwrap_or_default(),
         display_name: vault_get("fedi:display_name").unwrap_or_default(),
     }
@@ -106,6 +116,7 @@ fn save_session(s: &Session) {
     vault_set("fedi:client_id", (!s.client_id.is_empty()).then_some(s.client_id.as_str()));
     vault_set("fedi:client_secret", (!s.client_secret.is_empty()).then_some(s.client_secret.as_str()));
     vault_set("fedi:token", (!s.token.is_empty()).then_some(s.token.as_str()));
+    vault_set("fedi:account_id", (!s.account_id.is_empty()).then_some(s.account_id.as_str()));
     vault_set("fedi:acct", (!s.acct.is_empty()).then_some(s.acct.as_str()));
     vault_set("fedi:display_name", (!s.display_name.is_empty()).then_some(s.display_name.as_str()));
 }
@@ -115,6 +126,7 @@ pub fn forget() {
     vault_set("fedi:client_id", None);
     vault_set("fedi:client_secret", None);
     vault_set("fedi:token", None);
+    vault_set("fedi:account_id", None);
     vault_set("fedi:acct", None);
     vault_set("fedi:display_name", None);
     vault_set("fedi:oauth_state", None);
@@ -181,6 +193,40 @@ fn notif_label(kind: &str) -> String {
     }
 }
 
+fn to_slint_profile(p: Option<&AccountProfile>, fallback_name: &str, fallback_acct: &str, avatars: &HashMap<String, Image>) -> crate::FediProfile {
+    if let Some(p) = p {
+        let av = avatars.get(&p.avatar_url).cloned();
+        let has_av = av.is_some();
+        crate::FediProfile {
+            id: p.id.clone().into(),
+            acct: p.acct.clone().into(),
+            name: p.display_name.clone().into(),
+            note: p.note.clone().into(),
+            url: p.url.clone().into(),
+            initials: initials(&p.display_name).into(),
+            avatar: av.unwrap_or_default(),
+            has_avatar: has_av,
+            followers: p.followers_count as i32,
+            following: p.following_count as i32,
+            statuses: p.statuses_count as i32,
+        }
+    } else {
+        crate::FediProfile {
+            id: SharedString::default(),
+            acct: fallback_acct.into(),
+            name: fallback_name.into(),
+            note: SharedString::default(),
+            url: SharedString::default(),
+            initials: initials(if !fallback_name.is_empty() { fallback_name } else { fallback_acct }).into(),
+            avatar: Image::default(),
+            has_avatar: false,
+            followers: 0,
+            following: 0,
+            statuses: 0,
+        }
+    }
+}
+
 fn push_state(ui: &Win) {
     let g = ui.global::<crate::FediG>();
     ST.with(|st| {
@@ -210,6 +256,7 @@ fn push_state(ui: &Win) {
                 crate::FediNotif {
                     id: n.id.clone().into(),
                     post_id: pid.into(),
+                    actor_id: n.actor_id.clone().into(),
                     actor: n.actor_name.clone().into(),
                     kind_label: notif_label(&n.kind).into(),
                     preview: preview.into(),
@@ -222,11 +269,24 @@ fn push_state(ui: &Win) {
             .collect();
         g.set_notifs(ModelRc::new(VecModel::from(notifs)));
 
+        let me_posts: Vec<crate::FediRow> = s.me_posts.iter().map(|p| to_row(p, &s.avatars)).collect();
+        g.set_me_profile(to_slint_profile(s.me_profile.as_ref(), &s.session.display_name, &s.session.acct, &s.avatars));
+        g.set_me_posts(ModelRc::new(VecModel::from(me_posts)));
+        g.set_me_has_more(!s.me_posts.is_empty());
+
+        let profile_posts: Vec<crate::FediRow> = s.profile_posts.iter().map(|p| to_row(p, &s.avatars)).collect();
+        g.set_profile_open(s.profile_open);
+        g.set_profile(to_slint_profile(s.profile.as_ref(), "", "", &s.avatars));
+        g.set_profile_posts(ModelRc::new(VecModel::from(profile_posts)));
+        g.set_profile_has_more(!s.profile_posts.is_empty());
+        g.set_profile_loading(s.profile_loading);
+
         let has_more = match s.tab {
             0 => !s.home.is_empty(),
             1 => !s.local.is_empty(),
             2 => !s.federated.is_empty(),
             3 => !s.notifs.is_empty(),
+            4 => !s.me_posts.is_empty(),
             _ => false,
         };
         g.set_has_more(has_more);
@@ -260,6 +320,7 @@ fn push_state(ui: &Win) {
             g.set_detail(crate::FediDetail {
                 id: p.id.clone().into(),
                 url: p.url.clone().into(),
+                author_id: p.author_id.clone().into(),
                 author: p.author_name.clone().into(),
                 acct: p.author_acct.clone().into(),
                 booster: p.booster_name.clone().into(),
@@ -347,7 +408,7 @@ fn refresh(ui: &Win, more: bool) {
     }
     let (sess, tab, max_id) = ST.with(|st| {
         let mut s = st.borrow_mut();
-        if s.loading || !s.session.signed_in() || s.demo || s.tab == 4 {
+        if s.loading || !s.session.signed_in() || s.demo {
             return (None, s.tab, None);
         }
         let max_id = if more {
@@ -356,6 +417,7 @@ fn refresh(ui: &Win, more: bool) {
                 1 => s.local.last().map(|p| p.entry_id.clone()),
                 2 => s.federated.last().map(|p| p.entry_id.clone()),
                 3 => s.notifs.last().map(|n| n.id.clone()),
+                4 => s.me_posts.last().map(|p| p.entry_id.clone()),
                 _ => None,
             }
         } else {
@@ -370,6 +432,94 @@ fn refresh(ui: &Win, more: bool) {
 
     std::thread::spawn(move || {
         match tab {
+            4 => {
+                if more {
+                    let uid = if !sess.account_id.is_empty() {
+                        Ok(sess.account_id.clone())
+                    } else {
+                        api::verify_credentials(&sess.instance, &sess.token).map(|p| p.id)
+                    };
+                    let res = uid.and_then(|id| api::fetch_account_statuses(&sess.instance, &sess.token, &id, max_id.as_deref()));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let mut avs = Vec::new();
+                        let mut notice: Option<String> = None;
+                        ST.with(|st| {
+                            let mut s = st.borrow_mut();
+                            s.loading = false;
+                            match res {
+                                Ok(posts) => {
+                                    for p in &posts {
+                                        avs.push(p.avatar_url.clone());
+                                    }
+                                    let before = s.me_posts.len();
+                                    let hit_cap = before >= MAX_FEED;
+                                    for p in posts {
+                                        if !s.me_posts.iter().any(|x| x.entry_id == p.entry_id) && s.me_posts.len() < MAX_FEED {
+                                            s.me_posts.push(p);
+                                        }
+                                    }
+                                    if hit_cap {
+                                        notice = Some(tr("Reached post limit"));
+                                    } else if s.me_posts.len() == before {
+                                        notice = Some(tr("No older posts"));
+                                    }
+                                }
+                                Err(e) => notice = Some(e),
+                            }
+                        });
+                        if let Some(ui) = crate::controller::ui_handle() {
+                            if let Some(m) = notice {
+                                toast(&ui, &m);
+                            }
+                            push_state(&ui);
+                        }
+                        queue_avatars(avs);
+                    });
+                } else {
+                    let prof_res = api::verify_credentials(&sess.instance, &sess.token);
+                    let res = prof_res.map(|prof| {
+                        let posts_res = api::fetch_account_statuses(&sess.instance, &sess.token, &prof.id, None);
+                        (prof, posts_res)
+                    });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let mut avs = Vec::new();
+                        let mut notice: Option<String> = None;
+                        ST.with(|st| {
+                            let mut s = st.borrow_mut();
+                            s.loading = false;
+                            match res {
+                                Ok((prof, posts_res)) => {
+                                    if !prof.avatar_url.is_empty() {
+                                        avs.push(prof.avatar_url.clone());
+                                    }
+                                    s.session.account_id = prof.id.clone();
+                                    s.session.acct = prof.acct.clone();
+                                    s.session.display_name = prof.display_name.clone();
+                                    save_session(&s.session);
+                                    s.me_profile = Some(prof);
+                                    match posts_res {
+                                        Ok(posts) => {
+                                            for p in &posts {
+                                                avs.push(p.avatar_url.clone());
+                                            }
+                                            s.me_posts = posts;
+                                        }
+                                        Err(e) => notice = Some(e),
+                                    }
+                                }
+                                Err(e) => notice = Some(e),
+                            }
+                        });
+                        if let Some(ui) = crate::controller::ui_handle() {
+                            if let Some(m) = notice {
+                                toast(&ui, &m);
+                            }
+                            push_state(&ui);
+                        }
+                        queue_avatars(avs);
+                    });
+                }
+            }
             3 => {
                 let res = api::fetch_notifications(&sess.instance, &sess.token, max_id.as_deref());
                 let _ = slint::invoke_from_event_loop(move || {
@@ -483,6 +633,8 @@ fn find_post(id: &str) -> Option<Post> {
             .iter()
             .chain(s.local.iter())
             .chain(s.federated.iter())
+            .chain(s.me_posts.iter())
+            .chain(s.profile_posts.iter())
             .chain(s.notifs.iter().filter_map(|n| n.post.as_ref()))
             .find(|p| p.id == id)
             .cloned()
@@ -493,7 +645,14 @@ fn update_post(updated: &Post) {
     ST.with(|st| {
         let mut s = st.borrow_mut();
         let s = &mut *s;
-        for p in s.home.iter_mut().chain(s.local.iter_mut()).chain(s.federated.iter_mut()) {
+        for p in s
+            .home
+            .iter_mut()
+            .chain(s.local.iter_mut())
+            .chain(s.federated.iter_mut())
+            .chain(s.me_posts.iter_mut())
+            .chain(s.profile_posts.iter_mut())
+        {
             if p.id == updated.id {
                 p.favourited = updated.favourited;
                 p.reblogged = updated.reblogged;
@@ -514,6 +673,204 @@ fn update_post(updated: &Post) {
             }
         }
     });
+}
+
+fn open_user(ui: &Win, account_id: &str) {
+    if account_id.is_empty() {
+        return;
+    }
+    let (is_self, demo, sess, need_me_fetch) = ST.with(|st| {
+        let s = st.borrow();
+        let is_self = !s.session.account_id.is_empty() && s.session.account_id == account_id;
+        let need_me = s.me_profile.is_none() || s.me_posts.is_empty();
+        (is_self, s.demo, s.session.clone(), need_me)
+    });
+    if is_self {
+        close_detail(ui);
+        close_profile(ui);
+        ST.with(|st| {
+            st.borrow_mut().tab = 4;
+        });
+        push_state(ui);
+        if !demo && need_me_fetch {
+            refresh(ui, false);
+        }
+        return;
+    }
+    if demo {
+        ST.with(|st| {
+            let mut s = st.borrow_mut();
+            let matching: Vec<Post> = s.home.iter().filter(|p| p.author_id == account_id).cloned().collect();
+            let name = matching.first().map(|p| p.author_name.clone()).unwrap_or_else(|| "User".into());
+            let acct = matching.first().map(|p| p.author_acct.clone()).unwrap_or_else(|| "user@example.org".into());
+            s.profile = Some(AccountProfile {
+                id: account_id.into(),
+                acct,
+                display_name: name,
+                note: "Sample bio for user detail preview.".into(),
+                url: "https://mastodon.social".into(),
+                followers_count: 128,
+                following_count: 64,
+                statuses_count: matching.len() as u32,
+                ..Default::default()
+            });
+            s.profile_posts = matching;
+            s.profile_open = true;
+            s.profile_loading = false;
+            s.detail_gen = s.detail_gen.wrapping_add(1);
+            s.detail = None;
+            s.detail_imgs.clear();
+        });
+        push_state(ui);
+        return;
+    }
+    if !net_ok() {
+        toast(ui, &tr("Network permission is off for Fedi"));
+        return;
+    }
+    if !sess.signed_in() {
+        return;
+    }
+    let gen = ST.with(|st| {
+        let mut s = st.borrow_mut();
+        s.detail_gen = s.detail_gen.wrapping_add(1);
+        s.detail = None;
+        s.detail_imgs.clear();
+        s.profile_gen = s.profile_gen.wrapping_add(1);
+        s.profile = None;
+        s.profile_posts.clear();
+        s.profile_open = true;
+        s.profile_loading = true;
+        s.profile_gen
+    });
+    let aid = account_id.to_string();
+    toast(ui, &tr("Loading..."));
+    push_state(ui);
+    std::thread::spawn(move || {
+        let prof_res = api::fetch_account(&sess.instance, &sess.token, &aid);
+        let posts_res = api::fetch_account_statuses(&sess.instance, &sess.token, &aid, None);
+        let _ = slint::invoke_from_event_loop(move || {
+            let mut avs = Vec::new();
+            let mut notice: Option<String> = None;
+            let active = ST.with(|st| {
+                let mut s = st.borrow_mut();
+                if s.profile_gen != gen {
+                    return false;
+                }
+                s.profile_loading = false;
+                match prof_res {
+                    Ok(prof) => {
+                        if !prof.avatar_url.is_empty() {
+                            avs.push(prof.avatar_url.clone());
+                        }
+                        s.profile = Some(prof);
+                    }
+                    Err(e) => notice = Some(e),
+                }
+                match posts_res {
+                    Ok(posts) => {
+                        for p in &posts {
+                            avs.push(p.avatar_url.clone());
+                        }
+                        s.profile_posts = posts;
+                    }
+                    Err(e) => {
+                        if notice.is_none() {
+                            notice = Some(e);
+                        }
+                    }
+                }
+                true
+            });
+            if !active {
+                return;
+            }
+            if let Some(ui) = crate::controller::ui_handle() {
+                if let Some(m) = notice {
+                    toast(&ui, &m);
+                }
+                push_state(&ui);
+            }
+            queue_avatars(avs);
+        });
+    });
+}
+
+fn load_more_user(ui: &Win) {
+    if !net_ok() {
+        toast(ui, &tr("Network permission is off for Fedi"));
+        return;
+    }
+    let req = ST.with(|st| {
+        let mut s = st.borrow_mut();
+        if s.demo || !s.profile_open || s.profile_loading || !s.session.signed_in() {
+            return None;
+        }
+        let aid = s.profile.as_ref().map(|p| p.id.clone()).filter(|id| !id.is_empty())?;
+        let max_id = s.profile_posts.last().map(|p| p.entry_id.clone());
+        s.profile_loading = true;
+        Some((s.session.clone(), aid, max_id, s.profile_gen))
+    });
+    let Some((sess, aid, max_id, gen)) = req else { return };
+    toast(ui, &tr("Loading..."));
+    push_state(ui);
+    std::thread::spawn(move || {
+        let res = api::fetch_account_statuses(&sess.instance, &sess.token, &aid, max_id.as_deref());
+        let _ = slint::invoke_from_event_loop(move || {
+            let mut avs = Vec::new();
+            let mut notice: Option<String> = None;
+            let active = ST.with(|st| {
+                let mut s = st.borrow_mut();
+                if s.profile_gen != gen {
+                    return false;
+                }
+                s.profile_loading = false;
+                match res {
+                    Ok(posts) => {
+                        for p in &posts {
+                            avs.push(p.avatar_url.clone());
+                        }
+                        let before = s.profile_posts.len();
+                        let hit_cap = before >= MAX_FEED;
+                        for p in posts {
+                            if !s.profile_posts.iter().any(|x| x.entry_id == p.entry_id) && s.profile_posts.len() < MAX_FEED {
+                                s.profile_posts.push(p);
+                            }
+                        }
+                        if hit_cap {
+                            notice = Some(tr("Reached post limit"));
+                        } else if s.profile_posts.len() == before {
+                            notice = Some(tr("No older posts"));
+                        }
+                    }
+                    Err(e) => notice = Some(e),
+                }
+                true
+            });
+            if !active {
+                return;
+            }
+            if let Some(ui) = crate::controller::ui_handle() {
+                if let Some(m) = notice {
+                    toast(&ui, &m);
+                }
+                push_state(&ui);
+            }
+            queue_avatars(avs);
+        });
+    });
+}
+
+fn close_profile(ui: &Win) {
+    ST.with(|st| {
+        let mut s = st.borrow_mut();
+        s.profile_gen = s.profile_gen.wrapping_add(1);
+        s.profile_open = false;
+        s.profile_loading = false;
+        s.profile = None;
+        s.profile_posts.clear();
+    });
+    push_state(ui);
 }
 
 fn open_detail(ui: &Win, id: &str) {
@@ -641,12 +998,23 @@ fn finish_token_login(ui: &Win, raw_instance: &str, raw_token: &str) {
             let g = ui.global::<crate::FediG>();
             g.set_login_busy(false);
             match res {
-                Ok((acct, display_name)) => {
-                    let sess = Session { instance, client_id: String::new(), client_secret: String::new(), token, acct, display_name };
+                Ok(prof) => {
+                    let av = prof.avatar_url.clone();
+                    let sess = Session {
+                        instance,
+                        client_id: String::new(),
+                        client_secret: String::new(),
+                        token,
+                        account_id: prof.id.clone(),
+                        acct: prof.acct.clone(),
+                        display_name: prof.display_name.clone(),
+                    };
                     save_session(&sess);
                     ST.with(|st| {
                         let mut s = st.borrow_mut();
                         s.session = sess;
+                        s.me_profile = Some(prof);
+                        s.me_posts.clear();
                         s.tab = 0;
                         s.home.clear();
                         s.local.clear();
@@ -655,6 +1023,9 @@ fn finish_token_login(ui: &Win, raw_instance: &str, raw_token: &str) {
                     });
                     g.set_login_error("".into());
                     push_state(&ui);
+                    if !av.is_empty() {
+                        queue_avatars(vec![av]);
+                    }
                     refresh(&ui, false);
                 }
                 Err(e) => g.set_login_error(e.into()),
@@ -695,12 +1066,23 @@ pub fn on_oauth_callback(ui: &Win, uri: &str) {
             let g = ui.global::<crate::FediG>();
             g.set_login_busy(false);
             match res {
-                Ok((token, (acct, display_name))) => {
-                    let sess = Session { instance, client_id, client_secret, token, acct, display_name };
+                Ok((token, prof)) => {
+                    let av = prof.avatar_url.clone();
+                    let sess = Session {
+                        instance,
+                        client_id,
+                        client_secret,
+                        token,
+                        account_id: prof.id.clone(),
+                        acct: prof.acct.clone(),
+                        display_name: prof.display_name.clone(),
+                    };
                     save_session(&sess);
                     ST.with(|st| {
                         let mut s = st.borrow_mut();
                         s.session = sess;
+                        s.me_profile = Some(prof);
+                        s.me_posts.clear();
                         s.tab = 0;
                         s.home.clear();
                         s.local.clear();
@@ -710,6 +1092,9 @@ pub fn on_oauth_callback(ui: &Win, uri: &str) {
                     g.set_login_error("".into());
                     toast(&ui, &tr("Signed in"));
                     push_state(&ui);
+                    if !av.is_empty() {
+                        queue_avatars(vec![av]);
+                    }
                     refresh(&ui, false);
                 }
                 Err(e) => {
@@ -799,6 +1184,7 @@ pub fn wire(ui: &Win) {
                 1 => s.local.is_empty(),
                 2 => s.federated.is_empty(),
                 3 => s.notifs.is_empty(),
+                4 => s.me_profile.is_none() || s.me_posts.is_empty(),
                 _ => false,
             }
         });
@@ -825,6 +1211,21 @@ pub fn wire(ui: &Win) {
     g.on_close_detail(|| {
         if let Some(ui) = crate::controller::ui_handle() {
             close_detail(&ui);
+        }
+    });
+    g.on_open_user(|id| {
+        if let Some(ui) = crate::controller::ui_handle() {
+            open_user(&ui, id.as_str());
+        }
+    });
+    g.on_close_profile(|| {
+        if let Some(ui) = crate::controller::ui_handle() {
+            close_profile(&ui);
+        }
+    });
+    g.on_load_more_user(|| {
+        if let Some(ui) = crate::controller::ui_handle() {
+            load_more_user(&ui);
         }
     });
     g.on_open_link(|url| {
@@ -970,6 +1371,7 @@ pub fn demo(ui: &Win, mode: &str) {
             entry_id: "1".into(),
             id: "1".into(),
             url: "https://mastodon.social/@alice/1".into(),
+            author_id: "u1".into(),
             author_name: "Alice".into(),
             author_acct: "alice@mastodon.social".into(),
             cw: String::new(),
@@ -998,6 +1400,7 @@ pub fn demo(ui: &Win, mode: &str) {
             entry_id: "2".into(),
             id: "2".into(),
             booster_name: "Kenji".into(),
+            author_id: "u2".into(),
             author_name: "Mina".into(),
             author_acct: "mina@fedibird.com".into(),
             text: "Web 1.0 clients like brutaldon are surprisingly snappy on old hardware.".into(),
@@ -1013,6 +1416,7 @@ pub fn demo(ui: &Win, mode: &str) {
         Post {
             entry_id: "3".into(),
             id: "3".into(),
+            author_id: "u3".into(),
             author_name: "Sora".into(),
             author_acct: "sora@mstdn.jp".into(),
             cw: "Coffee photo".into(),
@@ -1032,6 +1436,7 @@ pub fn demo(ui: &Win, mode: &str) {
         NotifItem {
             id: "n1".into(),
             kind: "mention".into(),
+            actor_id: "u1".into(),
             actor_name: "Alice".into(),
             time_short: "4m".into(),
             post: Some(posts[0].clone()),
@@ -1040,6 +1445,7 @@ pub fn demo(ui: &Win, mode: &str) {
         NotifItem {
             id: "n2".into(),
             kind: "reblog".into(),
+            actor_id: "u4".into(),
             actor_name: "Kenji".into(),
             time_short: "19m".into(),
             post: Some(posts[1].clone()),
@@ -1061,17 +1467,36 @@ pub fn demo(ui: &Win, mode: &str) {
         s.notifs = notifs;
         s.detail = None;
         s.detail_imgs.clear();
+        s.profile_open = false;
+        s.profile_loading = false;
+        s.profile = None;
+        s.profile_posts.clear();
         s.tab = 0;
         if mode == "login" {
             s.session = Session::default();
+            s.me_profile = None;
+            s.me_posts.clear();
         } else {
             s.session = Session {
                 instance: "https://mastodon.social".into(),
                 token: "demo".into(),
+                account_id: "me".into(),
                 acct: "demo@mastodon.social".into(),
                 display_name: "Demo".into(),
                 ..Default::default()
             };
+            s.me_profile = Some(AccountProfile {
+                id: "me".into(),
+                acct: "demo@mastodon.social".into(),
+                display_name: "Demo".into(),
+                note: "Building a light Mastodon client on Cheip OS.".into(),
+                url: "https://mastodon.social/@demo".into(),
+                followers_count: 42,
+                following_count: 18,
+                statuses_count: 120,
+                ..Default::default()
+            });
+            s.me_posts = posts.clone();
         }
         match mode {
             "detail" => {
@@ -1079,6 +1504,22 @@ pub fn demo(ui: &Win, mode: &str) {
                 s.detail_imgs = vec![Some(sample_img)];
             }
             "notif" => s.tab = 3,
+            "profile" => s.tab = 4,
+            "user" => {
+                s.profile = Some(AccountProfile {
+                    id: "u1".into(),
+                    acct: "alice@mastodon.social".into(),
+                    display_name: "Alice".into(),
+                    note: "Rust, Slint, and small phones.".into(),
+                    url: "https://mastodon.social/@alice".into(),
+                    followers_count: 310,
+                    following_count: 95,
+                    statuses_count: 840,
+                    ..Default::default()
+                });
+                s.profile_posts = vec![posts[0].clone()];
+                s.profile_open = true;
+            }
             "compose" => {
                 g.set_reply_author("Alice".into());
                 g.set_compose_text("Nice! Smooth on my phone too.".into());
