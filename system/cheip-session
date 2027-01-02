@@ -19,11 +19,25 @@ if [ ! -S "$XDG_RUNTIME_DIR/bus" ] && command -v dbus-daemon >/dev/null; then
 	dbus-daemon --session --fork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS" >/dev/null 2>&1
 fi
 # Secret store for Linux apps (Flare, Fractal, Tuba keep their logins
-# there; without it Flare stops at start with "libsecret failed"). One
-# keyring with an empty password, unlocked here: no password prompt
+# there; without it Flare stops at start with "libsecret failed" and Tuba
+# fails to save tokens because /org/freedesktop/secrets/collection/login
+# does not exist). Create an unlocked default keyring once, and avoid
+# spawning duplicate daemons when the shell restarts
 if command -v gnome-keyring-daemon >/dev/null; then
-	printf '' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
-	gnome-keyring-daemon --start --components=secrets >/dev/null 2>&1
+	kd="${XDG_DATA_HOME:-$HOME/.local/share}/keyrings"
+	if [ ! -f "$kd/login.keyring" ]; then
+		mkdir -p "$kd" && chmod 700 "$kd"
+		printf '[keyring]\ndisplay-name=Login\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > "$kd/login.keyring"
+		chmod 600 "$kd/login.keyring"
+	fi
+	if [ ! -f "$kd/default" ]; then
+		printf 'login' > "$kd/default"
+		chmod 600 "$kd/default"
+	fi
+	if ! pgrep -u "$(id -u)" -x gnome-keyring-daemon >/dev/null 2>&1; then
+		printf '' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
+		gnome-keyring-daemon --start --components=secrets >/dev/null 2>&1
+	fi
 fi
 
 
