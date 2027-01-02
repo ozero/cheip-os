@@ -1,0 +1,35 @@
+// Standalone window wrapper for running Fedi on a desktop computer (`cargo run` in `apps/fedi/`).
+// Inside Cheip OS, `shell/ui/main.slint` embeds `FediApp` directly from `app.slint`.
+import { FediApp, FediG, FediLink, FediMedia, FediRow, FediNotif, FediProfile, FediDetail } from "app.slint";
+import { Theme } from "../../../shell/ui/theme.slint";
+export { FediG, FediLink, FediMedia, FediRow, FediNotif, FediProfile, FediDetail }
+
+// Minimal stub so `apps/fedi/src/ui.rs` compiles unchanged standalone.
+export global Shell {
+    in property <string> app-id: "fedi";
+}
+
+export component AppWindow inherits Window {
+    title: "Fedi";
+    preferred-width: 420px;
+    preferred-height: 760px;
+    background: Theme.surface;
+
+    FediApp {
+        width: parent.width;
+        height: parent.height;
+        top-pad: 0px;
+    }
+
+    forward-focus: kb;
+    kb := FocusScope {
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                if (FediG.composing) { FediG.composing = false; return accept; }
+                if (FediG.detail-open) { FediG.close-detail(); return accept; }
+                if (FediG.profile-open) { FediG.close-profile(); return accept; }
+            }
+            reject
+        }
+    }
+}
