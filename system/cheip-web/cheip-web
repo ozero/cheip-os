@@ -1507,66 +1507,74 @@ class Engine(Gtk.ApplicationWindow):
         if "wake" in m:
             self.changed()
             return
-        v = self.view()
         if "go" in m:
             url = to_url(m["go"], self.lite)
-            self.name_for(v, url)
-            v.load_uri(url)
+            if self.tabs[self.cur].view is None:
+                self.tabs[self.cur].url = url
+                v = self.view()
+                self.name_for(v, url)
+            else:
+                v = self.view()
+                self.name_for(v, url)
+                v.load_uri(url)
+            self.stack.set_visible_child(v)
             v.grab_focus()
-        elif "back" in m:
-            if v.can_go_back():
-                self.name_for(v, v.get_back_forward_list().get_back_item().get_uri())
-                v.go_back()
-        elif "forward" in m:
-            if v.can_go_forward():
-                self.name_for(v, v.get_back_forward_list().get_forward_item().get_uri())
-                v.go_forward()
-        elif "copy" in m:
-            v.execute_editing_command(WebKit.EDITING_COMMAND_COPY)
-            v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
-        elif "select_all" in m:
-            v.execute_editing_command(WebKit.EDITING_COMMAND_SELECT_ALL)
-            v.evaluate_javascript("window.webkit.messageHandlers.cheip.postMessage(JSON.stringify({sel: String(window.getSelection())}))", -1, None, None, None, None, None)
-        elif "unselect" in m:
-            v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
-        elif "reload" in m:
-            v.reload()
-        elif "stop" in m:
-            v.stop_loading()
-        elif "new_tab" in m:
-            self.new_tab(m["new_tab"] or HOME)
-        elif "select" in m:
-            self.show_tab(int(m["select"]))
-        elif "close" in m:
-            self.close_tab(int(m["close"]))
-        elif "lite" in m:
-            self.lite = bool(m["lite"])
-            self.apply_lite()
-            v.reload()
-        elif "nojs" in m:
-            self.nojs = bool(m["nojs"])
-            save_flag(NOJS_FILE, self.nojs)
-            self.apply_lite()
-            v.reload()
-        elif "noimg" in m:
-            self.noimg = bool(m["noimg"])
-            save_flag(NOIMG_FILE, self.noimg)
-            self.apply_lite()
-            v.reload()
-        elif "picked" in m:
-            self.answer_pick(m["picked"])
-        elif "dest" in m:
-            self.answer_dest(m["dest"])
-        elif "save_icon" in m:
-            # Add to home screen: the page's own icon as a PNG for the shell
-            path = str(m["save_icon"])
-            try:
-                tex = v.get_favicon()
-                if tex is not None:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    tex.save_to_png(path)
-            except (AttributeError, GLib.Error, OSError) as e:
-                print("cheip-web: icon", e, file=sys.stderr)
+        else:
+            v = self.view()
+            if "back" in m:
+                if v.can_go_back():
+                    self.name_for(v, v.get_back_forward_list().get_back_item().get_uri())
+                    v.go_back()
+            elif "forward" in m:
+                if v.can_go_forward():
+                    self.name_for(v, v.get_back_forward_list().get_forward_item().get_uri())
+                    v.go_forward()
+            elif "copy" in m:
+                v.execute_editing_command(WebKit.EDITING_COMMAND_COPY)
+                v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
+            elif "select_all" in m:
+                v.execute_editing_command(WebKit.EDITING_COMMAND_SELECT_ALL)
+                v.evaluate_javascript("window.webkit.messageHandlers.cheip.postMessage(JSON.stringify({sel: String(window.getSelection())}))", -1, None, None, None, None, None)
+            elif "unselect" in m:
+                v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
+            elif "reload" in m:
+                v.reload()
+            elif "stop" in m:
+                v.stop_loading()
+            elif "new_tab" in m:
+                self.new_tab(m["new_tab"] or HOME)
+            elif "select" in m:
+                self.show_tab(int(m["select"]))
+            elif "close" in m:
+                self.close_tab(int(m["close"]))
+            elif "lite" in m:
+                self.lite = bool(m["lite"])
+                self.apply_lite()
+                v.reload()
+            elif "nojs" in m:
+                self.nojs = bool(m["nojs"])
+                save_flag(NOJS_FILE, self.nojs)
+                self.apply_lite()
+                v.reload()
+            elif "noimg" in m:
+                self.noimg = bool(m["noimg"])
+                save_flag(NOIMG_FILE, self.noimg)
+                self.apply_lite()
+                v.reload()
+            elif "picked" in m:
+                self.answer_pick(m["picked"])
+            elif "dest" in m:
+                self.answer_dest(m["dest"])
+            elif "save_icon" in m:
+                # Add to home screen: the page's own icon as a PNG for the shell
+                path = str(m["save_icon"])
+                try:
+                    tex = v.get_favicon()
+                    if tex is not None:
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        tex.save_to_png(path)
+                except (AttributeError, GLib.Error, OSError) as e:
+                    print("cheip-web: icon", e, file=sys.stderr)
         self.changed()
 
 
