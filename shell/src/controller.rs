@@ -3446,12 +3446,13 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
     let shell = ui.global::<Shell>();
     shell.on_open_app(with!(ui, st, |ui, s, id, x, y, size| {
         // a website from the home: the browser on that page
-        if let Some(url) = crate::ctl_browser::shortcut_url(id.as_str()) {
-            drop(s);
+        // (Slint drops a re-entrant invoke_open_app, so rewrite id in place)
+        let id = if let Some(url) = crate::ctl_browser::shortcut_url(id.as_str()) {
             ui.global::<crate::WebG>().invoke_go(url.into());
-            ui.global::<Shell>().invoke_open_app("browser".into(), x, y, size);
-            return;
-        }
+            SharedString::from("browser")
+        } else {
+            id
+        };
         let Some((_, name, android, icon)) = catalog().into_iter().find(|(a, _, _, _)| a == id.as_str()) else { return };
         // the app's own icon on its splash (Android: from the APK)
         match icon.as_deref().and_then(|p| Image::load_from_path(p).ok()) {
