@@ -1331,7 +1331,7 @@ fn save_vcf(list: &[crate::store::Contact]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+mod call_time_tests {
     #[test]
     fn call_time_text() {
         assert_eq!(super::call_time(0), "00:00");

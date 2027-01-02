@@ -112,7 +112,7 @@ fn roll(x: f32, y: f32, z: f32, mounted: bool) -> Option<f32> {
 pub fn device_orientation() -> Option<u32> {
     if let Some((x, y, z)) = accel_xyz() {
         let mounted = accel_info().is_some_and(|(_, (_, m))| *m);
-        return orientation(x, y, z, mounted);
+        return orientation(x, y, z, mounted, crate::system::TABLET.load(Ordering::Relaxed));
     }
     if RUNNING.load(Ordering::Relaxed) {
         return Some(WANTED.load(Ordering::Relaxed));

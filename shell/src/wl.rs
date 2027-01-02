@@ -456,9 +456,6 @@ impl CompositorHandler for State {
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
         &client.get_data::<ClientState>().unwrap().compositor_state
     }
-    fn new_subsurface(&mut self, surface: &WlSurface, _: &WlSurface) {
-        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| state.android_layer(surface));
-    }
     // Cheip Web with "Faster pages" on: drawn at scale 1, shown LOWRES_PX times
     // as big. Far fewer pixels for the 1.2 GHz CPU to paint, a softer picture.
     // Said before the first frame, for its menus too. Sent directly:
@@ -1776,15 +1773,6 @@ fn render_node() -> Option<libc::dev_t> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata("/dev/dri/renderD128").ok()?;
     Some(m.rdev() as libc::dev_t)
-}
-
-/// The browser (Cheip Web: python3 running cheip-web), decided when it
-/// connects. Global filters run while the display is locked: asking the
-/// display for the client's credentials from one (get_credentials) waited
-/// on that same lock for ever. Every app (the browser, Linux apps, Android)
-/// hung at its first connection, with the wheel turning (0.6.18 to 0.6.20)
-fn client_is_browser(c: &Client) -> bool {
-    c.get_data::<ClientState>().map(|s| s.browser).unwrap_or(false)
 }
 
 /// Screen pixels per point of the app a surface belongs to
