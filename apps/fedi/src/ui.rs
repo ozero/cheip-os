@@ -347,7 +347,7 @@ fn refresh(ui: &Win, more: bool) {
     }
     let (sess, tab, max_id) = ST.with(|st| {
         let mut s = st.borrow_mut();
-        if s.loading || !s.session.signed_in() || s.demo {
+        if s.loading || !s.session.signed_in() || s.demo || s.tab == 4 {
             return (None, s.tab, None);
         }
         let max_id = if more {
@@ -365,6 +365,7 @@ fn refresh(ui: &Win, more: bool) {
         (Some(s.session.clone()), s.tab, max_id)
     });
     let Some(sess) = sess else { return };
+    toast(ui, &tr("Loading..."));
     push_state(ui);
 
     std::thread::spawn(move || {
@@ -373,29 +374,39 @@ fn refresh(ui: &Win, more: bool) {
                 let res = api::fetch_notifications(&sess.instance, &sess.token, max_id.as_deref());
                 let _ = slint::invoke_from_event_loop(move || {
                     let mut avs = Vec::new();
+                    let mut notice: Option<String> = None;
                     ST.with(|st| {
                         let mut s = st.borrow_mut();
                         s.loading = false;
-                        if let Ok(items) = res {
-                            for n in &items {
-                                avs.push(n.avatar_url.clone());
-                            }
-                            if more {
-                                for n in items {
-                                    if !s.notifs.iter().any(|x| x.id == n.id) && s.notifs.len() < MAX_NOTIFS {
-                                        s.notifs.push(n);
-                                    }
+                        match res {
+                            Ok(items) => {
+                                for n in &items {
+                                    avs.push(n.avatar_url.clone());
                                 }
-                            } else {
-                                s.notifs = items;
+                                if more {
+                                    let before = s.notifs.len();
+                                    let hit_cap = before >= MAX_NOTIFS;
+                                    for n in items {
+                                        if !s.notifs.iter().any(|x| x.id == n.id) && s.notifs.len() < MAX_NOTIFS {
+                                            s.notifs.push(n);
+                                        }
+                                    }
+                                    if hit_cap {
+                                        notice = Some(tr("Reached notification limit"));
+                                    } else if s.notifs.len() == before {
+                                        notice = Some(tr("No older notifications"));
+                                    }
+                                } else {
+                                    s.notifs = items;
+                                }
                             }
-                        } else if let Err(e) = res {
-                            if let Some(ui) = crate::controller::ui_handle() {
-                                toast(&ui, &e);
-                            }
+                            Err(e) => notice = Some(e),
                         }
                     });
                     if let Some(ui) = crate::controller::ui_handle() {
+                        if let Some(m) = notice {
+                            toast(&ui, &m);
+                        }
                         push_state(&ui);
                     }
                     queue_avatars(avs);
@@ -410,7 +421,7 @@ fn refresh(ui: &Win, more: bool) {
                 let res = api::fetch_timeline(&sess.instance, &sess.token, kind, max_id.as_deref());
                 let _ = slint::invoke_from_event_loop(move || {
                     let mut avs = Vec::new();
-                    let mut err_msg = None;
+                    let mut notice: Option<String> = None;
                     ST.with(|st| {
                         let mut s = st.borrow_mut();
                         s.loading = false;
@@ -425,21 +436,28 @@ fn refresh(ui: &Win, more: bool) {
                                     api::FeedKind::Home => &mut s.home,
                                 };
                                 if more {
+                                    let before = list.len();
+                                    let hit_cap = before >= MAX_FEED;
                                     for p in posts {
                                         if !list.iter().any(|x| x.entry_id == p.entry_id) && list.len() < MAX_FEED {
                                             list.push(p);
                                         }
                                     }
+                                    if hit_cap {
+                                        notice = Some(tr("Reached post limit"));
+                                    } else if list.len() == before {
+                                        notice = Some(tr("No older posts"));
+                                    }
                                 } else {
                                     *list = posts;
                                 }
                             }
-                            Err(e) => err_msg = Some(e),
+                            Err(e) => notice = Some(e),
                         }
                     });
                     if let Some(ui) = crate::controller::ui_handle() {
-                        if let Some(e) = err_msg {
-                            toast(&ui, &e);
+                        if let Some(m) = notice {
+                            toast(&ui, &m);
                         }
                         push_state(&ui);
                     }
