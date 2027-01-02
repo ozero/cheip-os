@@ -26,7 +26,7 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         rest = &rest[amp..];
-        if let Some(semi) = rest[..rest.len().min(12)].find(';') {
+        if let Some(semi) = rest.as_bytes()[..rest.len().min(12)].iter().position(|&b| b == b';') {
             let ent = &rest[1..semi];
             let decoded: Option<char> = match ent {
                 "amp" => Some('&'),
@@ -262,6 +262,13 @@ mod tests {
     fn decodes_numeric_entities_and_makes_preview() {
         assert_eq!(decode_entities("&#39;hi&#x21;&apos;"), "'hi!'");
         assert_eq!(make_preview("one\n\ntwo   three four", 10), "one two t…");
+    }
+
+    #[test]
+    fn decodes_entities_with_multibyte_utf8_after_amp() {
+        assert_eq!(decode_entities("A&B産業テスト&amp;OK"), "A&B産業テスト&OK");
+        assert_eq!(decode_entities("12345678&あいうえお"), "12345678&あいうえお");
+        assert_eq!(decode_entities("&産業;test"), "&産業;test");
     }
 
     #[test]
